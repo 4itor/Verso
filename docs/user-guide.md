@@ -1244,13 +1244,15 @@ book, and use the same safety checks and rollback as an update. Installing a
 download requires the latest version of Verso. Removing one doesn't need Wi-Fi;
 its files are cleaned up at the next update or download.
 
-To install a download without Wi-Fi, copy its file (such as
-`fonts-serif-<version>.tar.gz`) from the release of the version you have
-installed to the same places as an update file (step 3 above). Downloads then lists it as
-*From a file on your Kindle*, and **Install** uses the file instead of
-downloading. Verso deletes the file once the download is installed. A file from
-another release isn't used. A file is only used once the version you have came from an
-update made by Verso 0.6.0 or later, or from unpacking its release zip.
+To install a download without Wi-Fi, copy its file from the release of the
+version you have installed, such as `fonts-serif-<version>.tar.gz`, to the same
+place as an update zip: the top folder of the Kindle drive or its `documents`
+folder. Downloads then lists it as *From a file on your Kindle*, and **Install**
+uses the file instead of downloading. Verso deletes the file once the download
+is installed. A file from another release isn't used. This works once the
+version you have came from an update made by Verso 0.6.0 or later, or from
+unpacking its release zip. It also needs Verso to be up to date with the newest
+release it knows of; otherwise, update Verso first.
 
 After fonts change, Verso lays out books again. Books that Verso hasn't
 prepared in the background may take longer to open the first time.

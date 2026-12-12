@@ -315,10 +315,13 @@ pictures are in `sleep/`; prepared copies and the last shown are in
   once installed. A release changing only absent modules is not an update.
   `licenses` (`verso/licenses/`) is required, so OTA installs carry the
   third-party texts.
-- **Installing a module** needs a device up to date with the newest manifest,
-  the only release whose archives exist (`check::installable_module`).
-  `state.json` keeps the manifest's module list for the Downloads screen.
-  Hints elsewhere (font list, Dictionaries, lookup) offer only what
+- **Installing a module** online needs a device up to date with the newest
+  manifest, the only release whose archives exist (`check::installable_module`).
+  Downloads' rows come from the installed release's kept manifest (`Inner::kept`,
+  verified by the update-files worker) unless a newer release is known, else
+  from `state.json`'s module list; a part file matching the kept manifest
+  installs offline (`Job::InstallModuleFromFile`). Hints elsewhere (font
+  list, Dictionaries, lookup) read only `state.json`'s list and offer only what
   `Updates::offers` returns: Install in Downloads, under a launcher that installs.
 - **Module changes go through the launcher** like updates (a staged plan, trial
   start, rollback), because fonts register at engine start and word-form packs

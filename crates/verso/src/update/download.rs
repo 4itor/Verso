@@ -318,6 +318,7 @@ fn stage_files(
     for c in components.iter().filter(|c| !c.required) {
         match files.parts.iter().find(|p| p.id == c.id) {
             Some(part) if unchanged(&part.file) => {
+                step(report, Step::Preparing)?;
                 // A part that can't be read any more went or changed.
                 check_archive(&part.file.path, c).map_err(|e| match e {
                     DownloadError::Damaged(_) => DownloadError::PartDamaged(name(&part.file)),

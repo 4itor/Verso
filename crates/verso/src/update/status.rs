@@ -84,13 +84,15 @@ impl Updates {
     }
 
     /// The kept manifest that supplies Downloads' rows: none when an online
-    /// offer is newer than the installed version.
+    /// offer is newer than the installed version, or a newer release was seen
+    /// (one that changes only parts this device lacks is no offer).
     fn kept(inner: &Inner) -> Option<&Manifest> {
         let installed = inner.installed.as_ref().and_then(Option::as_ref)?;
-        inner
-            .kept
-            .as_deref()
-            .filter(|m| m.version == installed.version && inner.state.update(&installed.version).is_none())
+        inner.kept.as_deref().filter(|m| {
+            m.version == installed.version
+                && inner.state.update(&installed.version).is_none()
+                && inner.state.newest_seen.as_ref().is_none_or(|n| *n <= installed.version)
+        })
     }
 
     /// The last check's modules, as Downloads shows them online.

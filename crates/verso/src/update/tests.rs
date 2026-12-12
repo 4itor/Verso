@@ -1775,6 +1775,18 @@ fn downloads_rows_come_from_the_kept_manifest_unless_a_newer_offer_is_known() {
     assert!(z.b.updates.status().state.update(&v("0.1.0")).is_some());
     assert_eq!(rows(&z.b.updates), fonts(ModuleState::UpdateFirst));
     assert!(!z.b.updates.has_kept_rows());
+    // A newer release seen online with no offer (it changes only absent parts): still state.modules.
+    {
+        let mut inner = z.b.updates.lock();
+        inner.state.newest_seen = Some(v("0.2.0"));
+        inner.state.available = None;
+        let mut stale = Manifest::parse(MANIFEST).unwrap();
+        stale.components.retain(|c| c.id == "fonts");
+        stale.components[0].min_app = Some(v("9.0.0"));
+        inner.state.set_modules(&stale);
+    }
+    assert!(!z.b.updates.has_kept_rows());
+    assert_eq!(rows(&z.b.updates), fonts(ModuleState::UpdateFirst));
 }
 
 #[test]
