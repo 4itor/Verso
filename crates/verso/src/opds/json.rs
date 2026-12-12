@@ -7,9 +7,7 @@
 //! retained-URL accounting in the walk refuses a hostile feed the way
 //! Atom's does. Hrefs are resolved against the feed's final URL after
 //! redirects (OPDS 2 has no `xml:base`).
-use super::atom::{
-    DEPTH_LIMIT, FEED_LIMIT, NODES_LIMIT, NotCatalog, URL_LIMIT, URLS_LIMIT, escape_html_capped, format_from_href,
-};
+use super::atom::{DEPTH_LIMIT, FEED_LIMIT, NODES_LIMIT, NotCatalog, URL_LIMIT, URLS_LIMIT, format_from_href};
 use super::feed::*;
 use super::opensearch::Template;
 use super::url::resolve as resolve_url;
@@ -198,17 +196,64 @@ impl Walker {
     }
 }
 
-/// Delivers the access an acquisition kind names: open access and a
-/// bare acquisition are free, a sample is a sample, buy/borrow/subscribe
-/// (and any other acquisition subtype) is `Other`.
-fn access_for_type(ty: &str) -> Option<Access> {
-    match ty {
-        TYPE_ACQUISITION | TYPE_ACQUISITION_OPEN => Some(Access::Free),
-        TYPE_ACQUISITION_SAMPLE => Some(Access::Sample),
-        TYPE_ACQUISITION_BUY | TYPE_ACQUISITION_BORROW | TYPE_ACQUISITION_SUBSCRIBE => Some(Access::Other),
-        _ if ty.starts_with(TYPE_ACQUISITION) => Some(Access::Other),
-        _ => None,
+fn access_rank(access: Access) -> u8 {
+    match access {
+        Access::Other => 3,
+        Access::Sample => 2,
+        Access::Free => 1,
     }
+}
+
+/// The most restrictive access named by an acquisition term: the
+/// historic `http://opds-spec.org/type/acquisition…` type and the
+/// standard `http://opds-spec.org/acquisition…` (or OPDS 2's bare
+/// `acquisition`, `preview`, `buy`, `borrow`, `subscribe`, `download`)
+/// relation spell the same kinds. `buy`/`borrow`/`subscribe` and any
+/// other acquisition subtype are `Other`; a sample is `Sample`;
+/// open access and a bare acquisition are free. When several terms
+/// name a link at once the most restrictive wins, so a buy link never
+/// reads as a free download beside its readable MIME.
+fn access_for_term(term: &str) -> Option<Access> {
+    let term = term.trim();
+    let acquisition = match term {
+        TYPE_ACQUISITION | "http://opds-spec.org/acquisition" | "acquisition" => {
+            return Some(Access::Free);
+        }
+        TYPE_ACQUISITION_OPEN | "http://opds-spec.org/acquisition/open-access" | "download" => {
+            return Some(Access::Free);
+        }
+        TYPE_ACQUISITION_SAMPLE | "http://opds-spec.org/acquisition/sample" | "preview" => {
+            return Some(Access::Sample);
+        }
+        TYPE_ACQUISITION_BUY
+        | TYPE_ACQUISITION_BORROW
+        | TYPE_ACQUISITION_SUBSCRIBE
+        | "http://opds-spec.org/acquisition/buy"
+        | "http://opds-spec.org/acquisition/borrow"
+        | "http://opds-spec.org/acquisition/subscribe"
+        | "buy"
+        | "borrow"
+        | "subscribe" => return Some(Access::Other),
+        _ if term.starts_with(TYPE_ACQUISITION) || term.starts_with("http://opds-spec.org/acquisition") => {
+            Access::Other
+        }
+        _ => return None,
+    };
+    Some(acquisition)
+}
+
+/// Whether `term` names an acquisition kind at all (even an unknown
+/// subtype, which is `Other`), by its bare or URI spelling.
+fn is_acquisition_term(term: &str) -> bool {
+    access_for_term(term).is_some()
+}
+
+/// A summary: OPDS 2 `description` text is already HTML markup (an
+/// Atom `html` summary's decoded text), kept verbatim under the
+/// summary cap with no escaping — the sheet reads markup as markup,
+/// so escaping here would show the tags as text.
+fn summary_html(value: &str) -> String {
+    cap_bytes(value, SUMMARY_LIMIT).to_owned()
 }
 
 /// The acquisition's format, with the Atom parser's rules: an explicit
@@ -234,12 +279,6 @@ fn field_text(value: &str) -> String {
 fn id_text(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.len() > FIELD_LIMIT { trimmed.to_owned() } else { cap_bytes(trimmed, FIELD_LIMIT).to_owned() }
-}
-
-/// A summary: OPDS 2 text is already HTML markup (an Atom `html`
-/// summary's), kept verbatim under the summary cap.
-fn summary_html(value: &str) -> String {
-    escape_html_capped(value, SUMMARY_LIMIT)
 }
 
 fn u64_of(value: &J) -> Option<u64> {
@@ -322,6 +361,21 @@ where
     Ok(Option::<J>::deserialize(deserializer)?.and_then(|v| v.as_str().map(str::to_owned)))
 }
 
+/// A lenient `rel`: a string, or the spec's array of relations (a link
+/// may carry several at once, as pagination's `["first", "previous"]`
+/// does). Strings only; anything else reads as absent.
+fn lenient_rel<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<J>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(J::String(s)) => vec![s],
+        Some(J::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// One link object, as every link kind shares it. `properties` stays a
 /// value: its fields (`numberOfBytes`, `indirectAcquisition`) are read
 /// leniently and the pre-scan has already bounded the subtree.
@@ -331,8 +385,8 @@ struct Link {
     href: Option<String>,
     #[serde(rename = "type", default, deserialize_with = "lenient_string")]
     ty: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
-    rel: Option<String>,
+    #[serde(default, deserialize_with = "lenient_rel")]
+    rel: Vec<String>,
     #[serde(default, deserialize_with = "lenient_string")]
     title: Option<String>,
     #[serde(default)]
@@ -344,14 +398,25 @@ impl Link {
         self.ty.as_deref().unwrap_or_default()
     }
 
-    fn rel(&self) -> &str {
-        self.rel.as_deref().unwrap_or_default()
+    /// Whether any of the link's relations is `term`.
+    fn has_rel(&self, term: &str) -> bool {
+        self.rel.iter().any(|r| r.trim() == term)
     }
 
-    /// The access this link advertises, by its `type` or its `rel`
-    /// (servers differ on which carries the acquisition kind).
+    /// The access this link advertises: every relation and the `type`,
+    /// the most restrictive winning, so `preview`/`buy` beside a
+    /// readable MIME — or a buy beside an open-access type — never
+    /// reads as the freer kind.
     fn access(&self) -> Option<Access> {
-        access_for_type(self.ty()).or_else(|| access_for_type(self.rel()))
+        let mut best: Option<Access> = access_for_term(self.ty());
+        for rel in &self.rel {
+            if let Some(access) = access_for_term(rel)
+                && best.is_none_or(|b| access_rank(access) > access_rank(b))
+            {
+                best = Some(access);
+            }
+        }
+        best
     }
 
     fn bytes(&self) -> Option<u64> {
@@ -501,18 +566,27 @@ impl RootDraft {
         walker.feed.title =
             metadata.and_then(|m| m.get("title")).and_then(J::as_str).map(field_text).unwrap_or_default();
         walker.feed.total = metadata.and_then(|m| m.get("numberOfItems")).and_then(u64_of);
+        walker.feed.per_page = metadata.and_then(|m| m.get("itemsPerPage")).and_then(u64_of);
+        // OPDS 2 pages by number (`currentPage`); the model's counter
+        // counts from a start index, so a current page becomes the
+        // first index of that page against the stated page size.
+        walker.feed.start_index =
+            match (metadata.and_then(|m| m.get("currentPage")).and_then(u64_of), walker.feed.per_page) {
+                (Some(page), Some(per)) if page > 0 && per > 0 => page.checked_mul(per).map(|p| p - per + 1),
+                _ => None,
+            };
 
         for link in &self.links {
             let Some(href_raw) = link.href.as_deref() else { continue };
-            let kind = if link.ty() == TYPE_SEARCH || link.rel() == "search" {
+            let kind = if link.ty() == TYPE_SEARCH || link.has_rel("search") {
                 FeedLink::Search
-            } else if link.ty() == TYPE_NEXT || link.rel() == "next" {
+            } else if link.ty() == TYPE_NEXT || link.has_rel("next") {
                 FeedLink::Next
-            } else if link.ty() == TYPE_PREVIOUS || link.rel() == "previous" || link.rel() == "prev" {
+            } else if link.ty() == TYPE_PREVIOUS || link.has_rel("previous") || link.has_rel("prev") {
                 FeedLink::Previous
-            } else if link.ty() == TYPE_UP || link.rel() == "up" {
+            } else if link.ty() == TYPE_UP || link.has_rel("up") {
                 FeedLink::Up
-            } else if link.ty() == TYPE_START || link.rel() == "start" {
+            } else if link.ty() == TYPE_START || link.has_rel("start") {
                 FeedLink::Start
             } else {
                 continue;
@@ -528,7 +602,10 @@ impl RootDraft {
                     if !resolved.contains('{') {
                         continue;
                     }
-                    let stored = resolved.replace("{query}", "{searchTerms}").replace("{query?}", "{searchTerms?}");
+                    let stored = resolved
+                        .replace("{?query}", "?{searchTerms}")
+                        .replace("{query}", "{searchTerms}")
+                        .replace("{query?}", "{searchTerms?}");
                     let candidate = Template::new(&stored);
                     if candidate.search_url("x").is_some() {
                         walker.feed.search = Some(Search::Template(candidate));
@@ -621,7 +698,11 @@ impl Walker {
         let title_of = |key: &str| metadata.and_then(|m| m.get(key)).and_then(J::as_str);
         let id = pub_.identifier.as_deref().or_else(|| title_of("identifier")).map(id_text).unwrap_or_default();
         let title = title_of("title").map(field_text).unwrap_or_default();
-        let authors = metadata.and_then(|m| m.get("contributors")).map(author_names).unwrap_or_default();
+        let authors = metadata
+            .and_then(|m| m.get("contributors"))
+            .map(author_names)
+            .or_else(|| metadata.and_then(|m| m.get("author")).map(author_names))
+            .unwrap_or_default();
         let summary = title_of("description").map(summary_html).filter(|s| !s.is_empty());
         let series = metadata.and_then(|m| m.get("belongsTo")).and_then(|b| b.get("series")).and_then(series_name);
         let language = metadata.and_then(|m| m.get("language")).and_then(language_text);
@@ -642,20 +723,32 @@ impl Walker {
 
     /// Cover and thumbnail from a publication's `images`: the first
     /// image-typed link is the cover, the first thumbnail-typed the
-    /// thumbnail; a lone image of either kind fills both slots, its
-    /// URL charged once (Komga serves a single thumbnail-typed image).
+    /// thumbnail, and an untyped or plain-image-MIME link an image of
+    /// either kind (the spec's §2.2 example spells covers only with
+    /// `image/jpeg`); a lone image of either kind fills both slots,
+    /// its URL charged once (Komga serves a single thumbnail-typed
+    /// image).
     fn image_links(&mut self, images: &[Link]) -> Result<(Option<String>, Option<String>)> {
         let mut cover: Option<String> = None;
         let mut thumbnail: Option<String> = None;
         for image in images {
+            let mime = image.ty().trim().to_ascii_lowercase();
+            let typed = !mime.is_empty();
             let is_cover =
                 matches!(image.ty(), TYPE_IMAGE | "http://opds-spec.org/image" | "http://opds-spec.org/cover")
-                    || matches!(image.rel(), "http://opds-spec.org/image" | "http://opds-spec.org/cover");
-            let is_thumbnail =
-                matches!(
-                    image.ty(),
-                    TYPE_THUMBNAIL | "http://opds-spec.org/image/thumbnail" | "http://opds-spec.org/thumbnail"
-                ) || matches!(image.rel(), "http://opds-spec.org/image/thumbnail" | "http://opds-spec.org/thumbnail");
+                    || image
+                        .rel
+                        .iter()
+                        .any(|r| matches!(r.trim(), "http://opds-spec.org/image" | "http://opds-spec.org/cover"))
+                    || (!typed && cover.is_none() && thumbnail.is_none())
+                    || mime.starts_with("image/");
+            let is_thumbnail = matches!(
+                image.ty(),
+                TYPE_THUMBNAIL | "http://opds-spec.org/image/thumbnail" | "http://opds-spec.org/thumbnail"
+            ) || image
+                .rel
+                .iter()
+                .any(|r| matches!(r.trim(), "http://opds-spec.org/image/thumbnail" | "http://opds-spec.org/thumbnail"));
             let slot = if is_thumbnail {
                 &mut thumbnail
             } else if is_cover {
@@ -691,14 +784,17 @@ impl Walker {
         }
         let mut drafts: Vec<Draft> = Vec::new();
         for link in links {
-            let ty = link.ty();
-            let mime_like = ty.contains('/') && access_for_type(ty).is_none();
+            let ty = link.ty().trim();
+            let mime_like = ty.contains('/') && !is_acquisition_term(ty);
             let indirect = indirect_outer(link.properties.as_ref());
             let wrapped = has_indirect(link.properties.as_ref());
-            // An acquisition link, by its kind (in `type` or `rel`), by
-            // an `indirectAcquisition` wrapper, or by naming a book
-            // format: a publication's other links (alternate pages,
-            // previews) carry none of these.
+            // An acquisition link, by its kind (in `type` or any
+            // `rel`), by an `indirectAcquisition` wrapper, or by
+            // naming a book format: a publication's other links
+            // (alternate pages, thumbnail previews) carry none of
+            // these. A restrictive kind stays restrictive however
+            // readable its MIME is — only a kind-free link may be
+            // inferred free from its format.
             let mut access = match link.access() {
                 Some(access) => access,
                 None if wrapped => Access::Free,
@@ -1083,5 +1179,138 @@ mod tests {
         }
         let titles: Vec<_> = feed.entries.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, ["Nav0", "Pub0", "Pub1", "Nav1"], "{titles:?}");
+    }
+
+    #[test]
+    fn standard_acquisition_rels_never_read_as_free_downloads() {
+        // The standard spellings: `rel` carries the kind (bare or URI
+        // form), the MIME is readable, the href ends in `.epub` —
+        // none of it makes a buy/borrow/subscribe/sample a full free
+        // download, and missing-MIME sample/buy links still resolve
+        // their format from the href where appropriate.
+        let body = r#"{"metadata":{"title":"T"},"publications":[
+            {"metadata":{"title":"B","identifier":"urn:std"},"links":[
+                {"href":"free.pdf","rel":"download","type":"application/pdf"},
+                {"href":"sample.epub","rel":"preview","type":"application/epub+zip"},
+                {"href":"buy.epub","rel":"buy","type":"application/epub+zip","properties":{"price":{"currency":"USD","value":4.99}}},
+                {"href":"borrow.epub","rel":"http://opds-spec.org/acquisition/borrow","type":"application/epub+zip"},
+                {"href":"sub.pdf","rel":"http://opds-spec.org/acquisition/subscribe","type":"application/pdf"},
+                {"href":"sample2.epub","rel":"http://opds-spec.org/acquisition/sample"},
+                {"href":"buy2.epub","rel":"http://opds-spec.org/acquisition/buy"},
+                {"href":"plain.epub","rel":"acquisition","type":"application/epub+zip"},
+                {"href":"bare.epub","rel":"http://opds-spec.org/acquisition","type":"application/epub+zip"},
+                {"href":"both.epub","rel":"buy","type":"http://opds-spec.org/type/acquisition/open-access","properties":{"indirectAcquisition":[{"type":"application/epub+zip"}]}},
+                {"href":"arr.epub","rel":["download","preview"],"type":"application/epub+zip"},
+                {"href":"mystery.bin","rel":"download"}
+            ]}]}"#;
+        let feed = parse_str(body);
+        let book = only_book(&feed);
+        let got: Vec<_> =
+            book.acquisitions().iter().map(|a| (a.href.as_str(), a.format, a.access, a.downloadable())).collect();
+        assert_eq!(
+            got,
+            [
+                ("http://192.168.1.20:8080/free.pdf", Some(BookFormat::Pdf), Access::Free, true),
+                ("http://192.168.1.20:8080/sample.epub", Some(BookFormat::Epub), Access::Sample, true),
+                ("http://192.168.1.20:8080/buy.epub", Some(BookFormat::Epub), Access::Other, false),
+                ("http://192.168.1.20:8080/borrow.epub", Some(BookFormat::Epub), Access::Other, false),
+                ("http://192.168.1.20:8080/sub.pdf", Some(BookFormat::Pdf), Access::Other, false),
+                ("http://192.168.1.20:8080/sample2.epub", Some(BookFormat::Epub), Access::Sample, true),
+                ("http://192.168.1.20:8080/buy2.epub", Some(BookFormat::Epub), Access::Other, false),
+                ("http://192.168.1.20:8080/plain.epub", Some(BookFormat::Epub), Access::Free, true),
+                ("http://192.168.1.20:8080/bare.epub", Some(BookFormat::Epub), Access::Free, true),
+                ("http://192.168.1.20:8080/both.epub", Some(BookFormat::Epub), Access::Other, false),
+                ("http://192.168.1.20:8080/arr.epub", Some(BookFormat::Epub), Access::Sample, true),
+                ("http://192.168.1.20:8080/mystery.bin", None, Access::Free, false),
+            ],
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn spec_shaped_feed_search_paging_author_and_images() {
+        // The spec's own shapes (§§2.2, 3, 4, 5.2, 5.3): `search{?query}`,
+        // a `["first","previous"]` rel array, `itemsPerPage`/`currentPage`
+        // paging, the enhanced `author` object alongside plain strings,
+        // and covers spelled only by MIME.
+        let body = r#"{"metadata":{"title":"P","numberOfItems":5678,"itemsPerPage":50,"currentPage":2},
+        "links":[
+            {"rel":"search","href":"search{?query}","type":"application/opds+json","templated":true},
+            {"rel":["first","previous"],"href":"https://example.com/?page=1","type":"application/opds+json"},
+            {"rel":"next","href":"https://example.com/?page=3","type":"application/opds+json"}
+        ],
+        "publications":[
+            {"metadata":{"@type":"http://schema.org/Book","title":"A Journey into the Center of the Earth",
+                "author":{"name":"Jules Verne","identifier":"http://isni.org/isni/0000000121400562"},
+                "translator":"Frederick Amadeus Malleson","language":"en",
+                "description":"<p>The <i>story</i> &amp; more.</p>",
+                "belongsTo":{"series":{"name":"The Extraordinary Voyages","position":3}}},
+             "links":[
+                {"rel":"self","href":"http://example.org/publication.json","type":"application/opds-publication+json"},
+                {"rel":"download","href":"http://example.org/file.epub","type":"application/epub+zip"}
+             ],
+             "images":[
+                {"href":"http://example.org/cover.jpg","type":"image/jpeg","height":1400,"width":800},
+                {"href":"http://example.org/cover-small.jpg","type":"image/jpeg","height":700,"width":400}
+             ]},
+            {"metadata":{"title":"Plain Author","author":"Herman Melville","language":"en"},
+             "links":[{"href":"moby.epub","rel":"download"}],
+             "images":[{"href":"http://example.org/plain.png","type":"image/png"}]},
+            {"metadata":{"title":"Array Authors","author":[{"name":"One"},{"name":"Two"}],"language":"en"},
+             "links":[{"href":"arr.epub","rel":"download"}]},
+            {"metadata":{"title":"Contributors Win","contributors":[{"name":"Listed"}],"author":"Ignored","language":"en"},
+             "links":[{"href":"listed.epub","rel":"download"}]}
+        ]}"#;
+        let feed = parse_str(body);
+        assert_eq!(feed.previous.as_deref(), Some("https://example.com/?page=1"));
+        assert_eq!(feed.next.as_deref(), Some("https://example.com/?page=3"));
+        assert_eq!(feed.total, Some(5678));
+        assert_eq!(feed.per_page, Some(50));
+        assert_eq!(feed.start_index, Some(51));
+        match &feed.search {
+            Some(Search::Template(t)) => {
+                assert_eq!(t.search_url("moby dick").as_deref(), Some("http://192.168.1.20:8080/search?moby%20dick"))
+            }
+            other => panic!("search: {other:?}"),
+        }
+        let by_title = |title: &str| feed.entries.iter().find(|e| e.title == title).expect("book");
+        let journey = by_title("A Journey into the Center of the Earth");
+        assert_eq!(journey.authors, ["Jules Verne"]);
+        assert_eq!(journey.series.as_deref(), Some("The Extraordinary Voyages"));
+        assert_eq!(journey.summary.as_deref(), Some("<p>The <i>story</i> &amp; more.</p>"));
+        assert_eq!(journey.cover.as_deref(), Some("http://example.org/cover.jpg"));
+        assert_eq!(journey.thumbnail.as_deref(), Some("http://example.org/cover.jpg"));
+        let acq = journey.acquisitions();
+        assert_eq!(acq.len(), 1, "{acq:?}");
+        assert_eq!(acq[0].format, Some(BookFormat::Epub));
+        assert_eq!(acq[0].access, Access::Free);
+        assert!(acq[0].downloadable());
+        let plain = by_title("Plain Author");
+        assert_eq!(plain.authors, ["Herman Melville"]);
+        assert_eq!(plain.cover.as_deref(), Some("http://example.org/plain.png"));
+        assert_eq!(plain.thumbnail.as_deref(), Some("http://example.org/plain.png"));
+        assert!(plain.acquisitions()[0].downloadable());
+        assert_eq!(by_title("Array Authors").authors, ["One", "Two"]);
+        assert_eq!(by_title("Contributors Win").authors, ["Listed"]);
+    }
+
+    #[test]
+    fn a_plain_description_stays_plain_text() {
+        // A description with no markup is text: kept as written (the
+        // sheet's `synopsis_html` paragraphs it), where a literal
+        // `<`/`&` in markup-shaped text stays markup — never escaped
+        // a second time into `&lt;`/`&amp;amp;`.
+        let body = r#"{"metadata":{"title":"T"},"publications":[
+            {"metadata":{"title":"B","identifier":"urn:b","description":"One & two\n\nNext 1 < 2."},"links":[{"href":"b.epub"}]},
+            {"metadata":{"title":"C","identifier":"urn:c","description":"<p>Hi &amp; bye</p>"},"links":[{"href":"c.epub"}]}
+        ]}"#;
+        let feed = parse_str(body);
+        assert_eq!(
+            feed.entries[0].summary.as_deref(),
+            Some("One & two\n\nNext 1 < 2."),
+            "{:?}",
+            feed.entries[0].summary
+        );
+        assert_eq!(feed.entries[1].summary.as_deref(), Some("<p>Hi &amp; bye</p>"));
     }
 }

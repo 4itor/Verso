@@ -3123,6 +3123,21 @@ function renderCatalogPresets(selected) {
   if (!catalogData.presets.some((p) => p.key === selected)) select.value = "";
 }
 
+function onCatalogPresetChange() {
+  // Like the Kindle's preset picker: a preset fills an address still
+  // untouched — empty, or holding nothing but some preset's pattern —
+  // with its own pattern; a typed address is never overwritten.
+  const preset = catalogData.presets.find((p) => p.key === $("catalog-preset").value);
+  const address = $("catalog-address");
+  const typed = address.value;
+  const untouched =
+    !preset && !typed.trim()
+      ? false
+      : !typed.trim() || catalogData.presets.some((p) => p.pattern && p.pattern === typed);
+  if (preset && untouched) address.value = preset.pattern || "";
+  renderCatalogAddressHint();
+}
+
 function renderCatalogAddressHint() {
   const hint = $("catalog-address-hint");
   const address = $("catalog-address").value;
@@ -3178,7 +3193,7 @@ function closeCatalogForm() {
 $("catalog-add").addEventListener("click", () => openCatalogForm(null));
 $("catalog-address").addEventListener("input", renderCatalogAddressHint);
 $("catalog-password").addEventListener("input", renderCatalogAddressHint);
-$("catalog-preset").addEventListener("change", renderCatalogAddressHint);
+$("catalog-preset").addEventListener("change", onCatalogPresetChange);
 $("catalog-cancel").addEventListener("click", closeCatalogForm);
 $("catalog-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();

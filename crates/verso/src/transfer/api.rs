@@ -379,6 +379,43 @@ mod tests {
         assert!(!PAGE_SOURCE.contains("innerHTML"), "lists are built with textContent");
     }
 
+    /// Regression: the preset picker fills an untouched address with
+    /// the new preset's pattern (as the Kindle's does) through
+    /// `opds::presets` patterns the API carries, and leaves a
+    /// user-entered address alone.
+    #[test]
+    fn catalog_preset_change_fills_only_untouched_addresses() {
+        let handler = PAGE_SOURCE
+            .split("function onCatalogPresetChange()")
+            .nth(1)
+            .expect("the preset change handler")
+            .split("function renderCatalogAddressHint()")
+            .next()
+            .expect("the handler body");
+        assert!(
+            handler.contains("catalogData.presets.some((p) => p.pattern && p.pattern === typed)"),
+            "untouched means empty or another preset's pattern: {handler}"
+        );
+        assert!(
+            handler.contains("if (preset && untouched) address.value = preset.pattern"),
+            "the new preset fills it: {handler}"
+        );
+        assert!(
+            handler.contains("p.pattern === typed"),
+            "only a preset's own pattern counts as untouched, so a typed address stands: {handler}"
+        );
+        for preset in crate::opds::presets::PRESETS {
+            assert!(
+                PAGE_SOURCE.contains(&format!("[\"{}\"]", preset.key))
+                    || preset.key.is_empty()
+                    || PAGE_SOURCE.contains("preset.key"),
+                "preset {} reaches the page by key",
+                preset.key
+            );
+        }
+        assert!(PAGE_SOURCE.contains("\"change\", onCatalogPresetChange"));
+    }
+
     /// `tr` shows a missing key as itself, so every key the page asks for
     /// must be a web message in en.ftl. Any quoted `"web-…"` counts: the page
     /// also names keys in attributes and lookup tables, not only in `tr(`.

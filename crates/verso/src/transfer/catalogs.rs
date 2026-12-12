@@ -216,7 +216,14 @@ impl Catalogs {
             .collect();
         let presets: Vec<Value> = PRESETS
             .iter()
-            .map(|p| json!({ "key": p.key, "name": preset_name(p.key, l10n), "placeholder": p.placeholder }))
+            .map(|p| {
+                json!({
+                    "key": p.key,
+                    "name": preset_name(p.key, l10n),
+                    "pattern": p.pattern,
+                    "placeholder": p.placeholder
+                })
+            })
             .collect();
         json!({
             "catalogs": catalogs,
@@ -359,7 +366,9 @@ pub(super) mod tests {
         assert_eq!(body["presets"].as_array().unwrap().len(), PRESETS.len());
         assert_eq!(body["presets"][0]["key"], "calibre");
         assert_eq!(body["presets"][0]["name"], "Calibre");
+        assert_eq!(body["presets"][0]["pattern"], "http://");
         assert_eq!(body["presets"][0]["placeholder"], "http://<computer>:8080/opds");
+        assert_eq!(body["presets"][5]["pattern"], "https://www.gutenberg.org/ebooks/search.opds/");
         assert_eq!(body["presets"][7]["name"], "Other");
 
         // Add one: the password goes in, and never comes back out.
