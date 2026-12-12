@@ -1,5 +1,8 @@
 //! Writing releases: staged component folders → reproducible archives,
 //! `latest.json`, `installed.json`, the first-install zip and the KPM `.kpkg`.
+//! The zip also carries `latest.json` (at [`manifest_entry`]), and
+//! [`embed_signature`] appends its signature after signing, so an update from
+//! the zip alone can be verified.
 //! Used by `verso-release` (scripts/package.sh and scripts/deploy.sh).
 use crate::{
     Archive, Component, FORMAT, FileEntry, INSTALLED_PATH, Installed, InstalledComponent, MODE_EXEC, MODE_FILE,
@@ -207,9 +210,35 @@ pub enum ZipLayout<'a> {
 /// The folder of the Kobo's storage that components install into.
 pub const KOBO_INSTALL_DIR: &str = ".adds";
 
+/// Where the zips hold the release manifest, under the install root:
+/// `verso/update/release/<version>/latest.json` (and `.minisig` beside it).
+/// No component may own anything under [`RELEASE_DIR`]. By version, so a kept
+/// manifest never replaces another release's.
+pub fn manifest_entry(version: &Version) -> String {
+    format!("{RELEASE_DIR}{version}/latest.json")
+}
+
+const RELEASE_DIR: &str = "verso/update/release/";
+
+/// `platform`'s zip name for `version`.
+fn platform_zip_name(version: &Version, platform: Platform) -> String {
+    match platform {
+        Platform::Kindle => zip_name(version),
+        Platform::Kobo => kobo_zip_name(version),
+    }
+}
+
+/// The entry's path within `platform`'s zip.
+fn zip_entry_path(version: &Version, platform: Platform) -> String {
+    match platform {
+        Platform::Kindle => manifest_entry(version),
+        Platform::Kobo => format!("{KOBO_INSTALL_DIR}/{}", manifest_entry(version)),
+    }
+}
+
 /// Builds a release in `out`: one archive per component, `latest.json`, the
-/// first-install zip (the required components plus `installed.json`), and
-/// optionally `verso-<version>.kpkg`. Signing is a separate step.
+/// first-install zip (the required components, `installed.json` and the
+/// unsigned manifest), and optionally `verso-<version>.kpkg`. Signing is a separate step.
 pub fn pack(opts: &PackOptions) -> Result<Manifest> {
     ensure!(opts.kpm.is_none() || matches!(opts.zip, ZipLayout::Kindle), "KPM packages are for the Kindle");
     check_stage(opts.specs, opts.stage)?;
@@ -245,18 +274,33 @@ pub fn pack(opts: &PackOptions) -> Result<Manifest> {
         components,
     };
     manifest.validate()?;
+    for c in &manifest.components {
+        for f in &c.files {
+            // Folded like Manifest::validate: the Kindle's FAT ignores case.
+            let path = format!("{}/{}", c.install, f.path);
+            let folded = path.to_lowercase();
+            ensure!(
+                folded != RELEASE_DIR.trim_end_matches('/') && !folded.starts_with(RELEASE_DIR),
+                "component {} owns {path}, under {RELEASE_DIR}",
+                c.id
+            );
+        }
+    }
     let mut json = serde_json::to_vec_pretty(&manifest)?;
     json.push(b'\n');
-    fs::write(opts.out.join("latest.json"), json)?;
+    fs::write(opts.out.join("latest.json"), &json)?;
 
     let required: Vec<&str> = manifest.components.iter().filter(|c| c.required).map(|c| c.id.as_str()).collect();
     let installed = Installed::from_manifest(&manifest, &required, false);
     let entries = collect_install_entries(opts.stage, &manifest, &installed)?;
+    // The manifest goes in the zip only; the .kpkg shares `entries`.
+    let mut zipped = entries.clone();
+    zipped.insert(manifest_entry(&opts.version), (json, MODE_FILE));
     match opts.zip {
-        ZipLayout::Kindle => write_zip(&entries, &opts.out.join(zip_name(&opts.version)))?,
+        ZipLayout::Kindle => write_zip(&zipped, &opts.out.join(zip_name(&opts.version)))?,
         ZipLayout::Kobo { root_files } => {
             let mut onboard: BTreeMap<String, (Vec<u8>, u32)> =
-                entries.iter().map(|(path, file)| (format!("{KOBO_INSTALL_DIR}/{path}"), file.clone())).collect();
+                zipped.iter().map(|(path, file)| (format!("{KOBO_INSTALL_DIR}/{path}"), file.clone())).collect();
             for path in root_files {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
                 ensure!(is_safe_path(&name), "{} can't go at the root of the zip", path.display());
@@ -336,6 +380,14 @@ fn collect_install_entries(
     Ok(entries)
 }
 
+fn zip_options() -> SimpleFileOptions {
+    let time = zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0).unwrap();
+    SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(9))
+        .last_modified_time(time)
+}
+
 /// A zip that mirrors the device's storage: unpacked at its root, it installs
 /// Verso. Folders, then files, sorted, with fixed times.
 fn write_zip(entries: &BTreeMap<String, (Vec<u8>, u32)>, out: &Path) -> Result<()> {
@@ -347,11 +399,7 @@ fn write_zip(entries: &BTreeMap<String, (Vec<u8>, u32)>, out: &Path) -> Result<(
             p = parent;
         }
     }
-    let time = zip::DateTime::from_date_and_time(2026, 1, 1, 0, 0, 0).unwrap();
-    let options = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .compression_level(Some(9))
-        .last_modified_time(time);
+    let options = zip_options();
     let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(out)?));
     for folder in folders {
         zip.add_directory(folder, options.unix_permissions(0o755))?;
@@ -471,7 +519,9 @@ fn append_tar_dir<W: Write>(tar: &mut tar::Builder<W>, path: &str) -> Result<()>
 
 /// Checks `platform`'s release folder before publishing: the signature with
 /// `keys`, then every archive's size and hash, and that each archive holds
-/// exactly the component's files with the listed hashes and modes.
+/// exactly the component's files with the listed hashes and modes. Last, the
+/// first-install zip must carry `latest.json` and its signature
+/// ([`embed_signature`]).
 pub fn verify_release(dir: &Path, keys: &[&str], platform: Platform) -> Result<Manifest> {
     let manifest_bytes = fs::read(dir.join("latest.json"))?;
     let signature =
@@ -483,7 +533,81 @@ pub fn verify_release(dir: &Path, keys: &[&str], platform: Platform) -> Result<M
         ensure!(sha256_hex(&bytes) == c.archive.sha256, "{}: hash differs from the manifest", c.archive.url);
         check_archive(&bytes, c).with_context(|| c.archive.url.clone())?;
     }
+    let embedded = read_embedded(dir, &manifest.version, platform)?;
+    ensure!(
+        embedded.is_some_and(|sig| sig == signature.as_bytes()),
+        "the zip holds no signature equal to latest.json.minisig (run verso-release embed-signature)"
+    );
     Ok(manifest)
+}
+
+/// Reads `platform`'s zip in `dir`: its manifest must equal `dir/latest.json`;
+/// returns the signature beside it, if any.
+fn read_embedded(dir: &Path, version: &Version, platform: Platform) -> Result<Option<Vec<u8>>> {
+    let path = dir.join(platform_zip_name(version, platform));
+    let mut zip = zip::ZipArchive::new(File::open(&path).with_context(|| format!("reading {}", path.display()))?)
+        .with_context(|| path.display().to_string())?;
+    let entry = zip_entry_path(version, platform);
+    let mut read = |name: &str| -> Result<Option<Vec<u8>>> {
+        let file = match zip.by_name(name) {
+            Ok(file) => file,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("{} entry {name}", path.display())),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_ZIPPED_MANIFEST + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_ZIPPED_MANIFEST, "{name} is too large");
+        Ok(Some(bytes))
+    };
+    let manifest = read(&entry)?.with_context(|| format!("{} holds no {entry}", path.display()))?;
+    ensure!(
+        manifest == fs::read(dir.join("latest.json"))?,
+        "{} holds a {entry} that differs from latest.json",
+        path.display()
+    );
+    read(&format!("{entry}.minisig"))
+}
+
+/// More than any real manifest, and a bound on what is read from a zip.
+const MAX_ZIPPED_MANIFEST: u64 = 4 << 20;
+
+/// Appends `latest.json.minisig` to `platform`'s zip in `dir`, beside the
+/// manifest `pack` put there, so the zip alone proves its release. Checks
+/// first that the zip's manifest equals `dir/latest.json` and that the
+/// signature verifies with `keys` for `platform`. The zip's existing entries
+/// keep their bytes. Returns false, changing nothing, when the zip already
+/// holds this signature; a different one is an error (package again).
+pub fn embed_signature(dir: &Path, keys: &[&str], platform: Platform) -> Result<bool> {
+    let manifest_bytes = fs::read(dir.join("latest.json"))?;
+    let signature =
+        fs::read_to_string(dir.join("latest.json.minisig")).context("reading latest.json.minisig (not signed yet?)")?;
+    let manifest = verify_manifest(&manifest_bytes, &signature, keys, platform)?;
+    let embedded = read_embedded(dir, &manifest.version, platform)?;
+    if let Some(existing) = embedded {
+        ensure!(existing == signature.as_bytes(), "the zip already holds another signature; package the release again");
+        return Ok(false);
+    }
+    let path = dir.join(platform_zip_name(&manifest.version, platform));
+    // Appended to a copy, renamed over the zip: appending overwrites the old
+    // central directory, so an interruption would leave a zip nothing reads.
+    let tmp = path.with_extension("zip.tmp");
+    fs::copy(&path, &tmp).with_context(|| format!("copying {}", path.display()))?;
+    let append = || -> Result<()> {
+        let file = fs::OpenOptions::new().read(true).write(true).open(&tmp)?;
+        let mut zip = zip::ZipWriter::new_append(file)?;
+        zip.start_file(
+            format!("{}.minisig", zip_entry_path(&manifest.version, platform)),
+            zip_options().unix_permissions(MODE_FILE),
+        )?;
+        zip.write_all(signature.as_bytes())?;
+        zip.finish()?.sync_all()?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    };
+    append().with_context(|| format!("appending to {}", path.display())).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })?;
+    Ok(true)
 }
 
 /// Reads a component archive without unpacking it and checks it holds

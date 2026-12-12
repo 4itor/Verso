@@ -85,13 +85,18 @@ cmd_publish() {
     [ -f "$out/latest.json" ] || die "downloaded draft has no latest.json"
     echo "==> signing and verifying $version"
     scripts/sign-release.sh "$version"
-    echo "==> uploading signatures and publishing $tag"
-    local sigs=("$out/latest.json.minisig") tmp
+    echo "==> uploading signatures and the zips that now carry them, and publishing $tag"
+    # The zips again: sign-release.sh appended the signature to each.
+    # The signatures last, so a failed upload never leaves a signed draft
+    # without its zip.
+    local sigs=("$out/verso-$version.zip") tmp
     if [ -d "$out/kobo" ]; then
         tmp="$(mktemp -d)"
         cp "$out/kobo/latest.json.minisig" "$tmp/kobo-latest.json.minisig"
-        sigs+=("$tmp/kobo-latest.json.minisig")
+        sigs+=("$out/kobo/verso-$version-kobo.zip")
     fi
+    sigs+=("$out/latest.json.minisig")
+    [ -z "${tmp:-}" ] || sigs+=("$tmp/kobo-latest.json.minisig")
     gh release upload "$tag" "${sigs[@]}" --clobber
     [ -z "${tmp:-}" ] || rm -rf "$tmp"
     gh release edit "$tag" --draft=false "${CHANNEL[@]}"
@@ -119,6 +124,7 @@ cmd_publish_local() {
         for d in "${dirs[@]}"; do
             local platform=()
             [ "$d" = "$out/kobo" ] && platform=(--kobo)
+            target/release/verso-release embed-signature --release "$d" "${platform[@]}"
             target/release/verso-release verify --release "$d" "${platform[@]}"
         done
     fi
