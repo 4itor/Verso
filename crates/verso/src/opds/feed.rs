@@ -96,20 +96,29 @@ impl Entry {
     /// share one record (and one book's *Open* never opens another).
     /// The same href on another page or in another session derives the
     /// same fallback, which is what makes the record findable again.
+    ///
+    /// Either way the result passes through [`stored_record_key`]: a
+    /// key past 256 bytes is compacted to its reserved-prefix SHA-256
+    /// here, at the one place every lookup derives its key, so a long
+    /// id's record reloads under the same key it was recorded under
+    /// (and 2,000 such records stay far under the records file's
+    /// 4 MiB read cap). An already-hashed key is never hashed again.
     pub fn record_id(&self) -> String {
-        if !self.id.is_empty() {
-            return self.id.clone();
-        }
-        let link = match &self.kind {
-            EntryKind::Navigation { href } => Some(href.as_str()),
-            EntryKind::Publication { acquisitions } => {
-                acquisitions.first().map(|a| a.href.as_str()).or(self.cover.as_deref())
+        let raw = if !self.id.is_empty() {
+            self.id.clone()
+        } else {
+            let link = match &self.kind {
+                EntryKind::Navigation { href } => Some(href.as_str()),
+                EntryKind::Publication { acquisitions } => {
+                    acquisitions.first().map(|a| a.href.as_str()).or(self.cover.as_deref())
+                }
+            };
+            match link {
+                Some(href) if !href.is_empty() => format!("{FALLBACK_PREFIX}{href}"),
+                _ => String::new(),
             }
         };
-        match link {
-            Some(href) if !href.is_empty() => format!("{FALLBACK_PREFIX}{href}"),
-            _ => String::new(),
-        }
+        stored_record_key(&raw)
     }
 }
 
@@ -141,11 +150,59 @@ pub struct Feed {
 }
 
 /// The prefix of the derived record id for an entry a server leaves
-/// id-less (see [`Entry::record_id`]). Reserved like the downloads
-/// file's hashed-key prefix (a different one): a server id starting
-/// with it is not expected, and the on-disk key space treats the
-/// prefix as opaque either way.
+/// id-less (see [`Entry::record_id`]). Reserved like the hash prefix
+/// below (a different one): a server id starting with it is not
+/// expected, and the record-key space treats the prefix as opaque
+/// either way.
 pub(crate) const FALLBACK_PREFIX: &str = "href:";
+
+/// On disk (and in every lookup), a record key longer than this is
+/// stored compacted (see [`stored_record_key`]): the worst case is
+/// then 2,000 records of a stored key (~77 bytes) plus their book ids
+/// and JSON punctuation — well under the records file's 4 MiB read
+/// cap however long the server's ids are, so a write can never
+/// overflow it and lose every record to the next load's set-aside.
+pub(crate) const STORED_KEY_LIMIT: usize = 256;
+/// The reserved prefix of a compacted record key: the prefix plus the
+/// lowercase hex SHA-256 of the full key's bytes. A raw server id
+/// starting with it is not expected; such a raw id is itself hashed
+/// (double-prefixed), never mistaken for an already-hashed key, and
+/// an already-hashed key is never hashed again.
+pub(crate) const HASHED_KEY_PREFIX: &str = "sha256:";
+
+/// The compacted form of a raw record key: itself, unless it is
+/// longer than [`STORED_KEY_LIMIT`] and not already a hashed key
+/// (prefix + 64 lowercase hex digits), when it becomes
+/// [`HASHED_KEY_PREFIX`] plus the lowercase hex SHA-256 of its
+/// bytes. Idempotent — compacting a compacted key returns it — so
+/// keys read back from disk, normalized once at load, and keys
+/// derived by [`Entry::record_id`] agree without double hashing. A
+/// raw id that merely starts with the prefix (a server id, or a
+/// crafted look-alike) is hashed like any other long key, so it can
+/// never collide with the hashed form of a different key. No new
+/// dependency: `sha2` is already intake's, used for fingerprints.
+pub(crate) fn stored_record_key(raw: &str) -> String {
+    if raw.len() <= STORED_KEY_LIMIT || is_hashed_key(raw) {
+        return raw.to_owned();
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(raw.as_bytes());
+    let mut out = String::with_capacity(HASHED_KEY_PREFIX.len() + digest.len() * 2);
+    out.push_str(HASHED_KEY_PREFIX);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Whether `key` already is a compacted key: the reserved prefix
+/// plus exactly 64 lowercase hex digits (a SHA-256). Anything else
+/// starting with the prefix is a raw id, to be hashed like any
+/// other long key.
+fn is_hashed_key(key: &str) -> bool {
+    let Some(hex) = key.strip_prefix(HASHED_KEY_PREFIX) else { return false };
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// The most entries one feed carries into the model.
 pub const ENTRY_LIMIT: usize = 500;
@@ -283,6 +340,25 @@ mod tests {
         assert_eq!(second.record_id(), "href:http://h/b.epub");
         assert_ne!(first.record_id(), second.record_id());
         assert_eq!(first.record_id(), first.record_id());
+        // A long server id (or a long derived fallback) is compacted
+        // at derivation, so every lookup and the records file agree
+        // on the same short key — and the raw id is never the key.
+        let long_id = "x".repeat(300);
+        let long_book = book(&long_id, "http://h/a.epub");
+        assert_eq!(long_book.record_id(), stored_record_key(&long_id));
+        assert_eq!(long_book.record_id().len(), HASHED_KEY_PREFIX.len() + 64);
+        assert_ne!(long_book.record_id(), long_id);
+        // Compacting a compacted key is a no-op (no double hash), and
+        // a raw id starting with the reserved prefix is hashed like
+        // any other long key, never kept as if already hashed.
+        let hashed = long_book.record_id();
+        assert_eq!(stored_record_key(&hashed), hashed);
+        let prefixed = format!("{HASHED_KEY_PREFIX}{}", "q".repeat(300));
+        assert_ne!(stored_record_key(&prefixed), prefixed);
+        assert_eq!(stored_record_key(&stored_record_key(&prefixed)), stored_record_key(&prefixed));
+        // Short keys are untouched.
+        assert_eq!(stored_record_key("urn:1"), "urn:1");
+        assert_eq!(stored_record_key(""), "");
         // A section derives from its href; a publication with no file
         // and no cover has no link to derive from (empty, as before).
         let section = Entry {

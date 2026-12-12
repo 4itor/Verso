@@ -13,10 +13,11 @@
 //! when live data was edited while it streamed. Any failure deletes
 //! the part; there is no resume.
 //!
-//! This service is the sole owner of `catalog-downloads.json`: it maps
-//! `{ catalog id: { entry id: book id } }` for the most recent
-//! [`RECORDS_LIMIT`] downloads. The file is read on this service's
-//! thread when a screen activates it (before any download it runs),
+//! This service is the sole owner of `catalog-downloads.json`: an
+//! ordered list of `{ catalog id, entry id, book id }` records, oldest
+//! first, for the most recent [`RECORDS_LIMIT`] downloads. The file
+//! is read on this service's thread when a screen activates it (before
+//! any download it runs),
 //! filtered to the catalogues still saved; a catalogue removed through
 //! `Store::update_catalogs` queues its records' pruning here, so a
 //! download finishing afterwards cannot recreate them. Downloads take
@@ -46,19 +47,10 @@ use crate::update::download::Pacer;
 pub(crate) const RECORDS_LIMIT: usize = 2000;
 /// `catalog-downloads.json` is at most this large when read; a larger
 /// file was not written by this service's limits and is set aside.
+/// Entry keys arrive already compacted past 256 bytes (see
+/// `feed::stored_record_key`, applied in `Entry::record_id` and at
+/// load), so writes stay far under this cap however long ids are.
 const RECORDS_MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// On disk, an entry key longer than this is stored compacted (see
-/// [`stored_entry_key`]): the worst case is then 2,000 records of a
-/// stored key (~77 bytes) plus their book ids and JSON punctuation —
-/// well under [`RECORDS_MAX_BYTES`] however long the server's ids are,
-/// so a write can never overflow the read cap and lose every record
-/// to the next load's set-aside.
-const STORED_KEY_LIMIT: usize = 256;
-/// The reserved prefix of a compacted on-disk entry key: the prefix
-/// plus the lowercase hex SHA-256 of the full key's bytes. A server id
-/// starting with it is not expected; read back, such a key is opaque
-/// (it matches only itself re-derived, never the long original).
-const HASHED_KEY_PREFIX: &str = "sha256:";
 /// No download is saved past this, whatever its format allows.
 const HARD_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// The file name: `<Title> - <Author>.<ext>`, shortened to this many
@@ -345,17 +337,21 @@ impl Records {
         )
     }
 
-    /// The records as the file holds them: catalog → entry → book.
-    /// An entry key past [`STORED_KEY_LIMIT`] is stored compacted
-    /// (see [`stored_entry_key`]); every other key is as-is, so files
-    /// written before compaction read back unchanged.
-    fn snapshot(&self) -> BTreeMap<String, BTreeMap<String, String>> {
-        let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    /// The records as the file holds them: an ordered list, oldest
+    /// record first, each `(catalog, entry, book)`. Keys are already
+    /// in their stored form (`Entry::record_id` compacts long ones,
+    /// and the load normalizes old raw keys), so the snapshot is the
+    /// order as-is — the order is what the cap evicts by after a
+    /// restart, so the file must carry it (a map's sorted keys would
+    /// evict by catalogue and entry name instead of age).
+    fn snapshot(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::with_capacity(self.order.len());
         for key in &self.order {
             if let Some(book) = self.books.get(key) {
-                out.entry(key.catalog.clone()).or_default().insert(stored_entry_key(&key.entry), book.clone());
+                out.push((key.catalog.clone(), key.entry.clone(), book.clone()));
             }
         }
+        debug_assert!(out.len() <= RECORDS_LIMIT, "records are capped before they are written");
         out
     }
 }
@@ -930,22 +926,20 @@ impl Downloads {
         let mut order: VecDeque<Key> = VecDeque::new();
         let mut books: HashMap<Key, String> = HashMap::new();
         let mut dropped = false;
-        for (catalog, entries) in loaded {
+        for (catalog, entry, book) in loaded {
             if !keep(&catalog) {
                 dropped = true;
                 continue;
             }
-            for (entry, book) in entries {
-                let key = Key { catalog: catalog.clone(), entry };
-                if order.len() == RECORDS_LIMIT
-                    && let Some(oldest) = order.pop_front()
-                {
-                    books.remove(&oldest);
-                    dropped = true;
-                }
-                order.push_back(key.clone());
-                books.insert(key, book);
+            let key = Key { catalog, entry };
+            if order.len() == RECORDS_LIMIT
+                && let Some(oldest) = order.pop_front()
+            {
+                books.remove(&oldest);
+                dropped = true;
             }
+            order.push_back(key.clone());
+            books.insert(key, book);
         }
         let mut state = self.lock();
         if state.loaded {
@@ -1049,65 +1043,62 @@ impl Downloads {
     }
 }
 
-/// The on-disk form of an entry key: itself, unless it is longer than
-/// [`STORED_KEY_LIMIT`], when it is [`HASHED_KEY_PREFIX`] plus the
-/// lowercase hex SHA-256 of its bytes. Read back, that stored form is
-/// the key (opaque: a long server id's record reloads under its hash,
-/// matching only entries re-derived to the same stored key, while
-/// every short key and every file written before compaction reads
-/// back exactly as written). No new dependency: `sha2` is already
-/// intake's, used for book fingerprints.
-fn stored_entry_key(entry: &str) -> String {
-    if entry.len() <= STORED_KEY_LIMIT {
-        return entry.to_owned();
-    }
-    use sha2::Digest as _;
-    let digest = sha2::Sha256::digest(entry.as_bytes());
-    let mut out = String::with_capacity(HASHED_KEY_PREFIX.len() + digest.len() * 2);
-    out.push_str(HASHED_KEY_PREFIX);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-/// Reads `catalog-downloads.json`: `{ catalog id: { entry id: book id } }`.
+/// Reads `catalog-downloads.json`: an ordered list of `[catalog id,
+/// entry id, book id]` records, oldest first. A previous version's
+/// nested `{ catalog id: { entry id: book id } }` map reads as a
+/// fallback (see the body). Every entry key is normalized through
+/// `feed::stored_record_key` exactly once (see the body).
 /// A missing file is empty; a broken or oversized one is set aside as
 /// `.bad` and reads empty (its parse error is never logged: an entry id
 /// can quote a server URL).
-fn load_records(path: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
+fn load_records(path: &Path) -> Vec<(String, String, String)> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => {
             log::warn!("catalogue downloads: reading {}: {e}", path.display());
-            return BTreeMap::new();
+            return Vec::new();
         }
     };
     let mut bytes = Vec::new();
     if file.take(RECORDS_MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > RECORDS_MAX_BYTES {
         let _ = set_aside(path, &"catalogue downloads file too large");
-        return BTreeMap::new();
+        return Vec::new();
     }
-    match serde_json::from_slice::<BTreeMap<String, BTreeMap<String, String>>>(&bytes) {
-        Ok(map) => map
-            .into_iter()
-            .map(|(catalog, entries)| {
-                (
-                    catalog,
-                    entries
-                        .into_iter()
-                        .filter(|(entry, book)| !entry.is_empty() && !book.is_empty())
-                        .collect::<BTreeMap<String, String>>(),
-                )
-            })
-            .filter(|(catalog, entries)| !catalog.is_empty() && !entries.is_empty())
-            .collect(),
-        Err(_) => {
-            let _ = set_aside(path, &"invalid catalogue downloads file");
-            BTreeMap::new()
-        }
-    }
+    // The current format first: an ordered list of `[catalog, entry,
+    // book]` records, oldest first — the order the file was written in
+    // is the order the cap evicts in after a restart. A previous
+    // version wrote a nested `{ catalog id: { entry id: book id } }`
+    // map, whose chronology the map itself has already lost (its keys
+    // are catalogue- then entry-sorted): read that as a fallback, in
+    // map order, so an upgraded install keeps every record it had.
+    let records = match serde_json::from_slice::<Vec<(String, String, String)>>(&bytes) {
+        Ok(list) => list,
+        Err(_) => match serde_json::from_slice::<BTreeMap<String, BTreeMap<String, String>>>(&bytes) {
+            Ok(map) => map
+                .into_iter()
+                .flat_map(|(catalog, entries)| {
+                    entries.into_iter().map(move |(entry, book)| (catalog.clone(), entry, book))
+                })
+                .collect::<Vec<(String, String, String)>>(),
+            Err(_) => {
+                let _ = set_aside(path, &"invalid catalogue downloads file");
+                return Vec::new();
+            }
+        },
+    };
+    // Entry keys normalize through `feed::stored_record_key` exactly
+    // once: a long raw key written before keys were compacted at
+    // derivation (or by the brief write-side-only compaction) reloads
+    // under its compacted form, an already-hashed key is left alone
+    // (never double-hashed), and a short key is untouched.
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    records
+        .into_iter()
+        .filter(|(catalog, entry, book)| !catalog.is_empty() && !entry.is_empty() && !book.is_empty())
+        .map(|(catalog, entry, book)| (catalog, super::feed::stored_record_key(&entry), book))
+        .filter(|(catalog, entry, _)| seen.insert((catalog.clone(), entry.clone())))
+        .collect()
 }
 
 /// The format a download is saved as: the feed's, or the href
@@ -1131,25 +1122,29 @@ fn build_name(job: &Download, format: BookFormat, server: Option<String>) -> Res
             stem.push_str(" - ");
             stem.push_str(&job.authors.join(", "));
         }
-        // The acquisition URL's own extension stands when it validates
-        // as a book file (a compound subtype `.fb2.zip`, `.fbz`, `.cbt`
-        // included), even where it conflicts with the feed's format —
-        // the bytes are what they are, and the planned and final names
-        // must agree on the extension the cap is picked from. Without
-        // one, the format's own extension.
+        // The acquisition URL's own extension stands only when it is
+        // this format's (a compound subtype `.fb2.zip`, `.fbz`, `.cbt`
+        // included): the bytes are sniffed and read as `format`, so a
+        // conflicting server extension (an `.epub` name over FB2 bytes,
+        // say) must not stand — the format's own extension wins.
+        // `planned` picks the cap from this name, and the final name
+        // below keeps the same subtype through the rename.
         (stem, server_extension(&job.acquisition.href, format))
     } else {
         match server {
             Some(name) => {
                 // As above, whichever name the server gave (the planned
-                // href name or a `Content-Disposition` one): a validated
-                // book extension stands whole — compound subtypes and
-                // conflicting spellings alike — and only a non-book name
-                // takes the acquisition format's extension.
+                // href name or a `Content-Disposition` one): its
+                // extension stands whole only when it is this format's —
+                // a conflicting compound subtype (`.fb2.zip` over
+                // non-FB2 bytes) does not, and the name then ends in
+                // the format's own extension, as the planned name did.
                 let (stem, ext) = crate::library::format::split_name(&name);
                 match BookFormat::from_path(Path::new(&name)) {
-                    Some(_) => (stem.to_owned(), ext.unwrap_or_else(|| format.extension()).to_owned()),
-                    None => (stem.to_owned(), format.extension().to_owned()),
+                    Some(matched) if matched == format => {
+                        (stem.to_owned(), ext.unwrap_or_else(|| format.extension()).to_owned())
+                    }
+                    _ => (stem.to_owned(), format.extension().to_owned()),
                 }
             }
             None => ("book".to_owned(), format.extension().to_owned()),
@@ -1190,18 +1185,18 @@ fn server_name(answer: &crate::net::Answer, href: &str) -> Option<String> {
 }
 
 /// The extension the href's file name carries, in its own spelling,
-/// when it validates as a book file — a compound subtype (`.fb2.zip`,
-/// `.fbz`, `.cbt`) whole, and a conflicting one too (the server's word
-/// on its bytes beats the feed's format word, and the titleless
-/// branch's validated name must agree with this one) — else `format`'s
-/// own extension. A non-book href name (`.bin`, no name) is none of
-/// the format's business.
+/// when it is `format`'s — a compound subtype (`.fb2.zip`, `.fbz`,
+/// `.cbt`) whole — else `format`'s own extension. A conflicting
+/// server extension never stands: the bytes are sniffed and read as
+/// `format`, so the saved name must end in `format`'s spelling (the
+/// planned name picks the cap, and the final name keeps the same
+/// subtype through the rename).
 fn server_extension(href: &str, format: BookFormat) -> String {
     let Some(name) = href_server_name(href) else { return format.extension().to_owned() };
     let ext = crate::library::format::split_name(&name).1;
     match BookFormat::from_path(Path::new(&name)) {
-        Some(_) => ext.unwrap_or_else(|| format.extension()).to_owned(),
-        None => format.extension().to_owned(),
+        Some(matched) if matched == format => ext.unwrap_or_else(|| format.extension()).to_owned(),
+        _ => format.extension().to_owned(),
     }
 }
 

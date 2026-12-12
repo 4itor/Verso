@@ -11,7 +11,7 @@ use crate::net::tests::{Gate, Reply as Serve, Server};
 use crate::opds::feed::{Access, Acquisition, Entry, EntryKind};
 use crate::platform::Waker;
 use crate::store::Catalog;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -360,11 +360,11 @@ fn records_are_capped_survive_a_restart_and_prune_with_their_catalogue() {
     let started = std::time::Instant::now();
     loop {
         let status = restarted.status();
-        let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+        let on_disk: Vec<(String, String, String)> =
             serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
         if status.book("cat1", "e1").is_none()
-            && !on_disk.contains_key("cat1")
-            && on_disk.contains_key("cat2")
+            && !on_disk.iter().any(|r| r.0 == "cat1")
+            && on_disk.iter().any(|r| r.0 == "cat2")
             && status.book("cat2", "other").is_some()
         {
             break;
@@ -375,12 +375,11 @@ fn records_are_capped_survive_a_restart_and_prune_with_their_catalogue() {
 
     // Capped at the most recent records: the cap is a property of the
     // records file, so load one of RECORDS_LIMIT + 5 records (written
-    // as another service would have left them) and read it back through
-    // a fresh service's activation — one write, not one per record.
-    let capped: BTreeMap<String, BTreeMap<String, String>> =
-        [("cat1".to_owned(), (0..(RECORDS_LIMIT + 5)).map(|i| (format!("e{i}"), format!("b{i}"))).collect())]
-            .into_iter()
-            .collect();
+    // as another service would have left them — the ordered list,
+    // oldest first) and read it back through a fresh service's
+    // activation — one write, not one per record.
+    let capped: Vec<(String, String, String)> =
+        (0..(RECORDS_LIMIT + 5)).map(|i| ("cat1".to_owned(), format!("e{i}"), format!("b{i}"))).collect();
     restarted_store.update_catalogs(|catalogs| catalogs.push(catalog("cat1", &b.server.url("/opds")))).unwrap();
     crate::store::atomic_bytes(&b.store.root().join(FILE), &serde_json::to_vec(&capped).unwrap()).unwrap();
     let capped_service = Store::at(b.root.join("data")).catalog_downloads();
@@ -402,24 +401,120 @@ fn records_are_capped_survive_a_restart_and_prune_with_their_catalogue() {
     assert_eq!(status.book("cat1", "e0"), None, "the oldest fell off");
     assert!(status.book("cat1", &format!("e{}", RECORDS_LIMIT + 4)).is_some());
     // The over-cap load persisted its filtered snapshot: the file on
-    // disk is the capped map, not the oversized one it read.
+    // disk is the capped ordered list, oldest kept first, not the
+    // oversized one it read.
     let started = std::time::Instant::now();
     loop {
-        let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+        let on_disk: Vec<(String, String, String)> =
             serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
-        let kept = on_disk.get("cat1").map_or(0, BTreeMap::len);
-        if kept == RECORDS_LIMIT
-            && !on_disk["cat1"].contains_key("e0")
-            && on_disk["cat1"].contains_key(&format!("e{}", RECORDS_LIMIT + 4))
+        if on_disk.len() == RECORDS_LIMIT
+            && on_disk[0].1 == "e5"
+            && on_disk[RECORDS_LIMIT - 1].1 == format!("e{}", RECORDS_LIMIT + 4)
         {
             break;
         }
         assert!(
             started.elapsed() < Duration::from_secs(10),
-            "the filtered snapshot was never persisted: {kept} records on disk"
+            "the filtered snapshot was never persisted: {} records on disk",
+            on_disk.len()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn records_keep_their_chronology_across_a_restart_for_eviction() {
+    // The cap evicts the oldest record — but only if the file still
+    // knows the order after a restart. These records are deliberately
+    // nonlexical in both keys: chronology runs `zcat/e9` (oldest),
+    // `acat/e0`, `mcat/e5`, … while a sorted map would order them
+    // `acat` first and `zcat` last, evicting the newest-looking
+    // catalogue's oldest first. Written as a service would leave
+    // them (the ordered list, oldest first), read back through a
+    // fresh service, then pushed past the cap one at a time: each
+    // eviction must take the chronologically oldest record left,
+    // whatever its catalogue or entry name sorts as.
+    let b = Bench::new();
+    b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
+    for id in ["acat", "mcat", "zcat"] {
+        b.store
+            .update_catalogs(|catalogs| {
+                if !catalogs.iter().any(|c| c.id == id) {
+                    catalogs.push(catalog(id, &b.server.url("/opds")));
+                }
+            })
+            .unwrap();
+    }
+    // Chronological order, oldest first, deliberately scrambled
+    // against every sorted order (catalogue-major and entry-major).
+    let mut records: Vec<(String, String, String)> = (0..RECORDS_LIMIT)
+        .map(|i| {
+            let catalog = ["zcat", "acat", "mcat"][i % 3].to_owned();
+            let entry = format!("e{}", (i * 7919) % RECORDS_LIMIT);
+            (catalog, entry, format!("b{i}"))
+        })
+        .collect();
+    assert_eq!(records.len(), RECORDS_LIMIT);
+    // The scramble is a permutation: no duplicate (catalog, entry).
+    let distinct: std::collections::HashSet<(&String, &String)> = records.iter().map(|(c, e, _)| (c, e)).collect();
+    assert_eq!(distinct.len(), RECORDS_LIMIT, "the scrambled order is a permutation");
+    crate::store::atomic_bytes(&b.store.root().join(FILE), &serde_json::to_vec(&records).unwrap()).unwrap();
+
+    let restarted_store = Store::at(b.root.join("data"));
+    restarted_store.with_space_free({
+        let free = b.free.clone();
+        Arc::new(move |_| Ok(free.load(Ordering::Relaxed)))
+    });
+    restarted_store.install_library_worker(&b._worker);
+    let restarted = restarted_store.catalog_downloads();
+    restarted.activate(&Waker::new(|| {}));
+    let started = std::time::Instant::now();
+    loop {
+        if restarted.status().books.len() == RECORDS_LIMIT {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the load never landed: {} books",
+            restarted.status().books.len()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(restarted.status().books.len(), RECORDS_LIMIT);
+    for (catalog, entry, book) in &records {
+        assert_eq!(restarted.status().book(catalog, entry), Some(book.as_str()), "{catalog}/{entry}");
+    }
+
+    // Three new downloads, each evicting exactly the then-oldest
+    // record — the head of the on-disk order, not the lexically
+    // first key — through the restarted service itself (the public
+    // path, as a restarted process would run them).
+    for n in 0..3 {
+        let (oldest_catalog, oldest_entry, _) = records.remove(0);
+        let job = b.job(&format!("new-{n}"), &format!("New {n}"), &[], Some(EPUB.len() as u64));
+        assert_eq!(b.download_and_wait(&restarted, &job), Ok(()), "new download {n}");
+        assert_eq!(
+            restarted.status().book(&oldest_catalog, &oldest_entry),
+            None,
+            "eviction {n} took {oldest_catalog}/{oldest_entry}, not the chronological oldest"
+        );
+        assert!(restarted.status().book("cat1", &format!("new-{n}")).is_some());
+        assert_eq!(restarted.status().books.len(), RECORDS_LIMIT);
+        // Every surviving record still resolves to its own book.
+        for (catalog, entry, book) in &records {
+            assert_eq!(restarted.status().book(catalog, entry), Some(book.as_str()), "{catalog}/{entry}");
+        }
+    }
+    // And the file on disk is still the ordered list, oldest first:
+    // the three evicted heads are gone, the survivors keep their
+    // relative order, and the new records end it.
+    let on_disk: Vec<(String, String, String)> =
+        serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
+    assert_eq!(on_disk.len(), RECORDS_LIMIT);
+    assert_eq!(&on_disk[..RECORDS_LIMIT - 3], records.as_slice());
+    assert_eq!(on_disk[RECORDS_LIMIT - 3].1, "new-0");
+    assert_eq!(on_disk[RECORDS_LIMIT - 2].1, "new-1");
+    assert_eq!(on_disk[RECORDS_LIMIT - 1].1, "new-2");
 }
 
 #[test]
@@ -434,11 +529,11 @@ fn a_cold_load_persists_the_filtered_snapshot_for_a_removed_catalogue() {
     // cat2's record exists only in the file (written as another
     // service would have left it); cat2 is then removed before the
     // fresh service ever loads.
-    let mut seeded: BTreeMap<String, BTreeMap<String, String>> =
+    let mut seeded: Vec<(String, String, String)> =
         serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
-    seeded.insert("cat2".into(), [("x1".to_owned(), "bx".to_owned())].into_iter().collect());
+    seeded.push(("cat2".into(), "x1".into(), "bx".into()));
     crate::store::atomic_bytes(&b.store.root().join(FILE), &serde_json::to_vec(&seeded).unwrap()).unwrap();
-    assert!(seeded.contains_key("cat2") && seeded.contains_key("cat1"), "both records are on disk");
+    assert!(seeded.iter().any(|r| r.0 == "cat2") && seeded.iter().any(|r| r.0 == "cat1"), "both records are on disk");
     let fresh_store = Store::at(b.root.join("data"));
     fresh_store.with_space_free({
         let free = b.free.clone();
@@ -450,12 +545,12 @@ fn a_cold_load_persists_the_filtered_snapshot_for_a_removed_catalogue() {
     let started = std::time::Instant::now();
     loop {
         let status = fresh.status();
-        let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+        let on_disk: Vec<(String, String, String)> =
             serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
         if status.book("cat1", "e1").is_some()
             && status.book("cat2", "x1").is_none()
-            && !on_disk.contains_key("cat2")
-            && on_disk.contains_key("cat1")
+            && !on_disk.iter().any(|r| r.0 == "cat2")
+            && on_disk.iter().any(|r| r.0 == "cat1")
         {
             break;
         }
@@ -723,7 +818,7 @@ fn a_competing_reservation_between_check_and_write_finds_the_room_held() {
 }
 
 #[test]
-fn compound_subtypes_from_the_url_stand_and_conflicts_stand_too() {
+fn compound_subtypes_from_the_url_stand_and_conflicts_fall_back() {
     fn job_named(href: &str, format: BookFormat, title: &str) -> Download {
         Download {
             catalog: "cat1".into(),
@@ -733,7 +828,9 @@ fn compound_subtypes_from_the_url_stand_and_conflicts_stand_too() {
             acquisition: acquisition(href, Some(format)),
         }
     }
-    // Kept (in their spelling) when they match the format.
+    // Kept (in their spelling) only when they are the format's own:
+    // the bytes are sniffed and read as that format, so the saved
+    // name must end in that format's spelling.
     for (href, format, ext) in [
         ("http://h/tale.fb2.zip", BookFormat::Fb2, "fb2.zip"),
         ("http://h/tale.FBZ", BookFormat::Fb2, "FBZ"),
@@ -744,49 +841,54 @@ fn compound_subtypes_from_the_url_stand_and_conflicts_stand_too() {
         let job = job_named(href, format, "Tale");
         assert_eq!(build_name(&job, format, None).unwrap(), format!("Tale.{ext}"), "{href}");
     }
-    // A conflicting but validated server extension stands too (the
-    // server's word on its bytes), compound subtypes included: the
-    // planned and final names agree on the extension the cap and the
-    // sniff see. Only a name that isn't a book falls back to the
-    // format's own extension.
-    for (href, format, ext) in [
-        ("http://h/tale.epub", BookFormat::Fb2, "epub"),
-        ("http://h/tale.fb2.zip", BookFormat::Epub, "fb2.zip"),
-        ("http://h/tale.txt", BookFormat::Epub, "txt"),
-        ("http://h/tale.cbt", BookFormat::Epub, "cbt"),
-        ("http://h/tale.bin", BookFormat::Epub, "epub"),
-        ("http://h/tale", BookFormat::Epub, "epub"),
+    // A conflicting server extension never stands, in either
+    // direction: validated EPUB with a `.pdf` server name ends in
+    // `.epub`, and a compound subtype over other bytes falls back
+    // whole. Only a name that isn't a book does the same.
+    for (href, format) in [
+        ("http://h/tale.epub", BookFormat::Fb2),
+        ("http://h/tale.fb2.zip", BookFormat::Epub),
+        ("http://h/tale.txt", BookFormat::Epub),
+        ("http://h/tale.cbt", BookFormat::Epub),
+        ("http://h/tale.pdf", BookFormat::Epub),
+        ("http://h/tale.bin", BookFormat::Epub),
+        ("http://h/tale", BookFormat::Epub),
     ] {
         let job = job_named(href, format, "Tale");
-        assert_eq!(build_name(&job, format, None).unwrap(), format!("Tale.{ext}"), "{href}");
+        assert_eq!(build_name(&job, format, None).unwrap(), format!("Tale.{}", format.extension()), "{href}");
     }
-    // Titleless: the server's own name stands when it validates, its
-    // compound subtype whole and conflicting spellings included; the
-    // gap the review flagged was a conflicting subtype kept nowhere —
-    // a `.fb2.zip` byteset planned under the format's cap as plain
-    // FB2 and finished under a different name.
+    // Titleless: the same rule on the server's own name — a matching
+    // subtype stands (spelling included), a conflicting one (a
+    // `.fb2.zip` name over EPUB bytes, a `.pdf` name over EPUB bytes)
+    // falls back to the format's extension, exactly as titled.
     for (server, format, expected) in [
         ("pg1.fb2.zip", BookFormat::Fb2, "pg1.fb2.zip"),
-        ("pg1.fb2.zip", BookFormat::Epub, "pg1.fb2.zip"),
-        ("pg1.FBZ", BookFormat::Epub, "pg1.FBZ"),
+        ("pg1.fb2.zip", BookFormat::Epub, "pg1.epub"),
+        ("pg1.FBZ", BookFormat::Epub, "pg1.epub"),
         ("pg1.cbt", BookFormat::Comic, "pg1.cbt"),
-        ("pg1.epub", BookFormat::Fb2, "pg1.epub"),
+        ("pg1.epub", BookFormat::Fb2, "pg1.fb2"),
+        ("pg1.pdf", BookFormat::Epub, "pg1.epub"),
         ("pg1.bin", BookFormat::Epub, "pg1.epub"),
         ("pg1", BookFormat::Epub, "pg1.epub"),
     ] {
         let job = job_named("http://h/download", format, "");
         assert_eq!(build_name(&job, format, Some(server.to_owned())).unwrap(), expected, "{server}");
     }
-    // The titleless planned name (from the href) and the final name
-    // (from a Content-Disposition) agree on a conflicting subtype, so
-    // the cap picked from the planned name is the one the final name
-    // needs (a plain FB2's XML cap must not govern zipped bytes).
+    // The planned subtype is kept through the final rename: the
+    // titleless planned name (from the href) and the final name
+    // (from a Content-Disposition) agree, so the cap picked from
+    // the planned name (no plain-FB2 XML cap over zipped bytes) is
+    // the one the renamed file needs; a conflicting final name
+    // falls back to the format's extension instead of reintroducing
+    // a subtype the cap never saw.
     let job = job_named("http://h/pg1.fb2.zip", BookFormat::Fb2, "");
     let planned = build_name(&job, BookFormat::Fb2, href_server_name(&job.acquisition.href)).unwrap();
     assert_eq!(planned, "pg1.fb2.zip");
     assert_eq!(format_cap(BookFormat::Fb2, &planned), HARD_CAP);
     let final_name = build_name(&job, BookFormat::Fb2, Some("pg1.fb2.zip".into())).unwrap();
     assert_eq!(final_name, planned);
+    let conflicted = build_name(&job, BookFormat::Epub, Some("pg1.fb2.zip".into())).unwrap();
+    assert_eq!(conflicted, "pg1.epub");
 }
 
 #[test]
@@ -833,43 +935,77 @@ fn id_less_entries_record_under_their_own_links_not_one_shared_key() {
 }
 
 #[test]
-fn oversized_entry_keys_are_stored_compacted_and_read_back() {
+fn oversized_entry_keys_are_compacted_at_derivation_and_round_trip() {
     // A server id (or derived fallback) longer than the stored-key
-    // limit is written as its reserved-prefix SHA-256, so 2,000 of
-    // them stay far under the 4 MiB read cap instead of overflowing
-    // it — overflowing meant the next load set the whole file aside
-    // and every record was lost. Short keys are untouched, and a file
-    // written before compaction reads back as-is.
+    // limit is compacted to its reserved-prefix SHA-256 inside
+    // `Entry::record_id` — the one place every lookup derives its
+    // key — so 2,000 of them stay far under the 4 MiB read cap
+    // instead of overflowing it (overflowing meant the next load set
+    // the whole file aside and every record was lost), and a long
+    // id's record is findable again after a restart by the raw id.
+    use crate::opds::feed::{HASHED_KEY_PREFIX, stored_record_key};
     let short = "e1";
     let long_a = "x".repeat(300);
     let long_b = "y".repeat(300);
-    let stored_a = stored_entry_key(&long_a);
-    let stored_b = stored_entry_key(&long_b);
-    assert_eq!(stored_entry_key(short), short);
+    let stored_a = stored_record_key(&long_a);
+    let stored_b = stored_record_key(&long_b);
+    assert_eq!(stored_record_key(short), short);
     assert!(stored_a.starts_with(HASHED_KEY_PREFIX), "{stored_a}");
     assert_eq!(stored_a.len(), HASHED_KEY_PREFIX.len() + 64);
     assert_ne!(stored_a, stored_b, "distinct long ids compact distinctly");
-    assert_eq!(stored_entry_key(&long_a), stored_a, "and stably");
+    assert_eq!(stored_record_key(&long_a), stored_a, "and stably");
+    // No double hash: a compacted key compacts to itself, so a key
+    // read back from disk and re-derived agree.
+    assert_eq!(stored_record_key(&stored_a), stored_a, "never double-hashed");
+    // A raw id that merely starts with the reserved prefix (a server
+    // id, or a crafted look-alike) is hashed like any long key, never
+    // mistaken for an already-hashed key.
+    let prefixed = format!("{HASHED_KEY_PREFIX}{}", "q".repeat(300));
+    let stored_prefixed = stored_record_key(&prefixed);
+    assert_ne!(stored_prefixed, prefixed, "a prefixed raw id is hashed, not kept");
+    assert!(stored_prefixed.starts_with(HASHED_KEY_PREFIX));
+    assert_eq!(stored_record_key(&stored_prefixed), stored_prefixed);
+    assert_ne!(stored_prefixed, stored_a);
 
+    // The sheet's way: jobs built from feed entries, so the record
+    // key is `Entry::record_id`'s compacted form, and the raw long
+    // id never reaches disk.
+    let entry_of = |id: &str, href: &str| Entry {
+        id: id.to_owned(),
+        title: "T".into(),
+        authors: vec![],
+        summary: None,
+        series: None,
+        language: None,
+        cover: None,
+        thumbnail: None,
+        kind: EntryKind::Publication { acquisitions: vec![acquisition(href, Some(BookFormat::Epub))] },
+    };
     let b = Bench::new();
     b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
-    // Record the long-id book and a short-id one the real way.
-    for (entry, title) in [(long_a.as_str(), "Long Id"), (short, "Short Id")] {
-        let job = b.job(entry, title, &[], Some(EPUB.len() as u64));
-        assert_eq!(b.run(&job), Ok(()), "{title}");
-    }
+    let long_entry = entry_of(&long_a, &b.server.url("/book.epub"));
+    assert_eq!(long_entry.record_id(), stored_a, "record_id compacts at derivation");
+    let long_job = Download::from_entry("cat1", &long_entry, &long_entry.acquisitions()[0]);
+    assert_eq!(long_job.key().entry, stored_a);
+    assert_eq!(b.run(&long_job), Ok(()));
+    let short_entry = entry_of(short, &b.server.url("/book.epub"));
+    let short_job = Download::from_entry("cat1", &short_entry, &short_entry.acquisitions()[0]);
+    assert_eq!(short_job.key().entry, short);
+    assert_eq!(b.run(&short_job), Ok(()));
+
     let path = b.store.root().join(FILE);
     let bytes = std::fs::read(&path).unwrap();
     assert!((bytes.len() as u64) <= RECORDS_MAX_BYTES, "the write fits the read cap");
-    let on_disk: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_slice(&bytes).unwrap();
-    let cat1 = &on_disk["cat1"];
-    assert_eq!(cat1.len(), 2);
-    assert!(cat1.contains_key(short), "short keys stored as-is: {cat1:?}");
-    assert!(cat1.contains_key(&stored_a), "the long key stored compacted: {:?}", cat1.keys().collect::<Vec<_>>());
-    assert!(!cat1.contains_key(&long_a), "the raw long key never reaches disk");
+    let on_disk: Vec<(String, String, String)> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(on_disk.len(), 2);
+    assert!(on_disk.iter().any(|r| r.0 == "cat1" && r.1 == short), "short keys stored as-is: {on_disk:?}");
+    assert!(on_disk.iter().any(|r| r.0 == "cat1" && r.1 == stored_a), "the long key stored compacted: {on_disk:?}");
+    assert!(!on_disk.iter().any(|r| r.1 == long_a), "the raw long key never reaches disk");
 
-    // Reload through a fresh service: the compacted key comes back as
-    // the stored key, the file is not set aside, and no record is lost.
+    // Real round trip: after a restart, the raw long id finds its
+    // record again — through `Entry::record_id`, exactly as the
+    // catalogue page looks it up — because derivation and load agree
+    // on the compacted key, and neither double-hashes it.
     let restarted_store = Store::at(b.root.join("data"));
     restarted_store.with_space_free({
         let free = b.free.clone();
@@ -881,23 +1017,33 @@ fn oversized_entry_keys_are_stored_compacted_and_read_back() {
     let started = std::time::Instant::now();
     loop {
         let status = restarted.status();
-        if status.book("cat1", short).is_some() && status.book("cat1", &stored_a).is_some() {
+        let found_long = status.book("cat1", &long_entry.record_id());
+        let found_short = status.book("cat1", &short_entry.record_id());
+        if found_long.is_some() && found_short.is_some() {
+            assert_ne!(found_long, found_short, "each book keeps its own long/short record");
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(10), "the compacted records never landed: {status:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the long-id record never landed by its raw id: {status:?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!path.with_extension("json.bad").exists(), "the file was not set aside");
     assert_eq!(restarted.status().books.len(), 2);
+    // And the raw long id itself is not a stored key: only its
+    // record_id derivation is.
+    assert_eq!(restarted.status().book("cat1", &long_a), None);
 
     // The pathological case the limit exists for: 2,000 maximum-length
-    // keys. Even then the serialized form fits the cap with room to
-    // spare (a hashed key is ~77 bytes; a book id and punctuation
-    // alongside still leave the total near 200 KiB).
+    // keys, compacted as derivation compacts them. Even then the
+    // serialized form fits the cap with room to spare (a hashed key
+    // is ~77 bytes; a book id and punctuation alongside still leave
+    // the total near 200 KiB).
     let mut records = Records::default();
     for i in 0..RECORDS_LIMIT {
         let entry = "z".repeat(2000) + &i.to_string();
-        records.record(&Key { catalog: "cat1".into(), entry }, "book-id");
+        records.record(&Key { catalog: "cat1".into(), entry: stored_record_key(&entry) }, "book-id");
     }
     let serialized = serde_json::to_vec(&records.snapshot()).unwrap();
     assert!(
@@ -907,8 +1053,12 @@ fn oversized_entry_keys_are_stored_compacted_and_read_back() {
         RECORDS_MAX_BYTES
     );
 
-    // Read compatibility: a pre-compaction file (plain short keys, and
-    // even a plain long key another writer left) reads back unchanged.
+    // Read compatibility: the previous nested format (plain short
+    // keys, and a plain long key another writer left) loads as an
+    // ordered list with the long key normalized to its compacted
+    // form — findable by that derivation, its record intact. The
+    // map's own order (catalogue, then entry) is all a nested file
+    // has left of chronology; the load keeps what there is.
     let legacy: BTreeMap<String, BTreeMap<String, String>> = [(
         "cat1".to_owned(),
         [(short.to_owned(), "b1".to_owned()), (long_a.clone(), "b2".to_owned())].into_iter().collect(),
@@ -918,8 +1068,25 @@ fn oversized_entry_keys_are_stored_compacted_and_read_back() {
     let legacy_path = b.store.root().join("legacy.json");
     crate::store::atomic_bytes(&legacy_path, &serde_json::to_vec(&legacy).unwrap()).unwrap();
     let back = load_records(&legacy_path);
-    assert_eq!(back["cat1"][short], "b1");
-    assert_eq!(back["cat1"][&long_a], "b2", "a plain long key reads as-is");
+    let book_of = |entry: &str| back.iter().find(|r| r.1 == entry).map(|r| r.2.as_str());
+    assert_eq!(book_of(short), Some("b1"));
+    assert_eq!(book_of(&stored_a), Some("b2"), "a raw long key normalizes at load");
+    assert_eq!(book_of(&long_a), None, "and does not survive raw");
+    // An already-hashed key in an old file is left alone (no double
+    // hash), and a raw prefixed long key normalizes by hashing.
+    let hashed_file: BTreeMap<String, BTreeMap<String, String>> = [(
+        "cat1".to_owned(),
+        [(stored_a.clone(), "b3".to_owned()), (prefixed.clone(), "b4".to_owned())].into_iter().collect(),
+    )]
+    .into_iter()
+    .collect();
+    let hashed_path = b.store.root().join("hashed.json");
+    crate::store::atomic_bytes(&hashed_path, &serde_json::to_vec(&hashed_file).unwrap()).unwrap();
+    let back = load_records(&hashed_path);
+    let book_of = |entry: &str| back.iter().find(|r| r.1 == entry).map(|r| r.2.as_str());
+    assert_eq!(book_of(&stored_a), Some("b3"), "an already-hashed key is kept, not re-hashed");
+    assert_eq!(book_of(&stored_prefixed), Some("b4"), "a raw prefixed key hashes at load");
+    assert_eq!(book_of(&prefixed), None);
 }
 
 #[test]
@@ -1072,9 +1239,9 @@ fn a_running_download_records_then_the_queued_prune_drops_it() {
     assert_eq!(status.book("cat1", "runner"), None, "the queued prune dropped the record it just made");
     assert!(status.failed.iter().find(|(f, _)| f.catalog == "cat1" && f.entry == "runner").is_none());
     assert!(b.book_path("Runner.epub").exists(), "the book itself stays (a scan's business)");
-    let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+    let on_disk: Vec<(String, String, String)> =
         serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
-    assert!(!on_disk.contains_key("cat1"), "and off disk: {on_disk:?}");
+    assert!(!on_disk.iter().any(|r| r.0 == "cat1"), "and off disk: {on_disk:?}");
     // The catalogue's remembered login went with the removal: asking
     // for it afterwards rebuilds it, a different login than the cached
     // one from before. (Cat1 went above; save it again so this removal
