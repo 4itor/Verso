@@ -7,11 +7,11 @@ impl Updates {
     /// "Update", or Install or Remove in Settings → Updates & downloads →
     /// Downloads: runs `job` on the download worker in the background. `battery` is the
     /// platform's reading (None: unknown, allowed). False when a check or
-    /// download is already running.
+    /// download is already running, or the update files are being settled.
     pub fn start(self: &Arc<Self>, job: Job, battery: Option<Battery>, waker: &Waker) -> bool {
         {
             let mut inner = self.lock();
-            if inner.running {
+            if inner.running || inner.settling {
                 return false;
             }
             (inner.running, inner.downloading) = (true, true);

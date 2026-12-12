@@ -116,6 +116,13 @@ fn zip_wanted(platform: Platform, name: &str) -> bool {
     rest.starts_with(|c: char| c.is_ascii_digit()) && name.ends_with(".zip") && kobo == (platform == Platform::Kobo)
 }
 
+/// Whether a scan looks at a file called `name` on `platform`: a release zip
+/// of the platform or a `.tar.gz` part file, and not a `._` copy that
+/// macOS leaves beside files.
+pub fn wanted(platform: Platform, name: &str) -> bool {
+    !name.starts_with("._") && (zip_wanted(platform, name) || name.to_ascii_lowercase().ends_with(".tar.gz"))
+}
+
 /// The zip's entry prefix on `platform`: the install root's place in it.
 pub fn prefix(platform: Platform) -> &'static str {
     match platform {
@@ -185,14 +192,10 @@ fn list(key: &str, dir: &Path, platform: Platform, zips: &mut Vec<FileInfo>, tar
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if name.starts_with("._") {
+        if !wanted(platform, name) {
             continue;
         }
-        let lower = name.to_ascii_lowercase();
         let is_zip = zip_wanted(platform, name);
-        if !is_zip && !lower.ends_with(".tar.gz") {
-            continue;
-        }
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
         if !meta.is_file() {
             continue;

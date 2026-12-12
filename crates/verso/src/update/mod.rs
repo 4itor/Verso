@@ -443,6 +443,9 @@ struct Inner {
     file: Option<Arc<FileOffer>>,
     /// The file "Later" was chosen for, until the next start.
     file_later: Option<files::Stamp>,
+    /// The `update-files` worker is deleting files an update used
+    /// (`files.rs`): no download may start meanwhile.
+    settling: bool,
 }
 
 impl Inner {
@@ -551,6 +554,7 @@ impl Updates {
             saves: 0,
             file: None,
             file_later: None,
+            settling: false,
         };
         let (cancel, awake) = (AtomicBool::new(false), AtomicBool::new(false));
         let (inner, written) = (Mutex::new(inner), Arc::new(Mutex::new(0)));
