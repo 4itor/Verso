@@ -16,9 +16,7 @@ use std::path::Path;
 
 /// The most bytes of one feed body.
 pub const FEED_LIMIT: u64 = 4 * 1024 * 1024;
-/// The most bytes of one resolved URL, or of one `xml:base` value: a
-/// longer link is dropped (and a longer base ignored), keeping one
-/// long base from being copied into every href.
+/// Reject oversized links and bases. Ignoring a base can redirect relative links.
 const URL_LIMIT: usize = 8 * 1024;
 /// The most bytes of URLs retained across one feed; over this the
 /// feed is rejected, bounding the memory a feed can pin however its
@@ -98,9 +96,7 @@ struct EntryDraft {
     cover: Option<String>,
     thumbnail: Option<String>,
     acquisitions: Vec<Acquisition>,
-    /// A kepub acquisition is dropped when a plain EPUB is present; this
-    /// remembers which are kepub while the book is read.
-    kepub: Vec<bool>,
+    has_plain_epub: bool,
     navigation: Option<String>,
 }
 
@@ -116,19 +112,7 @@ impl EntryDraft {
                 None => EntryKind::Publication { acquisitions: Vec::new() },
             }
         } else {
-            let has_epub = self
-                .acquisitions
-                .iter()
-                .zip(&self.kepub)
-                .any(|(a, &kepub)| a.format == Some(BookFormat::Epub) && !kepub);
-            let acquisitions = self
-                .acquisitions
-                .into_iter()
-                .zip(&self.kepub)
-                .filter(|&(ref a, &kepub)| !(kepub && has_epub && a.format == Some(BookFormat::Epub)))
-                .map(|(a, _)| a)
-                .collect();
-            EntryKind::Publication { acquisitions }
+            EntryKind::Publication { acquisitions: self.acquisitions }
         };
         Entry {
             id: self.id,
@@ -333,19 +317,6 @@ impl Walker {
         self.entry_depth.is_some()
     }
 
-    /// One retained URL, rejected when it passes either cap: the
-    /// per-URL one drops just the link, the cumulative one rejects
-    /// the whole feed (a long `xml:base` repeated into every href is
-    /// the shape that gets there).
-    fn retain(&mut self, url: &str) -> Result<bool> {
-        if url.len() > URL_LIMIT {
-            return Ok(false);
-        }
-        self.urls_retained += url.len();
-        ensure!(self.urls_retained <= URLS_LIMIT, "feed's URLs are too large");
-        Ok(true)
-    }
-
     /// Whether the element at `depth` is a direct child of the entry
     /// (stack depth `entry_depth + 1`): only direct children supply
     /// entry fields and links, so a nested source's `<id>` or `<link>`
@@ -380,14 +351,15 @@ impl Walker {
         empty: bool,
     ) -> Result<()> {
         let depth = self.stack.len(); // index this element will occupy
-        // An overlong `xml:base` is ignored, never pushed: retained
-        // into every resolved href it would multiply one attribute's
-        // bytes across the feed (see `URL_LIMIT`).
-        let xml_base = attr_raw(e, decoder, b"xml:base").filter(|b| b.len() <= URL_LIMIT);
-        let pushed = xml_base.is_some();
-        if let Some(b) = &xml_base {
-            self.base.push(b);
-        }
+        let xml_base = attr_raw(e, decoder, b"xml:base");
+        let pushed = if let Some(b) = xml_base {
+            ensure!(b.len() <= URL_LIMIT, "xml:base is too long");
+            let pushed = self.base.push(&b);
+            ensure!(self.base.current().len() <= URL_LIMIT, "resolved xml:base is too long");
+            pushed
+        } else {
+            false
+        };
         self.bases.push(pushed);
         // Every element below records exactly one stack slot (or, for
         // an empty element, one already-popped `bases` entry): the
@@ -808,108 +780,67 @@ impl Walker {
         // before this runs), so resolving against the current base
         // applies it once — never twice.
         let Some(href) = self.base.resolve(href_raw) else { return Ok(()) };
-        let rel = link.rel.as_deref().unwrap_or("").trim().to_owned();
+        ensure!(href.len() <= URL_LIMIT, "resolved URL is too long");
+        let rel = link.rel.as_deref().unwrap_or("").trim();
         let ty = link.ty.unwrap_or_default();
-
+        let mime = ty.split(';').next().unwrap_or_default().trim();
+        // Charge only links we store, including those in the current
+        // draft, so even a single entry cannot grow without bound.
+        let len = href.len();
+        let charge = |total: &mut usize| -> Result<()> {
+            *total += len;
+            ensure!(*total <= URLS_LIMIT, "feed URLs are too large");
+            Ok(())
+        };
         if !self.in_entry() {
-            // Feed-level links. `rel` may be absent (Atom's default is
-            // "alternate"); such a link is none of these.
-            match rel.as_str() {
-                "next" if self.feed.next.is_none() => {
-                    if self.retain(&href)? {
-                        self.feed.next = Some(href);
-                    }
-                }
-                "previous" | "prev" if self.feed.previous.is_none() => {
-                    if self.retain(&href)? {
-                        self.feed.previous = Some(href);
-                    }
-                }
-                "up" if self.feed.up.is_none() => {
-                    if self.retain(&href)? {
-                        self.feed.up = Some(href);
-                    }
-                }
-                "start" if self.feed.start.is_none() => {
-                    if self.retain(&href)? {
-                        self.feed.start = Some(href);
-                    }
-                }
+            match rel {
+                "next" if self.feed.next.is_none() => self.feed.next = Some(href),
+                "previous" | "prev" if self.feed.previous.is_none() => self.feed.previous = Some(href),
+                "up" if self.feed.up.is_none() => self.feed.up = Some(href),
+                "start" if self.feed.start.is_none() => self.feed.start = Some(href),
                 "search" if self.feed.search.is_none() => {
-                    let type_part = ty.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-                    if href.contains('{') {
-                        // An Atom search template, used directly —
-                        // only when it is a usable template, so an
-                        // invalid or static one never blocks a later
-                        // valid search link.
+                    self.feed.search = Some(if href.contains('{') {
                         let template = Template::new(&href);
-                        if template.search_url("x").is_some() && self.retain(&href)? {
-                            self.feed.search = Some(Search::Template(template));
+                        if template.search_url("x").is_none() {
+                            return Ok(());
                         }
-                    } else if type_part.contains("opensearchdescription") {
-                        if self.retain(&href)? {
-                            self.feed.search = Some(Search::Description(href));
-                        }
-                    } else if type_part.contains("atom") || type_part.is_empty() {
-                        let template = Template::new(&href);
-                        if template.search_url("x").is_some() && self.retain(&href)? {
-                            self.feed.search = Some(Search::Template(template));
-                        }
-                    }
+                        Search::Template(template)
+                    } else if mime.to_ascii_lowercase().contains("opensearchdescription") {
+                        Search::Description(href)
+                    } else {
+                        return Ok(());
+                    });
                 }
-                _ => {}
+                _ => return Ok(()),
             }
-            return Ok(());
+            return charge(&mut self.urls_retained);
         }
-
-        // Retention is decided before the draft is borrowed: an
-        // overlong URL is dropped here, and the cumulative cap
-        // rejects the feed.
-        if !self.retain(&href)? {
+        if self.feed.entries.len() >= ENTRY_LIMIT {
             return Ok(());
         }
         let Some(draft) = &mut self.draft else { return Ok(()) };
-        // Covers: the thumbnail link is preferred for fetching, so both
-        // are kept; the plain image goes to `cover`.
-        if matches!(rel.as_str(), IMAGE | THUMBNAIL) {
-            if rel == IMAGE && draft.cover.is_none() {
-                draft.cover = Some(href);
-            } else if rel == THUMBNAIL && draft.thumbnail.is_none() {
-                draft.thumbnail = Some(href);
+        let slot = match rel {
+            IMAGE | COVER_REL => Some(&mut draft.cover),
+            THUMBNAIL | THUMB_REL => Some(&mut draft.thumbnail),
+            "subsection" if draft.acquisitions.is_empty() => Some(&mut draft.navigation),
+            "" if draft.acquisitions.is_empty() && mime.eq_ignore_ascii_case("application/atom+xml") => {
+                Some(&mut draft.navigation)
+            }
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            if slot.is_none() {
+                *slot = Some(href);
+                charge(&mut self.urls_retained)?;
             }
             return Ok(());
         }
-        if rel == COVER_REL && draft.cover.is_none() {
-            draft.cover = Some(href);
-            return Ok(());
-        }
-        if rel == THUMB_REL && draft.thumbnail.is_none() {
-            draft.thumbnail = Some(href);
-            return Ok(());
-        }
 
-        let access = access_for(&rel);
+        let access = access_for(rel);
         let is_acquisition_rel = access.is_some() || rel == ACQUISITION;
         // Standard Ebooks' Atom twin uses `rel="enclosure"` for files.
         let is_enclosure = rel == "enclosure";
 
-        if rel == "subsection" {
-            if draft.navigation.is_none() && draft.acquisitions.is_empty() {
-                draft.navigation = Some(href);
-            }
-            return Ok(());
-        }
-        // COPS and Calibre navigation entries carry no `rel` at all
-        // (Atom's default `alternate`): an atom link with no acquisition
-        // yet is the section to open.
-        if rel.is_empty()
-            && ty.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/atom+xml")
-        {
-            if draft.navigation.is_none() && draft.acquisitions.is_empty() {
-                draft.navigation = Some(href);
-            }
-            return Ok(());
-        }
         if !is_acquisition_rel && !is_enclosure {
             return Ok(());
         }
@@ -917,8 +848,6 @@ impl Walker {
         let access = access.unwrap_or(Access::Free);
         // MIME parameters never change the format, and an explicit
         // undecided type never falls through to the inner one.
-        let mime_trimmed = ty.trim();
-        let mime = mime_trimmed.split(';').next().unwrap_or_default().trim();
         let kepub = is_kepub_mime(mime);
         let mime_missing_or_octet = mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream");
         let format = if mime_missing_or_octet { format_from_href(&href) } else { format_for_mime(mime) };
@@ -933,6 +862,25 @@ impl Walker {
         let _ = link.indirect_type.as_deref();
         let indirect_bad = link.indirect && !mime.is_empty() && format.is_none();
         let access = if indirect_bad || access == Access::Other { Access::Other } else { access };
+        if let Some(nav) = draft.navigation.take() {
+            self.urls_retained -= nav.len();
+        }
+        if format == Some(BookFormat::Epub) {
+            if kepub && draft.has_plain_epub {
+                return Ok(());
+            }
+            if !kepub && !draft.has_plain_epub {
+                // Until the first plain EPUB, all EPUBs in the draft are kepubs.
+                draft.has_plain_epub = true;
+                draft.acquisitions.retain(|a| {
+                    if a.format == Some(BookFormat::Epub) {
+                        self.urls_retained -= a.href.len();
+                        return false;
+                    }
+                    true
+                });
+            }
+        }
         draft.acquisitions.push(Acquisition {
             href,
             format,
@@ -940,8 +888,7 @@ impl Walker {
             access,
             title: link.title.as_ref().map(|t| cap_field(t, FIELD_LIMIT)).filter(|t| !t.is_empty()),
         });
-        draft.kepub.push(kepub);
-        Ok(())
+        charge(&mut self.urls_retained)
     }
 }
 
@@ -993,6 +940,7 @@ fn format_from_href(href: &str) -> Option<BookFormat> {
 /// malformed XML fails as an ordinary error.
 pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Feed> {
     ensure!(bytes.len() as u64 <= FEED_LIMIT, "feed is too large");
+    ensure!(final_url.trim().len() <= URL_LIMIT, "feed URL is too long");
     let encoding = feed_encoding(bytes, charset);
     let (text, _, _) = encoding.decode(bytes);
     // `from_str`, not `from_reader`: the text is already UTF-8, and a
@@ -1242,42 +1190,37 @@ mod tests {
     }
 
     #[test]
-    fn overlong_url_and_base_are_dropped_not_retained() {
-        // A link whose resolved URL passes the per-URL cap is dropped
-        // (the raw href stays out of the model entirely).
-        let long_href = format!("{}.epub", "a".repeat(URL_LIMIT));
-        let feed = parse_str(&feed_with(&format!(
-            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="{long_href}"/><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="ok.epub"/></entry>"#
-        )));
-        let book = only_book(&feed);
-        assert_eq!(book.acquisitions().len(), 1, "{:?}", book.acquisitions());
-        assert!(book.acquisitions()[0].href.ends_with(".epub"));
-
-        // An overlong `xml:base` is ignored, so its bytes never reach
-        // the retained hrefs.
-        let long_base = "b".repeat(URL_LIMIT + 1);
-        let feed = parse_str(&feed_with(&format!(
-            r#"<entry xml:base="http://x/{long_base}"><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="book.epub"/></entry>"#
-        )));
-        let book = only_book(&feed);
-        assert_eq!(book.acquisitions()[0].href, "http://192.168.1.20:8080/book.epub");
+    fn url_limit_checks_the_resolved_base_and_link() {
+        let base = format!("http://x/{}/", "a".repeat(URL_LIMIT - "http://x//".len()));
+        assert!(parse(b"<feed/>", &base, None).is_ok());
+        assert!(parse(b"<feed/>", &format!("{base}x"), None).is_err());
+        for child in [r#"<entry xml:base="x/"/>"#, r#"<link rel="next" href="x"/>"#] {
+            let xml = format!(r#"<feed xml:base="{base}">{child}</feed>"#);
+            assert!(parse(xml.as_bytes(), BASE, None).is_err());
+        }
+        let xml = format!(r#"<feed xml:base="{base}x"/>"#);
+        assert!(parse(xml.as_bytes(), BASE, None).is_err());
     }
 
     #[test]
-    fn cumulative_retained_urls_reject_the_feed() {
-        // Many entries under one long (but individually legal) base:
-        // every resolved href repeats the base, and the cumulative
-        // cap rejects the feed rather than pinning it all.
-        let base_path = "c".repeat(URL_LIMIT - 64);
-        let mut entries = String::new();
-        let n = URLS_LIMIT / (URL_LIMIT - 10) + 2;
-        for i in 0..n {
-            entries.push_str(&format!(
-                r#"<entry xml:base="http://x/{base_path}"><id>{i}</id><title>T{i}</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b{i}.epub"/></entry>"#
-            ));
-        }
-        let body = feed_with(&entries);
-        assert!(parse(body.as_bytes(), BASE, None).is_err(), "cumulative URLs must reject");
+    fn only_retained_urls_count_toward_the_feed_limit() {
+        let base = format!("http://x/{}/", "a".repeat(URL_LIMIT - "http://x//x".len()));
+        let epub = r#"<link rel="enclosure" type="application/epub+zip" href="x"/>"#;
+        let links = epub.repeat(URLS_LIMIT / URL_LIMIT);
+        let xml = format!(
+            r#"<feed xml:base="{base}"><entry>
+            <link rel="subsection" href="s"/>
+            <link rel="enclosure" type="application/kepub+zip" href="k"/>
+            {links}
+            <link rel="enclosure" type="application/kepub+zip" href="k"/>
+            <link rel="related" href="r"/>
+            </entry></feed>"#
+        );
+        let feed = parse_str(&xml);
+        assert_eq!(only_book(&feed).acquisitions().len(), URLS_LIMIT / URL_LIMIT);
+        let over = xml.replace("</entry>", &format!("{epub}</entry>"));
+        assert!(over.len() < FEED_LIMIT as usize);
+        assert!(parse(over.as_bytes(), BASE, None).is_err());
     }
 
     #[test]

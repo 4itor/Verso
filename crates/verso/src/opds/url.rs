@@ -171,10 +171,12 @@ impl Base {
     }
 
     /// Enters an element's `xml:base`.
-    pub fn push(&mut self, xml_base: &str) {
+    pub fn push(&mut self, xml_base: &str) -> bool {
         if let Some(resolved) = resolve(self.current(), xml_base) {
             self.stack.push(resolved);
+            return true;
         }
+        false
     }
 
     /// Leaves the element's `xml:base`.
