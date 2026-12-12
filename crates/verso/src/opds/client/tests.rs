@@ -310,29 +310,50 @@ fn a_download_answers_a_challenge_and_saves() {
 }
 
 #[test]
-fn the_nonce_count_rises_across_threads() {
-    let auth = Auth::new("http://example.com", USER, PASS);
-    let auth = Arc::new(auth);
-    // Warm each thread's own header, then draw counts concurrently.
-    let mut handles = Vec::new();
-    for _ in 0..4 {
-        let auth = auth.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut counts = Vec::new();
-            for _ in 0..25 {
-                let header = auth.answer_challenge(
-                    "Digest realm=\"r\", nonce=\"n\", algorithm=MD5, qop=\"auth\"",
-                    "http://example.com/opds",
-                );
-                let header = header.unwrap();
-                counts.push(u64::from_str_radix(&digest_param(&header, "nc").unwrap(), 16).unwrap());
+fn simultaneous_requests_sharing_one_nonce_draw_unique_rising_counts() {
+    // Regression: several requests go out bare at once and all receive
+    // the same Digest nonce. Each answers it through `run`, the real
+    // production path — with the shared counter the answers must draw
+    // nc=1, 2, 3, … exactly once each, never a duplicate nc=1 from two
+    // fresh boxes. The barrier holds every bare request's 401 until all
+    // have arrived, so the challenge really is simultaneous; without it
+    // the first answer would be remembered and later requests would log
+    // in at once instead of racing the same nonce.
+    const THREADS: usize = 8;
+    let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+    let server = Server::answering({
+        let barrier = barrier.clone();
+        move |r| {
+            if r.authorization.is_empty() {
+                barrier.wait();
+                challenge_digest("sharednonce", false)
+            } else {
+                Http::Ok(b"feed".to_vec())
             }
-            counts
-        }));
+        }
+    });
+    let auth = Arc::new(Auth::new(&server.base, USER, PASS));
+    let client = Arc::new(CatalogueClient::new(&server.base, auth));
+    let url = server.url("/opds");
+    let mut handles = Vec::new();
+    for _ in 0..THREADS {
+        let (client, url) = (client.clone(), url.clone());
+        handles.push(std::thread::spawn(move || client.get(&url, 1024)));
     }
-    let mut all: Vec<u64> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
-    all.sort_unstable();
-    assert_eq!(all, (1..=100u64).collect::<Vec<_>>(), "every count handed out exactly once");
+    for handle in handles {
+        assert_eq!(handle.join().unwrap().unwrap().body, b"feed");
+    }
+    assert_eq!(server.paths().len(), 2 * THREADS, "one bare request and one answered request each");
+    let mut counts: Vec<u64> = server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| !r.authorization.is_empty())
+        .map(|r| u64::from_str_radix(&digest_param(&r.authorization, "nc").unwrap(), 16).unwrap())
+        .collect();
+    counts.sort_unstable();
+    assert_eq!(counts, (1..=THREADS as u64).collect::<Vec<_>>(), "unique rising counts for the shared nonce");
 }
 
 #[test]

@@ -213,10 +213,14 @@ impl Auth {
     }
 
     /// Remembers the scheme a `401` challenged with, so later requests
-    /// log in at once. A Digest challenge naming the nonce already active
-    /// keeps that nonce's counter (a repeated challenge, or a `stale` one
-    /// naming the same nonce), so counts never restart under a live nonce.
-    fn remember(&self, scheme: Scheme) {
+    /// log in at once, and returns the scheme actually stored. A Digest
+    /// challenge naming the nonce already active keeps that nonce's
+    /// counter (a repeated challenge, or a `stale` one naming the same
+    /// nonce), so counts never restart under a live nonce — and the caller
+    /// answers from the returned merged state, never from its own fresh
+    /// box, so two requests answering the same simultaneous challenge
+    /// cannot both draw `nc=1` from separate counters.
+    fn remember(&self, scheme: Scheme) -> Scheme {
         let mut state = self.state.lock_unpoisoned();
         match (&scheme, state.as_ref()) {
             (Scheme::Digest(next), Some(Scheme::Digest(active))) if active.challenge.nonce == next.challenge.nonce => {
@@ -226,18 +230,23 @@ impl Auth {
                 // the holders). The incoming challenge is the remembered
                 // one — its realm and opaque are the freshest — over the
                 // shared count.
-                let nc = active.nc.clone();
-                let mut challenge = next.clone();
-                challenge.nc = nc;
-                *state = Some(Scheme::Digest(challenge));
+                let mut merged = (**next).clone();
+                merged.nc = active.nc.clone();
+                let merged = Scheme::Digest(Box::new(merged));
+                *state = Some(merged.clone());
+                merged
             }
-            _ => *state = Some(scheme),
+            _ => {
+                *state = Some(scheme.clone());
+                scheme
+            }
         }
     }
 
     /// The header a `401` asks for, remembering its scheme. Kept for the
-    /// tests' nonce-count thread probe; the request loop answers through
-    /// [`Self::remember`] and [`Self::answer`] instead.
+    /// stale test; the request loop answers through [`Self::remember`]
+    /// and [`Self::answer`] the same way, from the scheme `remember`
+    /// returns.
     #[cfg(test)]
     fn answer_challenge(&self, challenge: &str, url: &str) -> Option<String> {
         let parsed = Challenge::parse(challenge)?;
@@ -245,10 +254,8 @@ impl Auth {
             ChallengeScheme::Basic => Scheme::Basic,
             ChallengeScheme::Digest(d) => Scheme::Digest(Box::new(DigestState::new(d))),
         };
-        self.remember(scheme);
-        // Answer from the remembered scheme, which for a repeated nonce is
-        // the shared-counter state, not this call's fresh box.
-        self.scheme().map(|s| self.answer(&s, url))
+        let scheme = self.remember(scheme);
+        Some(self.answer(&scheme, url))
     }
 
     fn answer(&self, scheme: &Scheme, url: &str) -> String {
@@ -899,8 +906,10 @@ impl CatalogueClient {
                     ChallengeScheme::Basic => Scheme::Basic,
                     ChallengeScheme::Digest(d) => Scheme::Digest(Box::new(DigestState::new(d))),
                 };
-                self.auth.remember(next.clone());
-                pending = Some(next);
+                // Answer from the merged state `remember` stored: under a
+                // simultaneous repeated 401 for the same nonce, this
+                // request's own fresh box would draw nc=1 a second time.
+                pending = Some(self.auth.remember(next));
                 sent = true;
                 continue;
             }
