@@ -12,6 +12,11 @@ impl Status {
         newer(online, file)
     }
 
+    /// [`Status::notice`] with the file offer it comes from, if it does.
+    pub fn notice_with_file(&self) -> Option<(&Offer, Option<Arc<FileOffer>>)> {
+        self.notice().map(|(offer, source)| (offer, self.file.clone().filter(|_| source == OfferSource::File)))
+    }
+
     /// An update newer than the installed version, even if skipped or
     /// postponed: the dot on the Settings icon, and Settings' Update button.
     pub fn update(&self) -> Option<(&Offer, OfferSource)> {

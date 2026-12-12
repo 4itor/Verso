@@ -28,7 +28,7 @@ use crate::platform::{NetError, ssh};
 use crate::store::AutoRotate;
 use crate::sync::{AddressError, SyncError};
 use crate::update::download::{DownloadError, MIN_BATTERY};
-use crate::update::{CheckError, CheckFailure, Status};
+use crate::update::{CheckError, CheckFailure, OfferSource, Status};
 
 const SHORT_MONTH_KEYS: [&str; 12] = [
     "month-short-1",
@@ -404,6 +404,10 @@ pub fn check_failure(failure: CheckFailure, l10n: L10n) -> String {
 pub fn update_status_note(status: &Status, when: impl Fn(u64) -> String, l10n: L10n) -> String {
     if status.checking {
         return l10n.t("update-status-checking").into_owned();
+    }
+    if let Some((offer, OfferSource::File)) = status.update() {
+        let args = [("version", offer.version.to_string().into()), ("device", crate::platform::device_name().into())];
+        return l10n.fmt("update-status-from-file", &args);
     }
     if let Some(problem) = &status.problem {
         return check_error_plain(problem, l10n);

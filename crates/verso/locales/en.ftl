@@ -310,6 +310,7 @@ update-status-available = Verso { $version } is available, a { $size } download.
 update-status-available-checked = Verso { $version } is available, a { $size } download. Checked { $checked }.
 update-status-available-skipped = Verso { $version } is available, a { $size } download. You skipped it.
 update-status-available-skipped-checked = Verso { $version } is available, a { $size } download. You skipped it. Checked { $checked }.
+update-status-from-file = Verso { $version } is ready to install from a file on your { $device }.
 update-status-up-to-date = Up to date. Checked { $checked }.
 update-status-never-checked = Not checked yet.
 update-dl-title-wifi-off = Wi-Fi is off
@@ -737,6 +738,12 @@ update-meta-line = { $size } download · released { $date }
 update-meta-two-lines =
     { $size } download
     Released { $date }
+update-meta-file-line = From a file on your { $device } · released { $date }
+update-meta-file-two-lines =
+    From a file on your { $device }
+    Released { $date }
+update-file-parts = Also installs: { $names }
+update-file-blocked = Copy { $files } beside the zip first, or remove that download in Downloads.
 update-whats-new = What’s new
 update-title = Update
 downloads-title = Downloads
@@ -1313,6 +1320,12 @@ updates-button = Update
 updates-card-download = { $size } download
 updates-card-download-skipped = { $size } download · Skipped
 updates-card-download-checked = { $size } download · Checked { $when }
+updates-card-from-file = Ready to install from a file on your { $device }
+updates-refused-older = { $name } is for an older Verso.
+updates-refused-not-release = { $name } isn’t a Verso release zip from 0.6.0 or later.
+updates-refused-needs-newer = { $name } needs a newer Verso.
+updates-refused-not-signed = { $name } isn’t signed by Verso, so it was ignored.
+updates-refused-damaged = { $name } is damaged.
 updates-dev-on = Developer mode on
 updates-dev-off = Developer mode off
 updates-dev-off-restart = Developer mode off. Restart the { $device } to let it sleep.
@@ -2491,6 +2504,7 @@ home-stats-week = { $duration } this week
 home-title = Home
 home-update-action = Update
 home-update-available = Verso { $version } is available
+home-update-from-file = Verso { $version } from a file
 library-action-delete = Delete
 library-action-delete-dots = Delete…
 library-action-details = Details

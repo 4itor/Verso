@@ -502,8 +502,9 @@ impl Books {
                     self.home_view.notice_rect,
                     self.home_view.notice_press.is_down(),
                 );
-            } else if let Some(offer) = &self.notice {
-                draw_notice(cx, offer, self.home_view.notice_rect, self.home_view.notice_press.is_down());
+            } else if let Some((offer, file)) = &self.notice {
+                let from_file = file.is_some();
+                draw_notice(cx, offer, from_file, self.home_view.notice_rect, self.home_view.notice_press.is_down());
             }
         }
         let library = (status.1.as_str(), self.library_card_fallback_with(l10n));
@@ -819,8 +820,13 @@ pub(super) fn draw_notice_bar(cx: &mut DrawCx, message_text: &str, action: &str,
 }
 
 /// "Verso 0.3.0 is available · Update ›": one line in its reserved spot.
-pub(super) fn draw_notice(cx: &mut DrawCx, offer: &Offer, r: Rect, pressed: bool) {
-    let msg = cx.l10n.fmt("home-update-available", &[("version", offer.version.to_string().into())]);
+pub(super) fn draw_notice(cx: &mut DrawCx, offer: &Offer, from_file: bool, r: Rect, pressed: bool) {
+    let version = offer.version.to_string();
+    let msg = if from_file {
+        cx.l10n.fmt("home-update-from-file", &[("version", version.into())])
+    } else {
+        cx.l10n.fmt("home-update-available", &[("version", version.into())])
+    };
     draw_notice_bar(cx, &msg, &cx.l10n.t("home-update-action"), r, pressed);
 }
 

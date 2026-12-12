@@ -20,13 +20,17 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{FILL, INK, INK2, Theme};
 use crate::ui::widget::{DrawCx, Press, PressEvent};
 use crate::ui::widgets::{Button, ButtonKind};
-use crate::update::{self, Updates, whats_new};
+use crate::update::{self, OfferSource, Updates, whats_new};
 use verso_update::Version;
 use verso_update::check::{CHECK_EVERY, Offer};
+use verso_update::files::Reason;
 
 use super::layout::CONTROL_MM;
 use super::model::{Page, Row, RowEvent, RowId, Section};
 use super::{Env, PageId, join, relabel_due, save};
+
+/// Refused files told about: the page has room for this many lines in its tightest layout.
+const MAX_REFUSED: usize = 3;
 
 /// The version line's height.
 const VERSION_MM: f32 = 6.0;
@@ -105,7 +109,7 @@ impl UpdatesPage {
 
     /// The card's parts at `rect`: the card, its title and sub line, and
     /// the Update button on the right.
-    fn card(&self, t: &Theme, text: &mut TextRenderer, rect: Rect, offer: &Offer, l10n: L10n) -> Card {
+    fn card(&self, t: &Theme, text: &mut TextRenderer, rect: Rect, offer: &Offer, from_file: bool, l10n: L10n) -> Card {
         let (pad_x, pad_y, gap_x) = (t.mm(3.0), t.mm(2.2), t.mm(3.0));
         let button_h = t.mm(CONTROL_MM);
         let widest = text.width(&l10n.t("updates-button"), t.button).ceil() as i32 + t.mm(8.0);
@@ -113,7 +117,9 @@ impl UpdatesPage {
         let text_w = (rect.w - 2 * pad_x - button_w - gap_x).max(0);
         let title = l10n.fmt("updates-summary-available", &[("version", offer.version.to_string().into())]);
         let size = format::file_size(offer.download, l10n);
-        let sub = if self.status.state.is_skipped(&offer.version) {
+        let sub = if from_file {
+            l10n.fmt("updates-card-from-file", &[("device", crate::platform::device_name().into())])
+        } else if self.status.state.is_skipped(&offer.version) {
             l10n.fmt("updates-card-download-skipped", &[("size", size.into())])
         } else if let Some(at) = self.status.state.checked {
             let when = format::since_unix(at, LocalDateTime::at(update::unix_now()), l10n)
@@ -168,8 +174,9 @@ impl UpdatesPage {
     }
 
     fn open_offer(&mut self, cx: &EventCx) {
-        if let Some((offer, _)) = self.status.update() {
-            self.offer = Some(OfferSheet::new(cx.theme, cx.screen, offer.clone(), cx.l10n));
+        if let Some((offer, source)) = self.status.update() {
+            let file = self.status.file.clone().filter(|_| source == OfferSource::File);
+            self.offer = Some(OfferSheet::new(cx.theme, cx.screen, offer.clone(), file, cx.l10n));
         }
     }
 
@@ -223,6 +230,28 @@ impl Page for UpdatesPage {
             );
         }
         sections.push(Section::new(rows));
+        // One line for each update file that can't be used, and why.
+        let refused: Vec<String> = self
+            .status
+            .file
+            .iter()
+            .flat_map(|f| &f.found.refused)
+            .take(MAX_REFUSED)
+            .map(|r| {
+                let name = r.file.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let key = match r.reason {
+                    Reason::OlderVersion => "updates-refused-older",
+                    Reason::NotReleaseZip => "updates-refused-not-release",
+                    Reason::NeedsNewer => "updates-refused-needs-newer",
+                    Reason::NotSigned => "updates-refused-not-signed",
+                    Reason::Damaged => "updates-refused-damaged",
+                };
+                l10n.fmt(key, &[("name", name.into())])
+            })
+            .collect();
+        if !refused.is_empty() {
+            sections.push(Section::new(vec![Row::text("refused_files", refused.join("\n"))]));
+        }
         let hours = CHECK_EVERY / 3600;
         let on = self.env.store.settings().check_updates;
         let auto = if !on {
@@ -276,8 +305,9 @@ impl Page for UpdatesPage {
 
     fn custom_height(&self, id: RowId, w: i32, t: &Theme, text: &mut TextRenderer) -> i32 {
         match (id, self.status.update()) {
-            ("update_card", Some((offer, _))) => {
-                self.card(t, text, Rect::new(0, 0, w, 0), offer, self.env.store.l10n()).card.h
+            ("update_card", Some((offer, source))) => {
+                let from_file = source == OfferSource::File;
+                self.card(t, text, Rect::new(0, 0, w, 0), offer, from_file, self.env.store.l10n()).card.h
             }
             _ => t.mm(VERSION_MM),
         }
@@ -285,9 +315,9 @@ impl Page for UpdatesPage {
 
     fn draw_custom(&mut self, id: RowId, rect: Rect, cx: &mut DrawCx) {
         let t = cx.theme;
-        match (id, self.status.update().map(|(offer, _)| offer.clone())) {
-            ("update_card", Some(offer)) => {
-                let card = self.card(t, cx.text, rect, &offer, cx.l10n);
+        match (id, self.status.update().map(|(offer, source)| (offer.clone(), source == OfferSource::File))) {
+            ("update_card", Some((offer, from_file))) => {
+                let card = self.card(t, cx.text, rect, &offer, from_file, cx.l10n);
                 if self.card_press.is_down() {
                     cx.canvas.fill_rounded_rect(card.card, t.radius, FILL);
                     cx.hint(card.card, RefreshMode::Fast);
@@ -480,6 +510,55 @@ mod tests {
         assert!(page.page.go_back_sheet.is_some());
         page.exit_refused();
         assert!(page.page.go_back_sheet.is_none() && page.can_auto_turn());
+    }
+
+    /// An update from a file says so on the card, and each refused file gets
+    /// one line naming it and why (at most `MAX_REFUSED`).
+    #[test]
+    fn files_show_on_the_card_and_refused_ones_in_lines() {
+        use crate::screens::update::sample_file;
+        use verso_update::files::Reason::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+        let mut page = UpdatesPage::new(env(&store));
+        let mut status = store.updates().status();
+        let refused = [
+            ("a.zip", OlderVersion),
+            ("b.zip", NotReleaseZip),
+            ("c.zip", NeedsNewer),
+            ("d.zip", NotSigned),
+            ("e.zip", Damaged),
+        ];
+        status.file = Some(sample_file(&[], &[], &refused));
+        page.set_status(status, None);
+        let (offer, source) = page.status.update().map(|(o, s)| (o.clone(), s)).unwrap();
+        assert_eq!(source, OfferSource::File);
+        let card = page.card(&t, &mut TextRenderer::new(), screen, &offer, true, L10n::english());
+        assert_eq!(card.sub, format!("Ready to install from a file on your {}", crate::platform::device_name()));
+        let sections = page.sections();
+        let note = sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "refused_files").unwrap().note.as_deref();
+        assert_eq!(
+            note,
+            Some(
+                "a.zip is for an older Verso.\nb.zip isn’t a Verso release zip from 0.6.0 or later.\nc.zip needs a newer Verso."
+            )
+        );
+        let more = [("d.zip", NotSigned), ("e.zip", Damaged)];
+        page.status.file = Some(sample_file(&[], &[], &more));
+        let sections = page.sections();
+        let note = sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "refused_files").unwrap().note.as_deref();
+        assert_eq!(note, Some("d.zip isn’t signed by Verso, so it was ignored.\ne.zip is damaged."));
+
+        // Tapping the card opens the sheet for the file.
+        let mut page = SettingsPage::new(&t, screen, store.clone(), UpdatesPage::new(env(&store)));
+        let mut status = store.updates().status();
+        status.file = Some(sample_file(&[], &[], &[]));
+        page.page.set_status(status, None);
+        draw(&mut page, &t, screen);
+        let card = page.control("update_card");
+        tap(&mut page, &t, screen, Rect { w: t.mm(10.0), ..card });
+        assert!(page.page.offer.as_ref().is_some_and(|o| o.from_file));
     }
 
     /// Five taps on the version turn developer mode off, and the Developer

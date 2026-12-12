@@ -64,8 +64,9 @@ impl Books {
         {
             if let Some(crash) = self.crash_notice.clone() {
                 self.overlay = Some(Overlay::Crash(CrashSheet::new(cx.theme, self.screen, crash, cx.l10n)));
-            } else if let Some(offer) = &self.notice {
-                self.overlay = Some(Overlay::Offer(OfferSheet::new(cx.theme, self.screen, offer.clone(), cx.l10n)));
+            } else if let Some((offer, file)) = &self.notice {
+                let sheet = OfferSheet::new(cx.theme, self.screen, offer.clone(), file.clone(), cx.l10n);
+                self.overlay = Some(Overlay::Offer(sheet));
             }
             return Action::None;
         }

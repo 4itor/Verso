@@ -724,3 +724,28 @@ fn changing_library_folders_shows_scanning_on_home_library_card_until_new_scan_f
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn home_notice_for_an_update_from_a_file_reads_differently() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("home-notice-file")?;
+    let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+    let mut books =
+        Books::with_library(&t, screen, Rc::new(Worker::stub()), store.clone(), Some(LibraryWorker::stub()));
+    let file = crate::screens::update::sample_file(&[], &[], &[]);
+    let offer = file.found.update.as_ref().unwrap().offer.clone();
+    let mut notice_pixels = |file: Option<Arc<crate::update::FileOffer>>| {
+        books.notice = Some((offer.clone(), file));
+        let (mut canvas, mut text, mut icons) = renderers(1272, 1696);
+        books.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut Vec::new()));
+        let r = books.home_view.notice_rect;
+        let gray = canvas.gray_data();
+        (r.y..r.bottom())
+            .flat_map(|y| (r.x..r.right()).map(move |x| gray[y as usize * 1272 + x as usize]))
+            .collect::<Vec<_>>()
+    };
+    let online = notice_pixels(None);
+    assert!(online.iter().any(|&p| p < PAPER), "the notice draws");
+    assert_ne!(notice_pixels(Some(file)), online, "from a file it says so");
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
