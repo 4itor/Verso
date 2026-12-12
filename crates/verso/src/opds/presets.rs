@@ -24,7 +24,7 @@ pub const PRESETS: [Preset; 8] = [
     Preset { key: "calibre-web", name: "calibre-web", pattern: "http://", placeholder: "http://<server>/opds" },
     Preset { key: "cops", name: "COPS", pattern: "http://", placeholder: "http://<server>/feed.php" },
     Preset { key: "kavita", name: "Kavita", pattern: "", placeholder: "http://<server>/api/opds/<key>" },
-    Preset { key: "komga", name: "Komga", pattern: "http://", placeholder: "http://<server>/opds/v1.2/catalog" },
+    Preset { key: "komga", name: "Komga", pattern: "http://", placeholder: "http://<server>/opds/v2/catalog" },
     Preset {
         key: "gutenberg",
         name: "Project Gutenberg",

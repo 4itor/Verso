@@ -44,6 +44,19 @@ fn digest_param(header: &str, name: &str) -> Option<String> {
 }
 
 #[test]
+fn a_feed_fetch_asks_for_opds2_first() {
+    let server = Server::answering(|_| Http::Ok(b"feed".to_vec()));
+    let client = CatalogueClient::new(&server.base, Auth::anonymous(&server.base));
+    client.get_feed(&server.url("/opds"), 1024).unwrap();
+    let accept = server.request(0).header("accept").unwrap_or_default().to_owned();
+    assert!(accept.starts_with("application/opds+json"), "Accept: {accept}");
+    assert!(accept.contains("application/atom+xml"), "Accept: {accept}");
+    // A plain GET (a description, a cover) keeps ureq's default.
+    client.get(&server.url("/opds"), 1024).unwrap();
+    assert_eq!(server.request(1).header("accept"), Some("*/*"));
+}
+
+#[test]
 fn a_basic_401_is_answered_once_and_then_remembered() {
     let server =
         Server::answering(|r| if r.authorization.is_empty() { challenge_basic() } else { Http::Ok(b"feed".to_vec()) });

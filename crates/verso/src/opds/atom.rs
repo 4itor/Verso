@@ -17,15 +17,15 @@ use std::path::Path;
 /// The most bytes of one feed body.
 pub const FEED_LIMIT: u64 = 4 * 1024 * 1024;
 /// Reject oversized links and bases. Ignoring a base can redirect relative links.
-const URL_LIMIT: usize = 8 * 1024;
+pub(crate) const URL_LIMIT: usize = 8 * 1024;
 /// The most bytes of URLs retained across one feed; over this the
 /// feed is rejected, bounding the memory a feed can pin however its
 /// bases repeat.
-const URLS_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const URLS_LIMIT: usize = 4 * 1024 * 1024;
 /// Deeper nesting than any real feed has (the plan's XML cap).
-const DEPTH_LIMIT: usize = 64;
+pub(crate) const DEPTH_LIMIT: usize = 64;
 /// The most elements one feed may have (the plan's XML cap).
-const NODES_LIMIT: usize = 20_000;
+pub(crate) const NODES_LIMIT: usize = 20_000;
 
 const ACQUISITION: &str = "http://opds-spec.org/acquisition";
 const ACQUISITION_OPEN: &str = "http://opds-spec.org/acquisition/open-access";
@@ -262,7 +262,7 @@ fn attr_raw<'a>(e: &'a BytesStart<'a>, decoder: quick_xml::encoding::Decoder, ke
 /// Escapes `text` for HTML, stopping once `limit` bytes are out: a
 /// summary of nothing but `&` would otherwise grow fivefold before
 /// the HTML is capped.
-fn escape_html_capped(text: &str, limit: usize) -> String {
+pub(crate) fn escape_html_capped(text: &str, limit: usize) -> String {
     let mut out = String::with_capacity(text.len().min(limit));
     for c in text.chars() {
         let escaped = match c {
@@ -976,7 +976,7 @@ fn access_for(rel: &str) -> Option<Access> {
 /// The format a href's extension denotes, for an `octet-stream` or
 /// missing type. The query and fragment don't count; `book.new.epub`
 /// is EPUB, `book.epub` covered server-side stays the server's word.
-fn format_from_href(href: &str) -> Option<BookFormat> {
+pub(crate) fn format_from_href(href: &str) -> Option<BookFormat> {
     let path = href.split(['?', '#']).next().unwrap_or(href);
     let name = path.rsplit('/').next().unwrap_or(path);
     // Percent-decode with the real decoder: an encoded dot (`%2E`) is

@@ -283,13 +283,13 @@ impl TestService {
         let url = catalog.url.trim();
         let auth = Arc::new(Auth::new(url, catalog.username.clone(), catalog.password.clone()));
         let client = CatalogueClient::new(url, auth);
-        let answer = client.get(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
+        let answer = client.get_feed(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
         let content_type = answer.content_type.as_deref().unwrap_or("");
         if crate::opds::atom::looks_like_html(content_type, &answer.body) {
             log::info!("catalogue test at {}: not a catalogue", crate::opds::client::log_host(url));
             return Err(TestError::NotCatalog);
         }
-        crate::opds::atom::parse(&answer.body, &answer.final_url, Some(content_type))
+        crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
             .map_err(|_| TestError::NotCatalog)?;
         Ok(())
     }

@@ -851,6 +851,13 @@ impl CatalogueClient {
         self.fetch(url, &[], limit)
     }
 
+    /// GETs a feed `url`, asking for OPDS 2 first (see
+    /// [`super::json::ACCEPT`]): a catalogue that serves both answers
+    /// JSON, and the parser is then chosen by its `Content-Type`.
+    pub fn get_feed(&self, url: &str, limit: u64) -> Result<Answer, ClientError> {
+        self.fetch(url, &[("Accept", super::json::ACCEPT)], limit)
+    }
+
     fn fetch(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, ClientError> {
         let extra: Vec<(String, String)> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         self.run(url, &mut |current, auth| {

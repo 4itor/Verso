@@ -340,13 +340,13 @@ impl Service {
         let client = CatalogueClient::new(&self.address, self.auth.clone());
         match &job.ask {
             Ask::Feed(url) => {
-                let answer = client.get(url, FEED_LIMIT).map_err(FetchFail::from)?;
+                let answer = client.get_feed(url, FEED_LIMIT).map_err(FetchFail::from)?;
                 let content_type = answer.content_type.as_deref().unwrap_or("");
                 if atom::looks_like_html(content_type, &answer.body) {
                     log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
                     return Err(FetchFail::NotCatalog);
                 }
-                let feed = atom::parse(&answer.body, &answer.final_url, Some(content_type))
+                let feed = crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
                     .map_err(|_| FetchFail::NotCatalog)?;
                 Ok(Got::Feed(Box::new(feed)))
             }
