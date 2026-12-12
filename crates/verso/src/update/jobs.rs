@@ -71,6 +71,7 @@ impl Updates {
         };
         let result = match job {
             Job::Update(version) => self.download_release(version, battery, &mut report),
+            Job::UpdateFromFiles(offer) => self.install_from_files(offer, battery, &mut report),
             Job::InstallModule(id) => self.download_module(id, battery, &mut report),
             Job::RemoveModule(id) => self.stage_removal(id, &mut report),
         };
@@ -95,10 +96,10 @@ impl Updates {
         report: &mut dyn FnMut(Step) -> bool,
     ) -> Result<Staged, DownloadError> {
         self.ensure_read()?;
-        let _awake = self.prepare(battery, report)?;
+        let _awake = self.prepare(battery, true, report)?;
         // The release again: the person agreed to `version`, and the
         // download needs the archives' hashes from a verified manifest.
-        let manifest = self.fetch_for_download()?;
+        let (manifest, bytes, signature) = self.fetch_for_download()?;
         let (outcome, installed) = self.record_release(&manifest);
         let record = match outcome.map_err(|r| DownloadError::Check(CheckError::Refused(r)))? {
             Outcome::UpToDate => return Err(DownloadError::UpToDate),
@@ -108,7 +109,62 @@ impl Updates {
             Outcome::Available(offer) => Staged::plan(&manifest, &offer.components, installed.as_ref()),
         };
         self.stage_download(&manifest, &record, report)?;
+        self.keep_release(&manifest.version, &bytes, &signature);
         Ok(record)
+    }
+
+    /// Stages the update found in files, as `offer` was when it started:
+    /// never goes online, and records nothing in `state.json` (no check ran).
+    /// Parts ride along: the part files present for components that changed
+    /// or aren't installed. Blocked offers, and files that changed or went
+    /// since the scan, fail before anything is touched.
+    fn install_from_files(
+        &self,
+        offer: &FileOffer,
+        battery: Option<Battery>,
+        report: &mut dyn FnMut(Step) -> bool,
+    ) -> Result<Staged, DownloadError> {
+        let found = &offer.found;
+        if !found.missing.is_empty() {
+            return Err(DownloadError::Blocked(found.missing.iter().map(|m| m.name.clone()).collect()));
+        }
+        let candidate = found.update.as_ref().ok_or(DownloadError::FilesChanged)?;
+        self.ensure_read()?;
+        let _awake = self.prepare(battery, false, report)?;
+        let installed = self.lock().installed.clone().flatten();
+        let mut ids = candidate.offer.components.clone();
+        // As online: a part needing a newer app than the update leaves is left out.
+        let app_after = if ids.iter().any(|id| id == "app") { &candidate.manifest.version } else { &self.app };
+        for part in &found.parts {
+            let needs = candidate.manifest.component(&part.id).and_then(|c| c.min_app.as_ref());
+            if !ids.contains(&part.id) && needs.is_none_or(|min| min <= app_after) {
+                ids.push(part.id.clone());
+            }
+        }
+        let record = Staged::plan(&candidate.manifest, &ids, installed.as_ref());
+        let prefix = verso_update::files::prefix(self.paths.platform);
+        let job = download::Job {
+            root: &self.paths.root,
+            manifest: &candidate.manifest,
+            record: &record,
+            free_space: &*self.device.free_space,
+            source: download::Source::Files(download::Files { zip: &candidate.file, prefix, parts: &found.parts }),
+        };
+        download::run(&job, report)?;
+        self.keep_release(&candidate.manifest.version, &candidate.manifest_bytes, &candidate.signature);
+        Ok(record)
+    }
+
+    /// Keeps the verified manifest and its signature beside the staged
+    /// update, where `verso/update/release/<version>/` holds a release's.
+    /// The update is staged already, so a failure is only logged.
+    fn keep_release(&self, version: &Version, manifest: &[u8], signature: &str) {
+        let dir = self.paths.root.join(verso_update::files::RELEASE_DIR).join(version.to_string());
+        for (name, bytes) in [("latest.json", manifest), ("latest.json.minisig", signature.as_bytes())] {
+            if let Err(e) = crate::store::atomic_bytes(&dir.join(name), bytes) {
+                log::warn!("keeping {}: {e:#}", dir.join(name).display());
+            }
+        }
     }
 
     /// Downloads and stages module `id` from a freshly verified manifest,
@@ -120,8 +176,8 @@ impl Updates {
         report: &mut dyn FnMut(Step) -> bool,
     ) -> Result<Staged, DownloadError> {
         self.ensure_read()?;
-        let _awake = self.prepare(battery, report)?;
-        let manifest = self.fetch_for_download()?;
+        let _awake = self.prepare(battery, true, report)?;
+        let (manifest, ..) = self.fetch_for_download()?;
         let (outcome, installed) = self.record_release(&manifest);
         if let Err(stale @ Refusal::Stale { .. }) = outcome {
             return Err(DownloadError::Check(CheckError::Refused(stale)));
@@ -162,10 +218,11 @@ impl Updates {
     }
 
     /// The battery and Wi-Fi checks before a download; keeps the device
-    /// awake, and Wi-Fi on, until the guards are dropped.
+    /// awake, and Wi-Fi on (`online`), until the guards are dropped.
     fn prepare(
         &self,
         battery: Option<Battery>,
+        online: bool,
         report: &mut dyn FnMut(Step) -> bool,
     ) -> Result<(KeepAwake<'_>, Option<Hold>), DownloadError> {
         if let Some(b) = battery
@@ -175,11 +232,15 @@ impl Updates {
             return Err(DownloadError::LowBattery(b.percent));
         }
         let cancelled = || self.cancel.load(Ordering::Relaxed);
-        let hold = self.reach(Reach::TurnOn, "an update download", &cancelled);
-        if cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
-        let hold = hold.map_err(DownloadError::Check)?;
+        let hold = if online {
+            let hold = self.reach(Reach::TurnOn, "an update download", &cancelled);
+            if cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            hold.map_err(DownloadError::Check)?
+        } else {
+            None
+        };
         if !report(Step::Preparing) {
             return Err(DownloadError::Cancelled);
         }
@@ -188,7 +249,7 @@ impl Updates {
 
     /// The release, fetched again for a download; Cancel is noticed between
     /// its two files and after them.
-    fn fetch_for_download(&self) -> Result<Manifest, DownloadError> {
+    fn fetch_for_download(&self) -> Result<(Manifest, Vec<u8>, String), DownloadError> {
         let cancelled = || self.cancel.load(Ordering::Relaxed);
         let manifest = fetch_release(&self.source, self.timeouts, &cancelled);
         if cancelled() {
@@ -223,10 +284,9 @@ impl Updates {
         let job = download::Job {
             root: &self.paths.root,
             manifest,
-            manifest_url: &self.source.url,
             record,
-            client: &client,
             free_space: &*self.device.free_space,
+            source: download::Source::Network { manifest_url: &self.source.url, client: &client },
         };
         download::run(&job, report)
     }

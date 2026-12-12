@@ -49,7 +49,6 @@ use crate::ui::widgets::{
     BusyDots, Button, ButtonKind, Grid, GridEvent, IconButton, Keyboard, KeyboardLayout, MenuEvent, Pager, PagerEvent,
     PopupMenu, Segmented, Sheet, Slider, SliderEvent, TextField,
 };
-use crate::update::Job;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;

@@ -560,6 +560,10 @@ impl Bench {
         self.root.path().join(AWAKE_MARKER).exists()
     }
 
+    fn staged_dir(&self) -> PathBuf {
+        self.root.path().join(STAGED_DIR)
+    }
+
     fn staged(&self) -> Option<Staged> {
         let path = self.root.path().join(STAGED_DIR).join(STAGED_FILE);
         Some(Staged::parse(&std::fs::read(path).ok()?).unwrap())
@@ -963,7 +967,14 @@ impl Zips {
         let path = self.b.root.path().join(format!("verso-{version}.zip"));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         let name = format!("verso/update/release/{version}/latest.json");
-        for (name, bytes) in [(name.clone(), manifest), (format!("{name}.minisig"), sig.into_bytes())] {
+        // The required `app` component's file, as its archive holds it.
+        let unpacked = tempfile::tempdir().unwrap();
+        let app = Manifest::parse(MANIFEST).unwrap().component("app").unwrap().clone();
+        verso_update::stage::unpack(APP_ARCHIVE, &app, &unpacked.path().join("app"), &mut || false).unwrap();
+        let app = std::fs::read(unpacked.path().join("app/verso")).unwrap();
+        for (name, bytes) in
+            [(name.clone(), manifest), (format!("{name}.minisig"), sig.into_bytes()), ("verso/verso".to_owned(), app)]
+        {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             std::io::Write::write_all(&mut zip, &bytes).unwrap();
         }
@@ -1012,7 +1023,26 @@ fn a_file_offer_wins_a_tie_unless_blocked_and_the_newer_offer_wins() {
         let (offer, from) = status.notice().unwrap();
         assert_eq!((offer.version.to_string().as_str(), from), (version, source), "{zip} fonts {fonts}");
         assert_eq!(status.update().map(|(o, s)| (o.version.clone(), s)), Some((v(version), source)));
+        // The Update action routes by where the offer comes from, and only for its own version.
+        let job = status.update_job(&v(version));
+        assert_eq!(matches!(job, Job::UpdateFromFiles(_)), source == OfferSource::File, "{job:?}");
+        assert_eq!(status.update_job(&v("9.9.9")), Job::Update(v("9.9.9")));
     }
+}
+
+#[test]
+fn the_update_action_installs_the_file_offer_even_when_a_newer_online_one_is_skipped() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.2.0");
+    assert!(z.b.check(true) && z.scan());
+    z.b.updates.skip(&v("0.3.0"));
+    let status = z.b.updates.status();
+    // Home tells about the file; `update()` is the skipped online one.
+    assert_eq!(status.notice().map(|(o, s)| (o.version.clone(), s)), Some((v("0.2.0"), OfferSource::File)));
+    assert_eq!(status.update().map(|(o, s)| (o.version.clone(), s)), Some((v("0.3.0"), OfferSource::Online)));
+    assert!(matches!(status.update_job(&v("0.2.0")), Job::UpdateFromFiles(_)));
+    assert_eq!(status.update_job(&v("0.3.0")), Job::Update(v("0.3.0")));
 }
 
 #[test]
@@ -1133,4 +1163,155 @@ fn a_scan_after_the_install_changed_reads_the_zips_again() {
     drop(inner);
     assert!(z.scan());
     assert!(z.b.updates.status().file.is_none_or(|f| f.offer().is_none()));
+}
+
+impl Zips {
+    /// The job the offer sheet starts for the file offer, after a scan (no check: Wi-Fi may be off).
+    fn files_job(&self) -> Job {
+        drop(self.b.updates.lock_read());
+        self.scan();
+        Job::UpdateFromFiles(self.b.updates.status().file.expect("a file offer"))
+    }
+
+    /// The optional `fonts` as a part file in the root.
+    fn fonts_file(&self) -> PathBuf {
+        let path = self.b.root.path().join("fonts-0.3.0.tar.gz");
+        std::fs::write(&path, FONTS_ARCHIVE).unwrap();
+        path
+    }
+
+    fn slot(&self, version: &str, file: &str) -> Vec<u8> {
+        std::fs::read(self.b.root.path().join(format!("verso/update/release/{version}/{file}"))).unwrap()
+    }
+}
+
+#[test]
+fn a_file_update_needs_no_wifi_and_never_goes_online() {
+    let (radio, keeper) = FakeRadio::auto_keeper();
+    let mut z = zips(serve(MANIFEST, SIG));
+    z.b = bench_auto(serve(MANIFEST, SIG), &radio, &keeper);
+    let updates = Arc::get_mut(&mut z.b.updates).unwrap();
+    updates.source.keys.push(z.pk.to_box().unwrap().into_string());
+    updates.app = v("0.3.0");
+    z.b.install("0.1.0", false, &[]);
+    let zip = z.zip("0.4.0");
+    let path = z.b.root.path().join(check::STATE_PATH);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!(r#"{{"checked":{START}}}"#)).unwrap();
+    let job = z.files_job();
+    let (before, state) = (z.b.server.paths().len(), std::fs::read(z.b.root.path().join(check::STATE_PATH)).ok());
+    // The battery rule still holds.
+    let percent = download::MIN_BATTERY - 1;
+    let failed = z.b.run_job(job.clone(), Some(Battery { percent, charging: false }));
+    assert_eq!(failed, DownloadState::Failed(DownloadError::LowBattery(percent)));
+    // Wi-Fi is off, and stays so: nothing holds it.
+    assert_eq!(z.b.run_job(job.clone(), CHARGED), DownloadState::Ready(v("0.4.0")));
+    assert!(radio.calls().is_empty() && !keeper.held());
+    assert_eq!(z.b.server.paths().len(), before, "no request");
+    assert_eq!(std::fs::read(z.b.staged_dir().join("app/verso")).unwrap().len(), 6);
+    assert_eq!(z.b.awake_changes(), [true, false], "kept awake like a download");
+    // Neither state.json nor a check was touched.
+    assert_eq!(std::fs::read(z.b.root.path().join(check::STATE_PATH)).ok(), state);
+    // Its file gone and another found since: the job still reads its own
+    // snapshot, fails, and doesn't fetch the release instead. The update
+    // staged before is kept.
+    std::fs::remove_file(zip).unwrap();
+    z.zip("0.5.0");
+    assert!(z.scan());
+    let failed = z.b.run_job(job, CHARGED);
+    assert_eq!(failed, DownloadState::Failed(DownloadError::FilesChanged));
+    assert_eq!(z.b.server.paths().len(), before, "no request");
+    assert_eq!(z.b.staged().unwrap().version, v("0.4.0"));
+}
+
+#[test]
+fn a_file_update_takes_the_parts_present_and_waits_for_changed_ones_missing() {
+    // A part not installed and its file there: it's added.
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.4.0");
+    z.fonts_file();
+    let job = z.files_job();
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.4.0")));
+    assert_eq!(ids(&z.b.staged().unwrap().components), ["app", "fonts"]);
+    assert!(z.b.staged_dir().join("fonts/A.ttf").exists());
+
+    // Installed and changed, no file: blocked, named, and nothing touched.
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[("fonts", "stale")]);
+    z.zip("0.4.0");
+    let job = z.files_job();
+    let failed = z.b.run_job(job, CHARGED);
+    assert_eq!(failed, DownloadState::Failed(DownloadError::Blocked(vec!["fonts-0.3.0.tar.gz".into()])));
+    assert!(!z.b.staged_dir().exists() && z.b.awake_changes().is_empty());
+    // The file arrives: the same update goes ahead with it.
+    z.fonts_file();
+    let job = z.files_job();
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.4.0")));
+    assert_eq!(ids(&z.b.staged().unwrap().components), ["app", "fonts"]);
+}
+
+#[test]
+fn a_damaged_part_file_is_kept_and_named() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.4.0");
+    // The right size, so a scan matches it; the hash fails when staging.
+    let fonts = z.fonts_file();
+    let mut bytes = FONTS_ARCHIVE.to_vec();
+    bytes[10] ^= 1;
+    std::fs::write(&fonts, &bytes).unwrap();
+    let job = z.files_job();
+    let failed = z.b.run_job(job, CHARGED);
+    assert_eq!(failed, DownloadState::Failed(DownloadError::PartDamaged("fonts-0.3.0.tar.gz".into())));
+    assert_eq!(std::fs::read(fonts).unwrap(), bytes, "kept");
+    assert!(z.b.staged().is_none());
+    assert!(!z.b.root.path().join("verso/update/release").exists(), "a failed staging keeps no release");
+}
+
+#[test]
+fn staging_keeps_the_verified_release_from_either_source() {
+    // Online: the bytes the release was verified from.
+    let b = bench(serve_release());
+    b.install("0.2.0", false, &[]);
+    b.check(true);
+    assert_eq!(b.download("0.3.0", CHARGED), DownloadState::Ready(v("0.3.0")));
+    let slot = |file: &str| std::fs::read(b.root.path().join(format!("verso/update/release/0.3.0/{file}"))).unwrap();
+    assert_eq!((slot("latest.json"), slot("latest.json.minisig")), (MANIFEST.to_vec(), SIG.as_bytes().to_vec()));
+    // A failed download keeps nothing.
+    let b = bench(serve_release());
+    b.install("0.2.0", false, &[]);
+    b.check(true);
+    b.free.store(0, Ordering::Relaxed);
+    assert!(matches!(b.download("0.3.0", CHARGED), DownloadState::Failed(DownloadError::NotEnoughSpace { .. })));
+    assert!(!b.root.path().join("verso/update/release").exists());
+    // From files: the zip's own manifest and signature.
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    let zip = z.zip("0.4.0");
+    let embedded = |name: &str| {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut bytes).unwrap();
+        bytes
+    };
+    let job = z.files_job();
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.4.0")));
+    for file in ["latest.json", "latest.json.minisig"] {
+        assert_eq!(z.slot("0.4.0", file), embedded(&format!("verso/update/release/0.4.0/{file}")), "{file}");
+    }
+}
+
+#[test]
+fn staging_from_files_records_what_a_download_does() {
+    let z = zips(serve_release());
+    z.b.install("0.1.0", false, &[("fonts", "stale")]);
+    z.b.check(true);
+    assert_eq!(z.b.download("0.3.0", CHARGED), DownloadState::Ready(v("0.3.0")));
+    let online = z.b.staged().unwrap();
+    z.zip("0.3.0");
+    std::fs::write(z.b.root.path().join("fonts-0.3.0.tar.gz"), FONTS_ARCHIVE).unwrap();
+    let job = z.files_job();
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.3.0")));
+    assert_eq!(z.b.staged().unwrap(), online);
 }

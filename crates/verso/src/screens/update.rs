@@ -238,7 +238,7 @@ impl UpdateScreen {
     pub fn new(t: &Theme, screen: Rect, updates: Arc<Updates>, waker: Waker, job: Job, cx: &EventCx) -> Self {
         let l10n = cx.l10n;
         let mut top = TopBar::new(
-            if matches!(job, Job::Update(_)) { l10n.t("update-title") } else { l10n.t("downloads-title") },
+            if job.update_version().is_some() { l10n.t("update-title") } else { l10n.t("downloads-title") },
             false,
         );
         top.place(screen, t);
@@ -294,7 +294,9 @@ impl UpdateScreen {
     fn progress(&self) -> (String, String, Option<u64>) {
         let l10n = self.l10n;
         let heading = match &self.job {
-            Job::Update(version) => format!("Verso {version}"),
+            Job::Update(_) | Job::UpdateFromFiles(_) => {
+                self.job.update_version().map_or_else(String::new, |version| format!("Verso {version}"))
+            }
             Job::InstallModule(id) => l10n.fmt("update-installing-module", &[("name", self.module_name(id).into())]),
             Job::RemoveModule(id) => l10n.fmt("update-removing-module", &[("name", self.module_name(id).into())]),
         };
@@ -323,7 +325,7 @@ impl UpdateScreen {
                 (heading, l10n.t("update-checking-files").into_owned(), Some(1000))
             }
             Some(DownloadState::Ready(_)) => {
-                let heading = if matches!(self.job, Job::Update(_)) {
+                let heading = if self.job.update_version().is_some() {
                     l10n.t("update-updating")
                 } else {
                     l10n.t("update-restarting")

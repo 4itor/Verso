@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
 /// Where a release's signed manifest lives, relative to the zip's prefix
@@ -115,7 +116,8 @@ fn zip_wanted(platform: Platform, name: &str) -> bool {
     rest.starts_with(|c: char| c.is_ascii_digit()) && name.ends_with(".zip") && kobo == (platform == Platform::Kobo)
 }
 
-fn prefix(platform: Platform) -> &'static str {
+/// The zip's entry prefix on `platform`: the install root's place in it.
+pub fn prefix(platform: Platform) -> &'static str {
     match platform {
         Platform::Kindle => "",
         Platform::Kobo => ".adds/",
@@ -239,12 +241,12 @@ fn read_zip(
 }
 
 /// A reader that fails once `left` bytes have been read through it.
-struct Budget<'a, R> {
+pub struct Budget<R> {
     inner: R,
-    left: &'a Cell<u64>,
+    left: Rc<Cell<u64>>,
 }
 
-impl<R: Read> io::Read for Budget<'_, R> {
+impl<R: Read> io::Read for Budget<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         let left = self.left.get().checked_sub(n as u64);
@@ -253,16 +255,15 @@ impl<R: Read> io::Read for Budget<'_, R> {
     }
 }
 
-impl<R: Seek> Seek for Budget<'_, R> {
+impl<R: Seek> Seek for Budget<R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         self.inner.seek(pos)
     }
 }
 
-/// The version in the path of the zip's one embedded manifest, and its bytes
-/// and signature. Opening reads at most `budget` bytes.
-fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Vec<u8>, String), Reason> {
-    let left = Cell::new(budget);
+/// Opens the zip at `path` for reading, within the limits a scan keeps:
+/// the size cap, no zip64 record, and `left` bytes to read the directory.
+fn open(path: &Path, left: &Rc<Cell<u64>>) -> Result<zip::ZipArchive<Budget<fs::File>>, Reason> {
     let mut file = fs::File::open(path).map_err(|_| Reason::Damaged)?;
     // The handle, not the listing, says what is being read.
     let len = file.metadata().map_err(|_| Reason::Damaged)?.len();
@@ -281,7 +282,24 @@ fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Ve
         return Err(Reason::Damaged);
     }
     file.seek(SeekFrom::Start(0)).map_err(|_| Reason::Damaged)?;
-    let mut zip = zip::ZipArchive::new(Budget { inner: file, left: &left }).map_err(|_| Reason::Damaged)?;
+    zip::ZipArchive::new(Budget { inner: file, left: left.clone() }).map_err(|_| Reason::Damaged)
+}
+
+/// A zip opened as a scan opens it, for unpacking: the same limits apply
+/// while opening. Reading its entries afterwards is bounded by the caller
+/// (their listed sizes) and the size cap.
+pub fn open_zip(path: &Path) -> Result<zip::ZipArchive<Budget<fs::File>>, Reason> {
+    let left = Rc::new(Cell::new(OPEN_BUDGET));
+    let zip = open(path, &left)?;
+    left.set(MAX_ZIP_BYTES);
+    Ok(zip)
+}
+
+/// The version in the path of the zip's one embedded manifest, and its bytes
+/// and signature. Opening reads at most `budget` bytes.
+fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Vec<u8>, String), Reason> {
+    let left = Rc::new(Cell::new(budget));
+    let mut zip = open(path, &left)?;
     // Reading the entries gets a finite budget too: a deflate stream of empty
     // blocks yields nothing while consuming the whole file.
     left.set(ENTRY_BUDGET);
@@ -345,6 +363,10 @@ fn match_parts(best: &Candidate, installed: Option<&Installed>, tars: &[FileInfo
         let name = archive_name(&c.archive.url);
         let stem = name.strip_suffix(".tar.gz").unwrap_or(name).to_ascii_lowercase();
         if stem.is_empty() || stem.len() == name.len() {
+            // Not a name a file can be matched by: an installed part can't be had.
+            if had.is_some() {
+                found.missing.push(MissingPart { id: c.id.clone(), name: name.to_owned() });
+            }
             continue;
         }
         let file = tars.iter().find(|f| {

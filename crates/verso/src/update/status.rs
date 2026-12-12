@@ -18,6 +18,20 @@ impl Status {
         newer(self.state.update(&self.current), self.file_offer())
     }
 
+    /// The job that installs `version`, the update Settings or Home offers:
+    /// from the file when that is where the offer comes from.
+    pub fn update_job(&self, version: &Version) -> Job {
+        // Decided by the file itself, not by what `update()` would pick now:
+        // the offer on screen may be one `update()` no longer returns.
+        let online = self.state.update(&self.current).is_some_and(|o| o.version == *version);
+        match (self.file_offer(), &self.file) {
+            (Some((offer, blocked)), Some(file)) if offer.version == *version && !(blocked && online) => {
+                Job::UpdateFromFiles(file.clone())
+            }
+            _ => Job::Update(version.clone()),
+        }
+    }
+
     /// The file offer, if newer than the installed version, and whether it's blocked.
     fn file_offer(&self) -> Option<(&Offer, bool)> {
         let file = self.file.as_deref()?;

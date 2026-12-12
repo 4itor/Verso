@@ -20,7 +20,7 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{FILL, INK, INK2, Theme};
 use crate::ui::widget::{DrawCx, Press, PressEvent};
 use crate::ui::widgets::{Button, ButtonKind};
-use crate::update::{self, Job, Updates, whats_new};
+use crate::update::{self, Updates, whats_new};
 use verso_update::Version;
 use verso_update::check::{CHECK_EVERY, Offer};
 
@@ -382,7 +382,7 @@ impl Page for UpdatesPage {
             self.refresh();
             if event == OfferEvent::Update {
                 let (updates, waker) = (self.updates.clone(), self.env.waker.clone());
-                let job = Job::Update(offer.offer.version.clone());
+                let job = updates.status().update_job(&offer.offer.version);
                 return Action::Push(Box::new(UpdateScreen::new(cx.theme, cx.screen, updates, waker, job, cx)));
             }
         }

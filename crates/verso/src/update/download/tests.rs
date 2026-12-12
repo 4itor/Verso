@@ -5,8 +5,9 @@ use super::*;
 use crate::net::tests::{Reply, Server};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use tempfile::TempDir;
+use verso_update::files::{FileInfo, Part};
 use verso_update::release::{self, ComponentSpec, PackOptions, ZipLayout};
 use verso_update::stage::{PLAN_FILE, STAGED_FILE};
 
@@ -24,12 +25,17 @@ impl Release {
 
 /// An app of `app_size` bytes (several download chunks) and two fonts.
 fn build(version: &str, app_size: usize) -> Release {
-    let specs: Vec<ComponentSpec> = serde_json::from_str(
+    build_with(version, app_size, true)
+}
+
+/// [`build`], with the fonts an optional part (not in the zip) unless `fonts_required`.
+fn build_with(version: &str, app_size: usize, fonts_required: bool) -> Release {
+    let specs: Vec<ComponentSpec> = serde_json::from_str(&format!(
         r#"[
-            {"id": "app", "install": "verso", "required": true},
-            {"id": "fonts", "install": "verso/fonts", "required": true}
-        ]"#,
-    )
+            {{"id": "app", "install": "verso", "required": true}},
+            {{"id": "fonts", "install": "verso/fonts", "required": {fonts_required}}}
+        ]"#
+    ))
     .unwrap();
     let stage = tempfile::tempdir().unwrap();
     let write = |path: &str, bytes: &[u8], mode: u32| {
@@ -139,15 +145,72 @@ fn stage_all(
     let free_space = move |_: &Path| Ok(free);
     let client = client();
     let record = Staged::plan(&release.manifest, &ids, None);
+    let manifest_url = server.url("/rel/latest.json");
     let job = Job {
         root,
         manifest: &release.manifest,
-        manifest_url: &server.url("/rel/latest.json"),
         record: &record,
-        client: &client,
         free_space: &free_space,
+        source: Source::Network { manifest_url: &manifest_url, client: &client },
     };
     run(&job, report).map(|()| record)
+}
+
+/// A file as a scan saw it (size and time 0 for one that isn't there).
+fn info(path: &Path) -> FileInfo {
+    let meta = fs::metadata(path).ok();
+    let mtime =
+        meta.as_ref().and_then(|m| m.modified().ok()).map_or(0, |t| t.duration_since(UNIX_EPOCH).unwrap().as_secs());
+    FileInfo { folder: "top".into(), path: path.to_owned(), size: meta.map_or(0, |m| m.len()), mtime }
+}
+
+/// `release`'s archive of component `id` as a part file named `name` in `dir`.
+fn part(release: &Release, id: &str, dir: &Path, name: &str) -> Part {
+    let path = dir.join(name);
+    fs::write(&path, release.archive(id)).unwrap();
+    Part { id: id.into(), file: info(&path) }
+}
+
+/// Stages `ids` of `release` from its zip (entry prefix `prefix`) and `parts`.
+fn stage_from_files(
+    root: &Path,
+    release: &Release,
+    ids: &[&str],
+    prefix: &str,
+    parts: &[Part],
+    free: u64,
+    report: &mut dyn FnMut(Step) -> bool,
+) -> Result<Staged, DownloadError> {
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    let record = Staged::plan(&release.manifest, &ids, None);
+    let zip = info(&release.dir.path().join(verso_update::release::zip_name(&release.manifest.version)));
+    let free_space = move |_: &Path| Ok(free);
+    let job = Job {
+        root,
+        manifest: &release.manifest,
+        record: &record,
+        free_space: &free_space,
+        source: Source::Files(Files { zip: &zip, prefix, parts }),
+    };
+    run(&job, report).map(|()| record)
+}
+
+/// Every file under `dir` with its mode.
+fn tree(dir: &Path) -> BTreeMap<String, (u32, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, (u32, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                out.insert(path.strip_prefix(root).unwrap().display().to_string(), (mode, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
 }
 
 fn staged(root: &Path) -> PathBuf {
@@ -420,13 +483,13 @@ fn a_full_disk_removes_the_downloads_too() {
     let ids: Vec<String> = vec!["app".into()];
     let client = client();
     let free_space = |_: &Path| Err(io::Error::from_raw_os_error(libc::ENOSPC));
+    let manifest_url = server.url("/rel/latest.json");
     let job = Job {
         root: root.path(),
         manifest: &rel.manifest,
-        manifest_url: &server.url("/rel/latest.json"),
         record: &Staged::plan(&rel.manifest, &ids, None),
-        client: &client,
         free_space: &free_space,
+        source: Source::Network { manifest_url: &manifest_url, client: &client },
     };
     assert_eq!(run(&job, &mut all).unwrap_err(), DownloadError::DiskFull);
     assert!(!root.path().join(DOWNLOAD_DIR).exists());
@@ -556,4 +619,92 @@ fn storage_space_walks_up_to_an_existing_ancestor() {
     // Only the total is stable: free space moves while the rest of the suite
     // writes to this same filesystem.
     assert_eq!(total, storage_space(dir.path()).unwrap().1);
+}
+
+#[test]
+fn files_stage_the_tree_the_download_does() {
+    let rel = build("0.3.0", 300_000);
+    let server = serve(&rel, vec![]);
+    let (online, offline) = (device(), device());
+    stage_all(online.path(), &rel, &server, PLENTY, &mut all).unwrap();
+    let mut steps = Vec::new();
+    stage_from_files(offline.path(), &rel, &["app", "fonts"], "", &[], PLENTY, &mut |s| {
+        steps.push(s);
+        true
+    })
+    .unwrap();
+    assert_eq!(tree(&staged(offline.path())), tree(&staged(online.path())), "files, modes and staged.json");
+    assert_eq!(server.paths().len(), 2, "only the online run used the network");
+    assert!(steps.iter().all(|s| matches!(s, Step::Preparing | Step::Unpacking { .. } | Step::Finishing)), "{steps:?}");
+    assert!(!offline.path().join(DOWNLOAD_DIR).exists(), "nothing is copied");
+}
+
+#[test]
+fn files_need_space_for_what_they_unpack_not_for_archives() {
+    let rel = build("0.3.0", 300_000);
+    let unpacked: u64 = rel.manifest.components.iter().flat_map(|c| &c.files).map(|f| f.size).sum();
+    let archives: u64 = rel.manifest.components.iter().map(|c| c.archive.size).sum();
+    assert!(archives > 100_000, "archives are large enough to tell");
+    let needed = unpacked + space_margin();
+    let root = device();
+    let err = stage_from_files(root.path(), &rel, &["app", "fonts"], "", &[], needed - 1, &mut all).unwrap_err();
+    assert_eq!(err, DownloadError::NotEnoughSpace { needed, free: needed - 1 });
+    assert!(!staged(root.path()).exists());
+    stage_from_files(root.path(), &rel, &["app", "fonts"], "", &[], needed, &mut all).unwrap();
+}
+
+#[test]
+fn a_part_file_is_checked_and_a_damaged_one_is_kept_and_named() {
+    let rel = build_with("0.3.0", 50_000, false);
+    let (root, drop) = (device(), tempfile::tempdir().unwrap());
+    let before = installed_files(root.path());
+    let name = "fonts-0.3.0 (1).tar.gz";
+    let good = part(&rel, "fonts", drop.path(), name);
+    stage_from_files(root.path(), &rel, &["app", "fonts"], "", std::slice::from_ref(&good), PLENTY, &mut all).unwrap();
+    assert_eq!(fs::read(staged(root.path()).join("fonts/Literata.ttf")).unwrap(), b"font 0.3.0");
+
+    // The same size, one byte off: kept where it is, named, nothing staged.
+    let mut bytes = rel.archive("fonts");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(&good.file.path, &bytes).unwrap();
+    let bad = Part { id: "fonts".into(), file: info(&good.file.path) };
+    let err = stage_from_files(root.path(), &rel, &["app", "fonts"], "", &[bad], PLENTY, &mut all).unwrap_err();
+    assert_eq!(err, DownloadError::PartDamaged(name.into()));
+    assert_eq!(fs::read(&good.file.path).unwrap(), bytes, "the file stays");
+    assert!(!staged(root.path()).exists());
+    assert_eq!(installed_files(root.path()), before);
+}
+
+#[test]
+fn files_that_changed_or_went_fail_without_staging_or_going_online() {
+    let rel = build_with("0.3.0", 50_000, false);
+    let (root, drop) = (device(), tempfile::tempdir().unwrap());
+    let zip = rel.dir.path().join(verso_update::release::zip_name(&rel.manifest.version));
+    let part = part(&rel, "fonts", drop.path(), "fonts-0.3.0.tar.gz");
+    let ids = ["app", "fonts"];
+    // The same size but another time: changed, not damaged.
+    let mut other = fs::read(&part.file.path).unwrap();
+    other[0] ^= 1;
+    fs::write(&part.file.path, other).unwrap();
+    let later = std::time::UNIX_EPOCH + Duration::from_secs(part.file.mtime + 10);
+    fs::File::options().write(true).open(&part.file.path).unwrap().set_modified(later).unwrap();
+    let err = stage_from_files(root.path(), &rel, &ids, "", std::slice::from_ref(&part), PLENTY, &mut all).unwrap_err();
+    assert_eq!(err, DownloadError::FilesChanged);
+    // The part's file was replaced after the scan.
+    fs::write(&part.file.path, b"another file").unwrap();
+    let err = stage_from_files(root.path(), &rel, &ids, "", std::slice::from_ref(&part), PLENTY, &mut all).unwrap_err();
+    assert_eq!(err, DownloadError::FilesChanged);
+    // A listed file missing from the zip: the zip is named, and copying it again is what helps.
+    let err = stage_from_files(root.path(), &rel, &["app"], ".adds/", &[], PLENTY, &mut all).unwrap_err();
+    let name = zip.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(err, DownloadError::PartDamaged(name));
+    assert!(!err.retry_helps());
+    assert!(!staged(root.path()).exists());
+    // The zip is gone: a staged update that was waiting is kept.
+    stage_from_files(root.path(), &rel, &["app"], "", &[], PLENTY, &mut all).unwrap();
+    fs::remove_file(zip).unwrap();
+    let err = stage_from_files(root.path(), &rel, &["app"], "", &[], PLENTY, &mut all).unwrap_err();
+    assert_eq!(err, DownloadError::FilesChanged);
+    assert!(staged(root.path()).join(STAGED_FILE).exists(), "kept");
 }

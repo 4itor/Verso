@@ -374,14 +374,40 @@ pub struct Status {
 }
 
 /// What the download worker stages for the launcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Job {
-    /// The release the person agreed to.
+    /// The release the person agreed to, from the network.
     Update(Version),
+    /// The update found in a file on the device, as offered when it was
+    /// started (a rescan can replace the offer). Never goes online.
+    UpdateFromFiles(Arc<FileOffer>),
     /// A module of the newest release, by component id.
     InstallModule(String),
     /// An installed module: nothing to download.
     RemoveModule(String),
+}
+
+impl Job {
+    /// The version of an update job (either source); None for a module job.
+    pub fn update_version(&self) -> Option<&Version> {
+        match self {
+            Job::Update(version) => Some(version),
+            Job::UpdateFromFiles(offer) => offer.offer().map(|o| &o.version),
+            Job::InstallModule(_) | Job::RemoveModule(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Job {
+    /// The offer's manifest and files stay out of the logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Job::Update(version) => f.debug_tuple("Update").field(version).finish(),
+            Job::UpdateFromFiles(_) => f.debug_tuple("UpdateFromFiles").field(&self.update_version()).finish(),
+            Job::InstallModule(id) => f.debug_tuple("InstallModule").field(id).finish(),
+            Job::RemoveModule(id) => f.debug_tuple("RemoveModule").field(id).finish(),
+        }
+    }
 }
 
 /// A download's progress or result.

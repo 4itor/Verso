@@ -12,8 +12,6 @@ use verso_update::files::{self as scanning, Found};
 
 /// The update files the last scan found. Published only when it found
 /// something to say (an update, a quiet file or a refusal).
-// Phase 5 (installing) and Phase 7 (the screens) read the fields.
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileOffer {
     pub found: Found,

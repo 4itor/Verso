@@ -322,7 +322,7 @@ impl Books {
                 cx.redraw();
                 if event == OfferEvent::Update {
                     let (updates, waker) = (self.updates.clone(), self.worker.waker());
-                    let job = Job::Update(offer.offer.version.clone());
+                    let job = updates.status().update_job(&offer.offer.version);
                     return Action::Push(Box::new(UpdateScreen::new(cx.theme, self.screen, updates, waker, job, cx)));
                 }
             } else if offer.visual_state() != before {
