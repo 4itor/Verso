@@ -466,11 +466,11 @@ impl Walker {
                 };
                 match self.summary_kind {
                     SummaryKind::Xhtml => capture!(Capture::SummaryXhtml),
-                    // An `html` summary's markup arrives escaped in
-                    // the text; it is read as `SummaryText` and kept
-                    // as HTML at close. Its child elements (a bare
-                    // `<p>` in a malformed feed) are swallowed below
-                    // via `skip_depth` bookkeeping at the end.
+                    // An `html` summary's markup arrives escaped (or
+                    // in CDATA) in the text, kept verbatim; real
+                    // child elements serialise like XHTML, with
+                    // their text escaped (see `on_text`).
+                    SummaryKind::Html => capture!(Capture::SummaryHtml),
                     _ => capture!(Capture::SummaryText),
                 }
             }
@@ -627,9 +627,18 @@ impl Walker {
     fn on_text(&mut self, text: &str) {
         match self.capture {
             Capture::SummaryXhtml | Capture::SummaryHtml if self.in_entry() => {
+                // Text at the capturing element's own depth is the
+                // escaped (or CDATA) markup itself: kept verbatim.
+                // Text deeper inside - the text of a nested tag -
+                // is escaped, so it stays text.
+                let at_capture = self.stack.len().saturating_sub(1) == self.capture_depth;
                 let room = html_room(self.xhtml.len());
                 if room > 0 {
-                    self.xhtml.push_str(&escape_html_capped(text, room));
+                    if at_capture {
+                        self.xhtml.push_str(cap_bytes(text, room));
+                    } else {
+                        self.xhtml.push_str(&escape_html_capped(text, room));
+                    }
                 }
             }
             Capture::None => {}
@@ -714,16 +723,7 @@ impl Walker {
                         let looks_like_mime = self.summary_kind == SummaryKind::Text
                             && format_for_mime(raw.trim()).is_some()
                             && !raw.trim().contains(' ');
-                        if looks_like_mime {
-                            String::new()
-                        } else {
-                            match self.summary_kind {
-                                SummaryKind::Text | SummaryKind::Other => escape_html_capped(&raw, SUMMARY_LIMIT),
-                                // An `html` summary arrives escaped;
-                                // the text as read is the HTML.
-                                _ => cap_bytes(&raw, SUMMARY_LIMIT).to_owned(),
-                            }
-                        }
+                        if looks_like_mime { String::new() } else { escape_html_capped(&raw, SUMMARY_LIMIT) }
                     }
                     Capture::SummaryHtml | Capture::SummaryXhtml => {
                         cap_bytes(&std::mem::take(&mut self.xhtml), SUMMARY_LIMIT).to_owned()
@@ -793,24 +793,49 @@ impl Walker {
             Ok(())
         };
         if !self.in_entry() {
+            // A direct search template outranks a description link
+            // wherever each appears (calibre-web writes both), so a
+            // valid template displaces a description already taken
+            // and a description never displaces a template; an invalid
+            // template displaces nothing.
             match rel {
+                "search" => {
+                    let new = if href.contains('{') {
+                        let template = Template::new(&href);
+                        (template.search_url("x").is_some()).then_some(Search::Template(template))
+                    } else if mime.to_ascii_lowercase().contains("opensearchdescription") {
+                        Some(Search::Description(href))
+                    } else {
+                        None
+                    };
+                    let replace = matches!(
+                        (&new, &self.feed.search),
+                        (Some(Search::Template(_)), Some(Search::Description(_))) | (Some(_), None)
+                    );
+                    if replace && let Some(new) = new {
+                        if let Some(old) = self.feed.search.replace(new) {
+                            self.urls_retained -= match &old {
+                                Search::Template(t) => t.as_str().len(),
+                                Search::Description(u) => u.len(),
+                            };
+                        }
+                        // Measure the charge on the stored href, so a
+                        // replaced-out description's bytes are
+                        // released exactly once.
+                        let stored_len = match &self.feed.search {
+                            Some(Search::Template(t)) => t.as_str().len(),
+                            Some(Search::Description(u)) => u.len(),
+                            None => 0,
+                        };
+                        self.urls_retained += stored_len;
+                        ensure!(self.urls_retained <= URLS_LIMIT, "feed URLs are too large");
+                    }
+                    return Ok(());
+                }
                 "next" if self.feed.next.is_none() => self.feed.next = Some(href),
                 "previous" | "prev" if self.feed.previous.is_none() => self.feed.previous = Some(href),
                 "up" if self.feed.up.is_none() => self.feed.up = Some(href),
                 "start" if self.feed.start.is_none() => self.feed.start = Some(href),
-                "search" if self.feed.search.is_none() => {
-                    self.feed.search = Some(if href.contains('{') {
-                        let template = Template::new(&href);
-                        if template.search_url("x").is_none() {
-                            return Ok(());
-                        }
-                        Search::Template(template)
-                    } else if mime.to_ascii_lowercase().contains("opensearchdescription") {
-                        Search::Description(href)
-                    } else {
-                        return Ok(());
-                    });
-                }
                 _ => return Ok(()),
             }
             return charge(&mut self.urls_retained);
@@ -1494,6 +1519,67 @@ mod tests {
         let book = only_book(&feed);
         assert_eq!(book.title, "Café Society");
         assert_eq!(book.authors, ["René Ångström"]);
+    }
+
+    #[test]
+    fn direct_template_wins_over_description_regardless_of_order() {
+        // calibre-web writes a description link first and the direct
+        // template second (see the fixture); a valid direct template
+        // displaces the description, and a later description never
+        // displaces a template.
+        let feed = parse_str(&feed_with(
+            r#"<link rel="search" type="application/opensearchdescription+xml" href="osd.xml"/><link rel="search" href="/search/{searchTerms}"/><entry><id>1</id><title>S</title><link rel="subsection" href="sub"/></entry>"#,
+        ));
+        match &feed.search {
+            Some(Search::Template(t)) => assert_eq!(t.as_str(), "http://192.168.1.20:8080/search/{searchTerms}"),
+            other => panic!("search: {other:?}"),
+        }
+        let feed = parse_str(&feed_with(
+            r#"<link rel="search" href="/search/{searchTerms}"/><link rel="search" type="application/opensearchdescription+xml" href="osd.xml"/><entry><id>1</id><title>S</title><link rel="subsection" href="sub"/></entry>"#,
+        ));
+        match &feed.search {
+            Some(Search::Template(t)) => assert_eq!(t.as_str(), "http://192.168.1.20:8080/search/{searchTerms}"),
+            other => panic!("search: {other:?}"),
+        }
+        // An invalid template displaces nothing: the description stands.
+        let feed = parse_str(&feed_with(
+            r#"<link rel="search" type="application/opensearchdescription+xml" href="osd.xml"/><link rel="search" href="/search/{searchTerms}+{unknown}"/><entry><id>1</id><title>S</title><link rel="subsection" href="sub"/></entry>"#,
+        ));
+        assert_eq!(feed.search, Some(Search::Description("http://192.168.1.20:8080/osd.xml".to_owned())));
+    }
+
+    #[test]
+    fn displaced_search_url_bytes_are_released() {
+        // The description's bytes come back when the direct template
+        // displaces it, so a feed at the limit does not gain the
+        // template's bytes on top of the description's.
+        let base = format!("http://x/{}/", "a".repeat(URL_LIMIT - "http://x//osd.xml".len() - 20));
+        let epub = r#"<link rel="enclosure" type="application/epub+zip" href="x"/>"#;
+        let links = epub.repeat(URLS_LIMIT / URL_LIMIT);
+        let xml = format!(
+            r#"<feed xml:base="{base}"><link rel="search" type="application/opensearchdescription+xml" href="osd.xml"/><link rel="search" href="/s/{{searchTerms}}"/><entry>{links}</entry></feed>"#
+        );
+        let feed = parse_str(&xml);
+        assert_eq!(only_book(&feed).acquisitions().len(), URLS_LIMIT / URL_LIMIT);
+        match &feed.search {
+            Some(Search::Template(_)) => {}
+            other => panic!("search: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn html_summary_escaped_and_cdata_markup_is_kept_verbatim() {
+        // An `html` summary's escaped markup, and `text/html`
+        // content in CDATA, are HTML already: kept as written. Real
+        // nested elements serialise, with their own text escaped.
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>1</id><title>Escaped</title><summary type="html">&lt;p&gt;Hi &amp; bye&lt;/p&gt;</summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="a.epub"/></entry><entry><id>2</id><title>Cdata</title><content type="html"><![CDATA[<p>Hi & bye</p>]]></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry><entry><id>3</id><title>Nested</title><summary type="html"><p>One &amp; two</p></summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="c.epub"/></entry><entry><id>4</id><title>NestedContent</title><content type="text/html"><p>One &amp; two</p></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="d.epub"/></entry>"#,
+        ));
+        let by_id: std::collections::HashMap<&str, &Entry> = feed.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        assert_eq!(by_id["1"].summary.as_deref(), Some("<p>Hi & bye</p>"), "{:?}", by_id["1"].summary);
+        assert_eq!(by_id["2"].summary.as_deref(), Some("<p>Hi & bye</p>"), "{:?}", by_id["2"].summary);
+        assert_eq!(by_id["3"].summary.as_deref(), Some("<p>One &amp; two</p>"), "{:?}", by_id["3"].summary);
+        assert_eq!(by_id["4"].summary.as_deref(), Some("<p>One &amp; two</p>"), "{:?}", by_id["4"].summary);
     }
 
     #[test]

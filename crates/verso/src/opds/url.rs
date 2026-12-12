@@ -74,7 +74,10 @@ fn merge(base: &Parts<'_>, path: &str) -> String {
     }
 }
 
-/// The §5.2.4 algorithm, on two string buffers.
+/// The §5.2.4 algorithm, on an output buffer plus a borrowed view of
+/// the input: advancing that view is linear, where draining a
+/// `String` from the front shifts the rest of the path each time and
+/// makes slash-heavy paths quadratic.
 fn remove_dot_segments(path: &str) -> String {
     fn drop_last(output: &mut String) {
         if let Some(i) = output.rfind('/') {
@@ -83,29 +86,31 @@ fn remove_dot_segments(path: &str) -> String {
             output.clear();
         }
     }
-    let mut input = path.to_owned();
-    let mut output = String::new();
+    let mut input = path;
+    let mut output = String::with_capacity(path.len());
     while !input.is_empty() {
-        if input.starts_with("../") {
-            input.drain(..3);
-        } else if input.starts_with("./") || input.starts_with("/./") {
-            input.drain(..2);
+        if let Some(rest) = input.strip_prefix("../") {
+            input = rest;
+        } else if let Some(rest) = input.strip_prefix("./") {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
         } else if input == "/." {
-            input.replace_range(.., "/");
+            input = "/";
         } else if input.starts_with("/../") {
-            input.drain(..3);
+            input = &input[3..];
             drop_last(&mut output);
         } else if input == "/.." {
-            input.replace_range(.., "/");
+            input = "/";
             drop_last(&mut output);
         } else if input == "." || input == ".." {
-            input.clear();
+            input = "";
         } else {
             // Move the first segment, with its leading `/` if any.
             let from = usize::from(input.starts_with('/'));
             let end = input[from..].find('/').map_or(input.len(), |i| from + i);
             output.push_str(&input[..end]);
-            input.drain(..end);
+            input = &input[end..];
         }
     }
     output

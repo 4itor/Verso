@@ -18,6 +18,10 @@ const NODES_LIMIT: usize = 20_000;
 const DEPTH_LIMIT: usize = 64;
 /// The most bytes of a search query (the plan's cap).
 pub const QUERY_LIMIT: usize = 256;
+/// The most bytes of one resolved URL (the plan's cap, as for feed
+/// hrefs). A template that resolves or substitutes past it is no
+/// search template at all.
+const URL_LIMIT: usize = 8 * 1024;
 
 /// A search URL template, as written by the catalogue or its
 /// description. Substitution happens in [`Template::search_url`].
@@ -45,15 +49,17 @@ impl Template {
     /// anything else required — including a qualified `{ns:name}` —
     /// returns `None`. `count` has no default, so a required `{count}`
     /// is refused too. A template without `{searchTerms}` (required or
-    /// optional) is no search template.
+    /// optional) is no search template. Substitution is checked
+    /// against [`URL_LIMIT`] as it goes, so a template repeating
+    /// `{searchTerms}` cannot expand an encoded query without bound.
     pub fn search_url(&self, query: &str) -> Option<String> {
         let query = &query[..query.floor_char_boundary(QUERY_LIMIT)];
         let encoded = url::encode_query(query);
-        let mut out = String::with_capacity(self.0.len() + encoded.len());
+        let mut out = String::with_capacity(self.0.len().min(URL_LIMIT));
         let mut rest = self.0.as_str();
         let mut has_terms = false;
         while let Some(open) = rest.find('{') {
-            out.push_str(&rest[..open]);
+            push_within(&mut out, &rest[..open])?;
             let close = rest[open + 1..].find('}')?;
             let inside = &rest[open + 1..open + 1 + close];
             let (name, optional) = match inside.strip_suffix('?') {
@@ -62,19 +68,29 @@ impl Template {
             };
             if name == "searchTerms" {
                 has_terms = true;
-                out.push_str(&encoded);
+                push_within(&mut out, &encoded)?;
             } else if !optional {
                 // Optional parameters become empty, known or not.
-                out.push_str(known_default(name)?);
+                push_within(&mut out, known_default(name)?)?;
             }
             rest = &rest[open + 1 + close + 1..];
         }
         if !has_terms {
             return None;
         }
-        out.push_str(rest);
+        push_within(&mut out, rest)?;
         Some(out)
     }
+}
+
+/// Appends `part` only while the result stays within [`URL_LIMIT`],
+/// so an oversized expansion is refused without ever being built.
+fn push_within(out: &mut String, part: &str) -> Option<()> {
+    if out.len() + part.len() > URL_LIMIT {
+        return None;
+    }
+    out.push_str(part);
+    Some(())
 }
 
 /// The value a required known OpenSearch parameter takes when Verso has
@@ -88,9 +104,52 @@ fn known_default(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Replaces every `needle` in `template` with `value`, checking
+/// [`URL_LIMIT`] as it goes, so a repeated placeholder cannot expand
+/// past the cap through an unchecked intermediate. `None` when the
+/// result would exceed it. Both arguments are short literals here
+/// (a bounded offset and its placeholder), so scanning is linear.
+fn replace_checked(template: &str, needle: &str, value: &str) -> Option<String> {
+    let mut out = String::with_capacity(template.len().min(URL_LIMIT));
+    let mut rest = template;
+    while let Some(at) = rest.find(needle) {
+        push_within(&mut out, &rest[..at])?;
+        push_within(&mut out, value)?;
+        rest = &rest[at + needle.len()..];
+    }
+    push_within(&mut out, rest)?;
+    Some(out)
+}
+
+/// Folds a description's offsets into its template: every required
+/// `{startIndex}` takes `index` and every `{startPage}` takes `page`
+/// (each `1` when absent or unusable, per [`offset_usable`]), checked
+/// against [`URL_LIMIT`] placeholder by placeholder. Optional
+/// `{startIndex?}` forms are left for [`Template::search_url`], which
+/// empties them. `None` when the folded template would exceed the cap.
+fn apply_offsets(template: &str, index: Option<&str>, page: Option<&str>) -> Option<String> {
+    fn offset(value: Option<&str>) -> &str {
+        if offset_usable(value) { value.expect("usable offset is present") } else { "1" }
+    }
+    let with_index = replace_checked(template, "{startIndex}", offset(index))?;
+    replace_checked(&with_index, "{startPage}", offset(page))
+}
+
+/// Whether a `Url`'s offset is usable: ASCII digits only, and short
+/// enough that a URL built from it stays obviously in bounds. Longer
+/// or non-numeric offsets fall back to `1` in [`Template::search_url`].
+fn offset_usable(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v.len() <= 10 && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Readable as a search at all: a well-formed-enough `{...}` chain with
-/// a `searchTerms` (required or optional) somewhere in it.
+/// a `searchTerms` (required or optional) somewhere in it, and the raw
+/// template itself within [`URL_LIMIT`] — a longer one is refused by
+/// any substitution, so it cannot mask a later valid template.
 fn usable(template: &str) -> bool {
+    if template.len() > URL_LIMIT {
+        return false;
+    }
     let mut rest = template;
     let mut found = false;
     while let Some(open) = rest.find('{') {
@@ -104,25 +163,46 @@ fn usable(template: &str) -> bool {
     found
 }
 
-/// A required `{startIndex}`/`{startPage}` in a description template
-/// takes the containing `Url`'s offset (`1` when absent or not a
-/// number), by rewriting it to that literal before substitution.
-fn apply_offsets(template: &str, index: Option<&str>, page: Option<&str>) -> String {
-    fn offset(value: Option<&str>) -> &str {
-        match value.filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
-            Some(v) => v,
-            None => "1",
-        }
+/// Whether `Template::search_url` could fill this template: the
+/// `{...}` chain is well-formed, carries `searchTerms`, and every
+/// required parameter is one [`known_default`] supplies, or a
+/// start offset the description itself provides (within
+/// [`offset_usable`]). Optional parameters need nothing.
+fn substitutable(template: &str, index_offset: Option<&str>, page_offset: Option<&str>) -> bool {
+    if !usable(template) {
+        return false;
     }
-    template.replace("{startIndex}", offset(index)).replace("{startPage}", offset(page))
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let close = rest[open + 1..].find('}').expect("usable checked the chain");
+        let inside = &rest[open + 1..open + 1 + close];
+        let (name, optional) = match inside.strip_suffix('?') {
+            Some(name) => (name, true),
+            None => (inside, false),
+        };
+        if !optional && name != "searchTerms" {
+            let known = known_default(name).is_some()
+                || (name == "startIndex" && offset_usable(index_offset))
+                || (name == "startPage" && offset_usable(page_offset));
+            if !known {
+                return false;
+            }
+        }
+        rest = &rest[open + 1 + close + 1..];
+    }
+    true
 }
 
-/// The description's search template: the first `application/atom+xml`
-/// or `application/rss+xml` `Url` with `rel` absent or `results`, else
-/// the first `text/html` one, else the first results one of any type.
-/// `SyndicationRight` `closed` means no search. Templates are made
-/// absolute against `base` (the description's final URL). `None` when
-/// the document has no usable template.
+/// The description's search template: the best usable `Url` with
+/// `rel` absent or `results` — `application/atom+xml` first, then
+/// `application/rss+xml`, then `text/html`, then any other declared
+/// type (MIME parameters ignored) — anywhere in the document, first
+/// such wins within a rank. A required unknown parameter makes a
+/// template unusable, so it cannot mask a later valid one.
+/// `SyndicationRight` `closed` means no search, wherever it appears.
+/// Templates are made absolute against `base` (the description's
+/// final URL) and taken only when the resolved form fits
+/// [`URL_LIMIT`]. `None` when the document has no usable template.
 pub fn parse(bytes: &[u8], base: &str) -> Result<Option<Template>> {
     ensure!(bytes.len() as u64 <= DESCRIPTION_LIMIT, "OpenSearch description is too large");
     let mut reader = Reader::from_reader(bytes);
@@ -130,20 +210,23 @@ pub fn parse(bytes: &[u8], base: &str) -> Result<Option<Template>> {
     let mut nodes = 0usize;
     let mut root = false;
     let mut closed = false;
-    let mut chosen: Option<(u8, String)> = None;
+    let mut chosen: Option<(u8, String, Option<String>, Option<String>)> = None;
     loop {
         let event = reader.read_event()?;
         let empty = matches!(&event, Event::Empty(_));
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 nodes += 1;
-                ensure!(nodes <= NODES_LIMIT && stack.len() <= DEPTH_LIMIT, "OpenSearch description is too complex");
+                // An element at depth D occupies stack index D-1, so
+                // exactly DEPTH_LIMIT nested elements are allowed:
+                // the (DEPTH_LIMIT+1)-th is refused.
+                ensure!(nodes <= NODES_LIMIT && stack.len() < DEPTH_LIMIT, "OpenSearch description is too complex");
                 let name = local_name(e.name().as_ref());
                 if stack.is_empty() {
                     ensure!(!root && name == "OpenSearchDescription", "not an OpenSearch description");
                     root = true;
                 }
-                if stack.len() == 1 && name == "Url" && !closed {
+                if stack.len() == 1 && name == "Url" {
                     let mut ty = None;
                     let mut rel = None;
                     let mut template = None;
@@ -164,17 +247,27 @@ pub fn parse(bytes: &[u8], base: &str) -> Result<Option<Template>> {
                         }
                     }
                     let results = rel.as_deref().is_none_or(|r| r.split_whitespace().any(|t| t == "results"));
-                    let rank = match ty.as_deref() {
-                        Some("application/atom+xml") | Some("application/rss+xml") => 0,
-                        Some("text/html") => 1,
-                        _ => 2,
+                    // MIME parameters never change the rank, and Atom
+                    // outranks RSS outranks HTML within the usable set.
+                    let mime =
+                        ty.as_deref().map(|t| t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase());
+                    let rank = match mime.as_deref() {
+                        Some("application/atom+xml") => 0,
+                        Some("application/rss+xml") => 1,
+                        Some("text/html") => 2,
+                        Some(_) => 3,
+                        None => 4,
                     };
                     if results
-                        && let Some(template) = template.filter(|t| usable(t))
-                        && chosen.as_ref().is_none_or(|(best, _)| rank < *best)
+                        && let Some(template) =
+                            template.filter(|t| substitutable(t, index_offset.as_deref(), page_offset.as_deref()))
+                        && chosen.as_ref().is_none_or(|(best, _, _, _)| rank < *best)
                     {
-                        chosen =
-                            Some((rank, apply_offsets(&template, index_offset.as_deref(), page_offset.as_deref())));
+                        // Resolve now, so an oversized resolved form
+                        // is skipped here rather than chosen.
+                        if let Some(resolved) = url::resolve(base, &template).filter(|r| r.len() <= URL_LIMIT) {
+                            chosen = Some((rank, resolved, index_offset, page_offset));
+                        }
                     }
                 }
                 if !empty {
@@ -199,7 +292,17 @@ pub fn parse(bytes: &[u8], base: &str) -> Result<Option<Template>> {
         }
     }
     ensure!(root, "not an OpenSearch description");
-    Ok(chosen.map(|(_, template)| Template(url::resolve(base, &template).unwrap_or(template))))
+    ensure!(stack.is_empty(), "unclosed OpenSearch description");
+    if closed {
+        return Ok(None);
+    }
+    // Offsets differing from the `1` default are folded in here, each
+    // checked against URL_LIMIT; a fold that would exceed it leaves
+    // no template rather than an unchecked intermediate.
+    Ok(match chosen {
+        Some((_, template, index, page)) => apply_offsets(&template, index.as_deref(), page.as_deref()).map(Template),
+        None => None,
+    })
 }
 
 fn local_name(name: &[u8]) -> String {
@@ -335,5 +438,94 @@ mod tests {
         assert!(parse(&huge, "http://x/").is_err());
         let deep = format!("<OpenSearchDescription>{}</OpenSearchDescription>", "<a>".repeat(70));
         assert!(parse(deep.as_bytes(), "http://x/").is_err());
+    }
+
+    #[test]
+    fn depth_64_parses_and_65_fails_and_unclosed_fails() {
+        // Exactly DEPTH_LIMIT nested elements parse (balanced XML);
+        // one more fails, and an unclosed root fails outright.
+        fn nested(n: usize) -> String {
+            format!("<OpenSearchDescription>{}{}</OpenSearchDescription>", "<a>".repeat(n), "</a>".repeat(n))
+        }
+        assert!(parse(nested(DEPTH_LIMIT - 1).as_bytes(), "http://x/").is_ok(), "64 nested elements");
+        assert!(parse(nested(DEPTH_LIMIT).as_bytes(), "http://x/").is_err(), "65 nested elements");
+        assert!(parse(b"<OpenSearchDescription>", "http://x/").is_err());
+        assert!(
+            parse(
+                b"<OpenSearchDescription><Url type=\"application/atom+xml\" template=\"http://x/?q={searchTerms}\"/>",
+                "http://x/"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn closed_after_url_still_means_no_search() {
+        let doc = description(
+            r##"<Url type="application/atom+xml" template="http://example.com/feed?q={searchTerms}"/><SyndicationRight>closed</SyndicationRight>"##,
+        );
+        assert_eq!(parse(&doc, "http://example.com/osd.xml").unwrap(), None);
+    }
+
+    #[test]
+    fn required_unknown_does_not_mask_a_later_valid_template() {
+        // A required unknown parameter in the first (Atom) template
+        // makes it unusable, so the later HTML template is chosen.
+        let t = template(
+            r##"<Url type="application/atom+xml" template="http://example.com/feed?q={searchTerms}&amp;f={unknown}"/><Url type="text/html" template="http://example.com/search?q={searchTerms}"/>"##,
+        );
+        assert_eq!(t.as_str(), "http://example.com/search?q={searchTerms}");
+        // Same within one rank: the second Atom template wins.
+        let t = template(
+            r##"<Url type="application/atom+xml" template="http://example.com/feed?q={searchTerms}&amp;c={count}"/><Url type="application/atom+xml" template="http://example.com/feed2?q={searchTerms}"/>"##,
+        );
+        assert_eq!(t.as_str(), "http://example.com/feed2?q={searchTerms}");
+    }
+
+    #[test]
+    fn mime_parameters_rank_atom_above_rss_above_html() {
+        let t = template(
+            r##"<Url type="application/rss+xml; charset=utf-8" template="http://example.com/rss?q={searchTerms}"/><Url type="application/atom+xml;profile=opds-catalog" template="http://example.com/atom?q={searchTerms}"/>"##,
+        );
+        assert_eq!(t.as_str(), "http://example.com/atom?q={searchTerms}");
+        let t = template(
+            r##"<Url type="text/html; charset=utf-8" template="http://example.com/html?q={searchTerms}"/><Url type="application/rss+xml" template="http://example.com/rss?q={searchTerms}"/>"##,
+        );
+        assert_eq!(t.as_str(), "http://example.com/rss?q={searchTerms}");
+    }
+
+    #[test]
+    fn offsets_are_bounded_and_fold_within_the_limit() {
+        // A long or non-numeric offset falls back to 1.
+        let t = template(
+            r##"<Url type="application/atom+xml" indexOffset="99999999999" pageOffset="abc" template="http://example.com/s?q={searchTerms}&amp;i={startIndex}&amp;p={startPage}"/>"##,
+        );
+        assert_eq!(t.search_url("x").as_deref(), Some("http://example.com/s?q=x&i=1&p=1"));
+        // Repeated placeholders fold once each, checked per
+        // placeholder: a template padded near the cap whose folds
+        // would pass it yields no template at all.
+        let pad = "a".repeat(URL_LIMIT - 40);
+        let body = format!(
+            r##"<Url type="application/atom+xml" indexOffset="12345" template="http://example.com/s?q={{searchTerms}}&amp;pad={pad}&amp;i={{startIndex}}{{startIndex}}"/>"##
+        );
+        assert_eq!(parse(&description(&body), "http://example.com/osd.xml").unwrap(), None);
+    }
+
+    #[test]
+    fn resolved_and_substituted_urls_obey_the_limit() {
+        // A template whose resolved form exceeds the cap is skipped,
+        // not chosen; the later valid one wins.
+        let long = format!("http://example.com/{}/s?q={{searchTerms}}", "a".repeat(URL_LIMIT));
+        let body = format!(
+            r##"<Url type="application/atom+xml" template="{long}"/><Url type="application/atom+xml" template="http://example.com/ok?q={{searchTerms}}"/>"##
+        );
+        let t = template(&body);
+        assert_eq!(t.as_str(), "http://example.com/ok?q={searchTerms}");
+        // Substitution: a repeated {searchTerms} that would expand
+        // past the cap is refused, while a single use still works.
+        let repeated = format!("http://x/s?q={pad}{{searchTerms}}{{searchTerms}}", pad = "a".repeat(URL_LIMIT - 20));
+        assert_eq!(Template::new(&repeated).search_url("hello"), None);
+        let single = format!("http://x/s?q={pad}{{searchTerms}}", pad = "a".repeat(URL_LIMIT - 30));
+        assert!(Template::new(&single).search_url("hello").is_some());
     }
 }
