@@ -85,6 +85,12 @@ pub enum Action {
     /// leave path, and the guide opens there. If the guide is already the
     /// open book, Settings just pops back to it.
     OpenUserGuide,
+    /// Open a downloaded book from its catalogue sheet: the app pops back
+    /// to the Books screen and it opens the `Book` there. The carried
+    /// `Book` is the one `add_book` returned (or the library index's, for
+    /// a download recorded in an earlier session), because Books under
+    /// the catalogue hasn't taken the worker's new snapshot yet.
+    OpenBook(Box<crate::library::Book>),
     /// The interface font was saved: draw the interface in it (`None`:
     /// Inter). The app saves like on exit and rebuilds its screens as they
     /// were, keeping the open book's reader.
@@ -189,6 +195,13 @@ pub trait Screen {
     /// in its place (`Action::OpenUserGuide`); False, with the reader's
     /// error shown, when saving the book failed and it stays open.
     fn open_user_guide(&mut self, _cx: &mut EventCx) -> bool {
+        false
+    }
+
+    /// Opens `book` (`Action::OpenBook`): the app has popped back to this
+    /// screen, so Books opens the book the normal way. False where this
+    /// screen opens no books; the app then shows the book as gone.
+    fn open_book(&mut self, _book: &crate::library::Book, _cx: &mut EventCx) -> bool {
         false
     }
 

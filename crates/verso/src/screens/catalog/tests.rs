@@ -744,3 +744,213 @@ fn rows_and_the_sheet_follow_the_download_status() {
         BookState::Working(Step::Downloading { done: 40, total: 100 })
     );
 }
+
+/// The `Book` `add_book` returned for entry `b1`'s download, read off
+/// the service's status the way the sheet does.
+fn status_book(downloads: &DlService) -> crate::library::Book {
+    downloads
+        .status()
+        .downloaded_book("home", "b1")
+        .cloned()
+        .expect("the finished download carries its book in the status")
+}
+
+/// A store over a real library folder with its running worker (intake
+/// adds through it), and a downloads service that can finish. The
+/// folder, the worker and the tempdir leak, as in `open`.
+fn open_store(catalog: &SavedCatalog) -> (Store, Arc<DlService>, std::path::PathBuf) {
+    use crate::opds::downloads::Device;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let library = root.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let store = Store::at(root.join("data"));
+    store.save_library_folders(vec![library.clone()]).unwrap();
+    store.update_catalogs(|catalogs| catalogs.push(catalog.clone())).unwrap();
+    store.with_space_free(Arc::new(|_| Ok(1 << 40)));
+    let device = Device { reach: Box::new(|_| Ok(None)) };
+    let downloads = Arc::new(DlService::with(store.clone(), device));
+    store.install_catalog_downloads(downloads.clone());
+    // The running worker intake adds through (`library_worker` registers
+    // it on the store, as the app's own worker does).
+    let worker = store.library_worker(crate::platform::Waker::new(|| {}));
+    std::mem::forget(worker);
+    std::mem::forget(dir);
+    (store, downloads, library)
+}
+
+/// A catalogue page on `store` with `downloads` as its service.
+fn open_page(store: Store, catalog: &SavedCatalog, downloads: Arc<DlService>) -> Catalog {
+    let radio = FakeRadio::new(true);
+    let keeper = Arc::new(Keeper::new(radio.clone(), true));
+    let service = Service::for_test(
+        keeper,
+        Box::new({
+            let radio = radio.clone();
+            move || radio.link()
+        }),
+        Duration::from_millis(50),
+        catalog,
+        store.catalog_auth(catalog),
+    );
+    let t = Theme::for_dpi(300);
+    let waker = crate::platform::Waker::new(|| {});
+    Catalog::with_downloads(&t, SCREEN, store, waker, service, catalog.clone(), Some(downloads))
+}
+
+/// Queues entry `b1`'s EPUB on `downloads` and waits for it to settle.
+fn finish_download(downloads: &Arc<DlService>, catalog: &SavedCatalog) {
+    let job = Download {
+        catalog: catalog.id.clone(),
+        entry: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        acquisition: crate::opds::feed::Acquisition {
+            href: format!("{}/book.epub", catalog.url.trim_end_matches("/feed")),
+            format: Some(BookFormat::Epub),
+            length: None,
+            access: Access::Free,
+            title: None,
+        },
+    };
+    downloads.download(job, &crate::platform::Waker::new(|| {}));
+    let started = Instant::now();
+    loop {
+        let status = downloads.status();
+        if status.working.is_none() && status.queued.is_empty() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the download never settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The feed and book the *Open* tests serve: `b1` with EPUB and PDF,
+/// the EPUB a real book.
+fn open_server() -> Server {
+    const EPUB: &[u8] = include_bytes!("../../../tests/fixtures/library2.epub");
+    Server::answering(|req| {
+        let base = base_of(req);
+        match req.path.as_str() {
+            "/book.epub" => Http::Ok(EPUB.to_vec()),
+            _ => Http::Ok(book_feed_xml(&base, &format!("{base}/cover.png"))),
+        }
+    })
+}
+
+/// *Open* right after a download asks for the very book `add_book`
+/// returned — this session's download carries it in the status, so
+/// Books opens it without waiting for its snapshot to catch up.
+#[test]
+fn open_right_after_a_download_returns_the_book_add_book_returned() {
+    let server = open_server();
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (store, downloads, _library) = open_store(&catalog);
+    let mut page = open_page(store, &catalog, downloads.clone());
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert!(matches!(page.showing, Showing::Feed(_)));
+    finish_download(&downloads, &catalog);
+    let added = status_book(&downloads);
+    background(&mut page, &t);
+    // The sheet, opened now, reads In library with *Open*.
+    let row = page.list.row_rect(0);
+    tap(&mut page, &t, row);
+    settle(&mut page, &t);
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::InLibrary);
+    let open_rect = page.sheet.as_ref().unwrap().open_button.rect();
+    let action = tap(&mut page, &t, open_rect);
+    match action {
+        Action::OpenBook(book) => assert_eq!(*book, added, "the book add_book returned opens"),
+        _ => panic!("*Open* asks to open the downloaded book"),
+    }
+    assert!(page.sheet.is_none(), "the sheet closes as the book opens");
+}
+
+/// A recorded book from an earlier session (its id in the records, no
+/// Book in a fresh service's status) resolves through the library
+/// worker's published index — `current_nowait`, never a wait.
+#[test]
+fn open_resolves_an_earlier_sessions_record_through_the_worker_index() {
+    use crate::opds::downloads::Device;
+    let server = open_server();
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (store, downloads, _library) = open_store(&catalog);
+    let mut page = open_page(store.clone(), &catalog, downloads.clone());
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    finish_download(&downloads, &catalog);
+    let added = status_book(&downloads);
+    // A fresh service over the same store, as a new session has: it
+    // loads the records (the id) but holds no Book of this session.
+    let fresh = Arc::new(DlService::with(store.clone(), Device { reach: Box::new(|_| Ok(None)) }));
+    let mut page = open_page(store, &catalog, fresh.clone());
+    settle(&mut page, &t);
+    let status = fresh.status();
+    assert_eq!(status.book("home", "b1"), Some(added.id.as_str()), "the record reloads by id");
+    assert!(status.downloaded_book("home", "b1").is_none(), "no session book stands behind it");
+    let row = page.list.row_rect(0);
+    tap(&mut page, &t, row);
+    settle(&mut page, &t);
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::InLibrary);
+    let open_rect = page.sheet.as_ref().unwrap().open_button.rect();
+    let action = tap(&mut page, &t, open_rect);
+    match action {
+        Action::OpenBook(book) => assert_eq!(*book, added, "the recorded book opens"),
+        _ => panic!("*Open* asks to open the recorded book"),
+    }
+}
+
+/// A recorded book deleted from the library: *Open* turns the sheet to
+/// the gone note and offers *Download* again.
+#[test]
+fn a_deleted_book_says_so_and_offers_download_again() {
+    let server = open_server();
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (store, downloads, library) = open_store(&catalog);
+    let mut page = open_page(store.clone(), &catalog, downloads.clone());
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    finish_download(&downloads, &catalog);
+    let added = status_book(&downloads);
+    // The reader deleted the file (and the scan drops it): the record
+    // still says In library, but the book is gone. A fresh service
+    // (a new session) has the id without a session Book to fall back on.
+    std::fs::remove_file(&added.path).unwrap();
+    let worker = store.library_worker(crate::platform::Waker::new(|| {}));
+    worker.rescan();
+    // Wait until the worker's published index marks the book gone (the
+    // scan settles, leaving it an unavailable tombstone), so the sheet's
+    // lookup can't race it.
+    let started = Instant::now();
+    loop {
+        let gone = worker
+            .current_nowait()
+            .is_some_and(|index| index.books.iter().find(|b| b.id == added.id).is_none_or(|b| !b.available));
+        if gone {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the rescan never dropped the book");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fresh =
+        Arc::new(DlService::with(store.clone(), crate::opds::downloads::Device { reach: Box::new(|_| Ok(None)) }));
+    let mut page = open_page(store, &catalog, fresh.clone());
+    settle(&mut page, &t);
+    let _ = library;
+    let row = page.list.row_rect(0);
+    tap(&mut page, &t, row);
+    settle(&mut page, &t);
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::InLibrary);
+    let open_rect = page.sheet.as_ref().unwrap().open_button.rect();
+    let action = tap(&mut page, &t, open_rect);
+    assert!(matches!(action, Action::None), "*Open* on a gone book opens nothing");
+    let sheet = page.sheet.as_ref().expect("the sheet stays open");
+    assert_eq!(sheet.state, BookState::Gone);
+    assert_eq!(sheet.note.as_deref(), Some("This book is no longer in the library"));
+    assert!(!sheet.format_buttons.is_empty(), "*Download* is offered again");
+    assert!(!sheet.open_button.enabled, "and *Open* is no longer offered");
+}

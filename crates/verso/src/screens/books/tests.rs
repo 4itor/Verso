@@ -78,6 +78,11 @@ impl Books {
             _ => None,
         }
     }
+    /// `Screen::open_book` (a catalogue sheet's *Open*), as the app
+    /// calls it on Books after popping back to it.
+    pub(super) fn open_book_via_screen(&mut self, book: &Book, cx: &mut EventCx) -> bool {
+        <Self as Screen>::open_book(self, book, cx)
+    }
 }
 
 fn browsing_books(t: &Theme, screen: Rect, worker: Rc<Worker>, store: Store) -> Books {

@@ -1173,6 +1173,7 @@ catalog-download-format = Download { $format }
 catalog-sample = Sample
 catalog-not-available = Not available in Verso
 catalog-in-library = In library
+catalog-book-gone = This book is no longer in the library
 catalog-state-waiting = Waiting
 catalog-state-preparing = Preparing…
 catalog-state-downloading = Downloading { $percent }%

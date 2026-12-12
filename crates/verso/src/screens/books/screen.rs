@@ -652,6 +652,9 @@ impl Screen for Books {
     fn open_user_guide(&mut self, cx: &mut EventCx) -> bool {
         self.leave_for_guide(cx)
     }
+    fn open_book(&mut self, book: &crate::library::Book, cx: &mut EventCx) -> bool {
+        self.open_downloaded(book, cx)
+    }
     fn on_top_drawer_book(&mut self, action: TopDrawerBookAction, cx: &mut EventCx) -> Action {
         if let Some(reader) = &mut self.reader {
             match reader.on_top_drawer_book(action, cx) {

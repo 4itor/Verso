@@ -1211,3 +1211,37 @@ fn the_guide_reopens_by_path_and_stays_off_home_and_the_sleep_cover() -> anyhow:
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// A catalogue sheet's *Open* (`Action::OpenBook`): the book a download
+/// just added opens the normal way even though this screen's index
+/// hasn't taken the worker's new snapshot yet — the carried `Book` is
+/// what opens, by id and path, with `Command::Open` sent to the thread
+/// (whose `prelayout.before_open` runs before the layout).
+#[test]
+fn opening_a_downloaded_book_needs_no_snapshot_yet() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("open-downloaded")?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let (worker, commands) = Worker::recording_stub();
+    let mut books = browsing_books(&t, screen, Rc::new(worker), store.clone());
+    // A download finished while the catalogue was up: `add_book`
+    // returned this book, but Books' index doesn't hold it yet.
+    let mut added = book(99);
+    added.path = PathBuf::from("/books/Fiction/Nested/just-downloaded.epub");
+    assert!(books.book(&added.id).is_none(), "the snapshot hasn't caught up");
+    let mut opened = false;
+    with_cx(&t, screen, |cx| {
+        opened = books.open_book_via_screen(&added, cx);
+    });
+    assert!(opened, "the downloaded book opens");
+    assert_eq!(books.open_book_id(), Some(added.id.as_str()));
+    assert_eq!(books.reader_path.as_deref(), Some(added.path.as_path()));
+    let sent_open = commands.try_iter().any(|c| match c {
+        Command::Open { path, .. } => *path == added.path,
+        _ => false,
+    });
+    assert!(sent_open, "the book thread was asked to open it");
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

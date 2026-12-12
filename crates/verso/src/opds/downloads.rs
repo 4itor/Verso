@@ -33,7 +33,7 @@ use std::time::Instant;
 use super::client::{CatalogueClient, ClientError, content_disposition_filename, log_host, save_url_chunked};
 use super::feed::{Acquisition, Entry};
 use crate::library::format::BookFormat;
-use crate::library::{LibraryIndex, intake};
+use crate::library::{Book, LibraryIndex, intake};
 use crate::lock::MutexExt;
 use crate::net::{FetchError, SaveError};
 use crate::platform::Waker;
@@ -242,6 +242,14 @@ pub struct Status {
     /// up in it directly, and a finished download publishes a fresh
     /// map rather than mutating the one a screen is reading.
     pub books: Arc<HashMap<Key, String>>,
+    /// Catalogue entry → the book its download added, for the downloads
+    /// finished this session. The records file holds ids only, so a
+    /// book recorded in an earlier session resolves through the
+    /// library worker's published index instead; this map is what lets
+    /// *Open* right after a download hand Books the very [`Book`]
+    /// `add_book` returned, before Books has taken the worker's new
+    /// snapshot. Same `Arc` publication as `books`; in memory only.
+    pub downloaded: Arc<HashMap<Key, Book>>,
     /// Changes whenever anything above does.
     pub revision: u64,
 }
@@ -250,6 +258,12 @@ impl Status {
     /// The library book `entry` of `catalog` downloaded to, if recorded.
     pub fn book(&self, catalog: &str, entry: &str) -> Option<&str> {
         self.books.get(&Key { catalog: catalog.to_owned(), entry: entry.to_owned() }).map(String::as_str)
+    }
+
+    /// The book `entry` of `catalog` downloaded to this session, if it
+    /// finished here (see `downloaded`): the `Book` `add_book` returned.
+    pub fn downloaded_book(&self, catalog: &str, entry: &str) -> Option<&Book> {
+        self.downloaded.get(&Key { catalog: catalog.to_owned(), entry: entry.to_owned() })
     }
 }
 
@@ -264,11 +278,13 @@ pub(crate) struct Device {
 }
 
 /// `catalog-downloads.json` as kept in memory: the records newest last,
-/// so the cap drops from the front.
+/// so the cap drops from the front. `downloaded` holds this session's
+/// books beside their records (in memory only: the file keeps ids).
 #[derive(Default)]
 struct Records {
     order: Vec<Key>,
     books: HashMap<Key, String>,
+    downloaded: HashMap<Key, Book>,
 }
 
 impl Records {
@@ -290,6 +306,7 @@ impl Records {
             return false;
         }
         self.books.retain(|k, _| k.catalog != catalog);
+        self.downloaded.retain(|k, _| k.catalog != catalog);
         true
     }
 
@@ -297,6 +314,19 @@ impl Records {
     /// the records, so a status read never clones the map itself.
     fn books_arc(&self) -> Arc<HashMap<Key, String>> {
         Arc::new(self.books.clone())
+    }
+
+    /// The session's downloaded books, pruned to the records still held
+    /// (a record dropped by the cap or a catalogue's removal takes its
+    /// book with it).
+    fn downloaded_arc(&self) -> Arc<HashMap<Key, Book>> {
+        Arc::new(
+            self.downloaded
+                .iter()
+                .filter(|(key, _)| self.books.contains_key(*key))
+                .map(|(key, book)| (key.clone(), book.clone()))
+                .collect(),
+        )
     }
 
     /// The records as the file holds them: catalog → entry → book.
@@ -764,7 +794,7 @@ impl Downloads {
         match intake::add_book(&self.store, book) {
             Ok(book) => {
                 if !book.id.is_empty() {
-                    self.record(&key, &book.id);
+                    self.record(&key, book);
                 }
             }
             Err(intake::Error::WorkerStopped) => {
@@ -863,6 +893,7 @@ impl Downloads {
             }
         }
         state.status.books = state.records.books_arc();
+        state.status.downloaded = state.records.downloaded_arc();
         state.loaded = true;
         state.loading = false;
         state.status.revision += 1;
@@ -874,11 +905,13 @@ impl Downloads {
 
     /// Records a finished download and saves the records file. Only
     /// this service's thread calls it.
-    fn record(&self, key: &Key, book_id: &str) {
+    fn record(&self, key: &Key, book: Book) {
         {
             let mut state = self.lock();
-            state.records.record(key, book_id);
+            state.records.record(key, &book.id);
+            state.records.downloaded.insert(key.clone(), book);
             state.status.books = state.records.books_arc();
+            state.status.downloaded = state.records.downloaded_arc();
             state.status.revision += 1;
         }
         self.persist_records();
@@ -906,6 +939,7 @@ impl Downloads {
                 let changed = state.records.prune(catalog_id);
                 if changed {
                     state.status.books = state.records.books_arc();
+                    state.status.downloaded = state.records.downloaded_arc();
                     state.status.revision += 1;
                 }
                 changed

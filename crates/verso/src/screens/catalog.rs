@@ -1,6 +1,7 @@
 //! One catalogue open: its feeds as text rows — sections to tap into, books
 //! opening a sheet with the cover, details, summary and one *Download*
-//! button per readable format — paging through the feed's entries locally
+//! button per readable format (or *Open* for a book already in the
+//! library) — paging through the feed's entries locally
 //! and through the server's *Previous* and *Next* links, Back up the
 //! visited stack, and 🔍 where the server offers search. Fetches run on
 //! short-lived threads through [`CatalogueClient`], at most three at a time,
@@ -513,11 +514,14 @@ struct SearchBox {
 
 /// What the book sheet shows, from the download service's status: the
 /// book is in the library, a download is queued or running, it failed
-/// (with why), or nothing yet.
+/// (with why), or nothing yet. `Gone` is a recorded download whose book
+/// is no longer in the library: the sheet says so and offers *Download*
+/// again, like a failure.
 #[derive(Clone, Debug, PartialEq)]
 enum BookState {
     Available,
     InLibrary,
+    Gone,
     Waiting,
     Working(Step),
     Failed(DownloadError),
@@ -596,8 +600,8 @@ fn format_buttons(entry: &Entry, l10n: L10n) -> Vec<FormatButton> {
 
 /// The book sheet: the cover, the details and the paged summary, and
 /// below them the format buttons, progress with *Cancel*, or *Open*
-/// (Phase 11 fills *Open*; here it is inert — the sheet still shows the
-/// book as downloaded).
+/// for a book already in the library. A recorded book that's gone
+/// shows the gone note and the format buttons again.
 struct BookSheet {
     entry: Entry,
     cover: Option<CoverImage>,
@@ -710,6 +714,7 @@ impl BookSheet {
                 }
             }
             BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
+            BookState::Gone => Some(l10n.t("catalog-book-gone").into_owned()),
             BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
             BookState::Working(step) => Some(state_line(step, l10n)),
             BookState::Failed(error) => Some(download_error_line(error, l10n)),
@@ -733,6 +738,7 @@ impl BookSheet {
         self.buttons_rect = Rect::new(c.x, c.bottom() - bottom - buttons_h, c.w, buttons_h);
         let y = self.buttons_rect.y;
         self.format_buttons.clear();
+        // A gone book offers *Download* again, exactly like an untried one.
         if !self.state.busy() && self.state != BookState::InLibrary {
             let buttons = format_buttons(&self.entry, l10n);
             for (k, b) in buttons.iter().enumerate() {
@@ -827,7 +833,8 @@ impl BookSheet {
     }
 
     /// The format button tapped, as its acquisition's index; `None` for
-    /// *Cancel*, *Open* (Phase 11) or a tap elsewhere. `Close` closes.
+    /// a tap elsewhere. *Cancel* cancels, *Open* opens the downloaded
+    /// book, `Close` closes.
     fn on_gesture(&mut self, g: &Gesture) -> Option<SheetChoice> {
         if self.sheet.on_gesture(g) {
             return Some(SheetChoice::Close);
@@ -841,8 +848,6 @@ impl BookSheet {
             return Some(SheetChoice::Cancel);
         }
         if self.state == BookState::InLibrary && self.open_button.on_gesture(g) {
-            // Phase 11 carries `Action::OpenBook(Book)`; until then the
-            // tap does nothing (the sheet still shows the book).
             return Some(SheetChoice::Open);
         }
         self.text.on_gesture(g);
@@ -1248,24 +1253,63 @@ impl Catalog {
     }
 
     /// A tap on the open sheet: download, cancel a queued or running
-    /// download, or close.
-    fn sheet_choice(&mut self, choice: SheetChoice, _cx: &mut EventCx) {
+    /// download, open the downloaded book, or close.
+    fn sheet_choice(&mut self, choice: SheetChoice, cx: &mut EventCx) -> Action {
         match choice {
-            SheetChoice::Close => self.close_sheet(),
+            SheetChoice::Close => {
+                self.close_sheet();
+                Action::None
+            }
             SheetChoice::Download(acquisition) => {
                 let entry = self.sheet.as_ref().map(|s| s.entry.clone());
                 if let Some(entry) = entry {
                     let waker = self.waker.clone();
                     self.start_download(&entry, acquisition, &waker);
                 }
+                Action::None
             }
             SheetChoice::Cancel => {
                 if let Some(sheet) = &self.sheet {
                     let key = Key { catalog: self.catalog_id.clone(), entry: sheet.entry.id.clone() };
                     self.downloads.cancel(&key);
                 }
+                Action::None
             }
-            SheetChoice::Open => {}
+            SheetChoice::Open => self.open_downloaded(cx),
+        }
+    }
+
+    /// *Open* tapped: the recorded book opens. This session's download
+    /// carries its `Book` in the status; an earlier session's resolves
+    /// by id through the library worker's published index — never
+    /// waited on, so the UI thread stays free. A book that's gone (no
+    /// longer in the library, or not published yet) turns the sheet to
+    /// *Gone*: it says so and offers *Download* again.
+    fn open_downloaded(&mut self, cx: &mut EventCx) -> Action {
+        let Some(sheet) = &self.sheet else { return Action::None };
+        let t = cx.theme;
+        let l10n = cx.l10n;
+        let entry_id = sheet.entry.id.clone();
+        let status = self.downloads.status();
+        let book = status.downloaded_book(&self.catalog_id, &entry_id).cloned().or_else(|| {
+            let id = status.book(&self.catalog_id, &entry_id)?;
+            self.store
+                .running_library_worker()
+                .and_then(|worker| worker.current_nowait())
+                .and_then(|index| index.books.iter().find(|b| b.id == id && b.available).cloned())
+        });
+        match book {
+            Some(book) => {
+                self.close_sheet();
+                Action::OpenBook(Box::new(book))
+            }
+            None => {
+                if let Some(sheet) = &mut self.sheet {
+                    sheet.set_state(BookState::Gone, &status, t, l10n);
+                }
+                cx.redraw();
+                Action::None
+            }
         }
     }
 
@@ -1493,7 +1537,7 @@ fn row_for(
                 row = row.sub(sub);
             }
             match BookState::from_status(status, catalog_id, &entry.id) {
-                BookState::Available | BookState::Failed(_) => {}
+                BookState::Available | BookState::Failed(_) | BookState::Gone => {}
                 BookState::InLibrary => {
                     row = row.value(l10n.t("catalog-in-library").into_owned());
                 }
@@ -1616,7 +1660,7 @@ impl Screen for Catalog {
         if self.sheet.is_some() {
             let choice = self.sheet.as_mut().unwrap().on_gesture(&g);
             if let Some(choice) = choice {
-                self.sheet_choice(choice, cx);
+                return self.sheet_choice(choice, cx);
             }
             return Action::None;
         }
