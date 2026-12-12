@@ -455,7 +455,7 @@ pub(super) mod tests {
             store.wifi(),
             waker.clone(),
         ));
-        super::super::Env { store: store.clone(), waker, net, open_book: None }
+        super::super::Env { store: store.clone(), waker, net, open_book: None, library: None }
     }
 
     /// Hands `s` the workers' news until it's no longer busy, as the main

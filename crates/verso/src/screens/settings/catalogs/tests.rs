@@ -211,7 +211,11 @@ fn remove_deletes_the_catalogue_after_asking() {
 
 /// *Save books to* lists only library folders: the saved roots and
 /// their subfolders with books, each checkable where chosen, and the
-/// built-in default first. Choosing saves `catalog_folder` and pops.
+/// built-in default first. The subfolders come from Books' index
+/// snapshot, never from the saved index: an empty saved index still
+/// offers the snapshot's subfolder, and a snapshot-less screen (no
+/// Books under Settings) offers the roots alone. Choosing saves
+/// `catalog_folder` and pops.
 #[test]
 fn save_books_to_lists_only_library_folders() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,17 +230,33 @@ fn save_books_to_lists_only_library_folders() {
     store.update_settings(|s| s.library_folders = Some(vec![root.clone()])).unwrap();
     let mut book = crate::library::selection_tests::book(0);
     book.path = sub.join("a.epub");
-    store.save_library(&crate::library::LibraryIndex { books: vec![book], ..Default::default() }).unwrap();
+    let snapshot = Arc::new(crate::library::LibraryIndex { books: vec![book], ..Default::default() });
+    // The saved index stays empty: under the old disk read the subfolder
+    // would vanish, so offering it proves the snapshot is the source.
+    store.save_library(&crate::library::LibraryIndex::default()).unwrap();
 
     let t = Theme::for_dpi(300);
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone());
+    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     assert_eq!(screen.offered_folders(), &[root.clone(), sub.clone()], "only library folders, roots first");
     assert!(!screen.offered_folders().contains(&other));
 
+    // No Books under Settings: the roots alone, from the saved folders.
+    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), None);
+    draw(&mut screen, &t, SCREEN);
+    assert_eq!(screen.offered_folders(), std::slice::from_ref(&root), "no snapshot, no subfolders");
+
     // Default first: choosing it clears the setting.
     store.update_settings(|s| s.catalog_folder = Some(sub.clone())).unwrap();
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone());
+    let snapshot = Arc::new(crate::library::LibraryIndex {
+        books: {
+            let mut book = crate::library::selection_tests::book(0);
+            book.path = sub.join("a.epub");
+            vec![book]
+        },
+        ..Default::default()
+    });
+    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     let first = screen.row_rect(0);
     let (action, _) = tap(&mut screen, &t, SCREEN, first);
@@ -244,7 +264,15 @@ fn save_books_to_lists_only_library_folders() {
     assert_eq!(store.settings().catalog_folder, None, "the built-in default");
 
     // A folder row saves it.
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone());
+    let snapshot = Arc::new(crate::library::LibraryIndex {
+        books: {
+            let mut book = crate::library::selection_tests::book(0);
+            book.path = sub.join("a.epub");
+            vec![book]
+        },
+        ..Default::default()
+    });
+    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     let third = screen.row_rect(2);
     let (action, _) = tap(&mut screen, &t, SCREEN, third);

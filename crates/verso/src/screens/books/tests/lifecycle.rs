@@ -152,7 +152,13 @@ fn turning_the_screen_keeps_home_library_page_open_book_and_settings() -> anyhow
         store.wifi(),
         worker.waker(),
     ));
-    let env = Env { store: store.clone(), waker: worker.waker(), net: net.clone(), open_book: Some(id.clone()) };
+    let env = Env {
+        store: store.clone(),
+        waker: worker.waker(),
+        net: net.clone(),
+        open_book: Some(id.clone()),
+        library: books.library_snapshot(),
+    };
     let list = crate::screens::settings::open_list(&t, portrait, &env);
     let (display, dark) = (PageId::Display.open(&t, portrait, &env), PageId::DarkMode.open(&t, portrait, &env));
     // Setup run again over Settings keeps its page.
@@ -565,12 +571,22 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
-    let b = &mut books.index.books[0];
-    b.path = path.clone();
-    b.metadata = library::epub::read(&path)?;
-    let id = b.id.clone();
-    covers::prepare_sleep(b, &store, 600, 800, false, crate::store::SleepBackground::Black)?;
-    b.path = root.join("source-book-removed.epub");
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    index.books[0].metadata = library::epub::read(&path)?;
+    books.index = Arc::new(index);
+    let id = books.index.books[0].id.clone();
+    covers::prepare_sleep(
+        &books.index.books[0].clone(),
+        &store,
+        600,
+        800,
+        false,
+        crate::store::SleepBackground::Black,
+    )?;
+    let mut index = (*books.index).clone();
+    index.books[0].path = root.join("source-book-removed.epub");
+    books.index = Arc::new(index);
     books.set_book_state(id, BookState { last_opened: 10, ..Default::default() });
     books.home_view.continue_id = None;
     let cover = |books: &mut Books| matches!(books.sleep_art(600, 800), Some(SleepArt::Cover(_)));
@@ -581,7 +597,9 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     // with white bars, and shows it. Until it is prepared, the other
     // background's cover shows instead of the title. (The book's source
     // is the removed path above, so prepare from the fixture again.)
-    books.index.books[0].path = path.clone();
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    books.index = Arc::new(index);
     covers::prepare_sleep(
         &books.index.books[0].clone(),
         &store,
@@ -590,7 +608,9 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
         false,
         crate::store::SleepBackground::White,
     )?;
-    books.index.books[0].path = root.join("source-book-removed.epub");
+    let mut index = (*books.index).clone();
+    index.books[0].path = root.join("source-book-removed.epub");
+    books.index = Arc::new(index);
     let white_path = covers::sleep_path(
         &store,
         &covers::key(&books.index.books[0], store.color_mode(), false),
@@ -609,14 +629,18 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     assert!(cover(&mut books), "the black cover covers until the white one is prepared");
     assert!(covers::load_sleep(&white_path, 600, 800, store.color_mode()).is_err());
     // Without a cover that decodes, the title and authors.
-    let b = &mut books.index.books[0];
+    let mut index = (*books.index).clone();
+    let b = &mut index.books[0];
     (b.metadata.cover, b.path) = (None, root.join("gone.epub"));
     b.stamp.size += 1;
     let (title, authors) = (b.metadata.title.clone(), b.metadata.authors.clone());
+    books.index = Arc::new(index);
     assert!(
         matches!(books.sleep_art(600, 800), Some(SleepArt::Title { title: t, authors: a }) if t == title && a == authors)
     );
-    books.index.books[0].available = false;
+    let mut index = (*books.index).clone();
+    index.books[0].available = false;
+    books.index = Arc::new(index);
     assert!(books.sleep_art(600, 800).is_none());
     drop(books);
     std::fs::remove_dir_all(root)?;
@@ -632,10 +656,11 @@ fn sleep_shows_pictures_by_setting_and_falls_back_to_the_cover() -> anyhow::Resu
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
-    let b = &mut books.index.books[0];
-    b.path = path.clone();
-    b.metadata = library::epub::read(&path)?;
-    let book = b.clone();
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    index.books[0].metadata = library::epub::read(&path)?;
+    books.index = Arc::new(index);
+    let book = books.index.books[0].clone();
     covers::prepare_sleep(&book, &store, 600, 800, false, crate::store::SleepBackground::Black)?;
     books.set_book_state(book.id.clone(), BookState { last_opened: 10, ..Default::default() });
     books.home_view.continue_id = None;

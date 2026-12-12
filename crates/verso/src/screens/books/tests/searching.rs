@@ -78,7 +78,7 @@ fn search_snapshots_capture_touches_update_matches_and_never_broaden_missing_sco
         cx.now = books.deadline().expect("typing arms search debounce");
         books.on_tick(cx);
         assert!(books.books.is_empty());
-        let mut index = books.index.clone();
+        let mut index = (*books.index).clone();
         index.books[0].metadata.title = "NEEDLE".into();
         books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
         books.apply_pending(cx);

@@ -225,7 +225,9 @@ pub struct Books {
     roots: Vec<PathBuf>,
     /// `Store::settings_saves` when `roots` was last checked.
     settings_seen: u64,
-    index: LibraryIndex,
+    /// The index Books shows, shared so a screen opened over Books
+    /// (Settings) can read the same snapshot without cloning it.
+    index: Arc<LibraryIndex>,
     browsing_ready: bool,
     home_active: bool,
     home: Summary,
@@ -487,7 +489,7 @@ impl Books {
             l10n,
             roots,
             settings_seen,
-            index: LibraryIndex::default(),
+            index: Arc::new(LibraryIndex::default()),
             browsing_ready: false,
             home_active: true,
             home,

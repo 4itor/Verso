@@ -529,7 +529,7 @@ impl PageId {
                 let id = env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default();
                 Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id))
             }
-            Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store)),
+            Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store, env.library.clone())),
             // The preset picker for the first catalogue when opened by
             // id (a blank one when there is none); the editor pushes
             // its own by id (see `CatalogScreen`).
@@ -605,6 +605,12 @@ pub struct Env {
     /// The book open under Settings, which the KOReader import leaves out
     /// and setup is told about.
     pub open_book: Option<String>,
+    /// Books' library index snapshot, shared as-is: *Save books to* reads
+    /// it instead of the saved index, so opening Settings never reads
+    /// `library.json` or waits on the library worker. `None` where no
+    /// Books is under Settings (the simulator's settings stack, tests):
+    /// the choice page then offers the library folders alone.
+    pub library: Option<std::sync::Arc<crate::library::LibraryIndex>>,
 }
 
 /// One settings screen on the app stack, as `RelayoutState` remembers it.

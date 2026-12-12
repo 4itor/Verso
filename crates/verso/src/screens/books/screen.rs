@@ -145,6 +145,24 @@ impl Screen for Books {
         let (reader, path) = (self.reader.take()?, self.reader_path.take()?);
         Some(KeptReader { reader, path })
     }
+    /// The index Books would show: a newer finished snapshot waiting
+    /// behind Home wins over the applied one; the worker's published
+    /// index covers a Books that has applied neither yet. Never a wait,
+    /// and the applied index is shared, not cloned: while Home is up a
+    /// partial pass must not hide the library folders a scan found, so
+    /// only a finished snapshot
+    /// displaces the applied index, which starts empty.
+    fn library_snapshot(&self) -> Option<Arc<LibraryIndex>> {
+        if let Some(snapshot) = &self.pending
+            && !snapshot.partial
+        {
+            return Some(Arc::new(snapshot.index.clone()));
+        }
+        if self.browsing_ready || !self.index.books.is_empty() {
+            return Some(self.index.clone());
+        }
+        self.library.current_nowait()
+    }
     fn relayout_state(&self, state: &mut RelayoutState) {
         state.open_book = self.open_book_id().map(str::to_owned);
         state.next_book = self.reader.as_ref().and_then(Reader::cached_next_book).cloned();

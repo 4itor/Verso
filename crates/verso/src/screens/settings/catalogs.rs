@@ -1254,13 +1254,19 @@ impl Screen for CatalogPresetScreen {
 
 // ---------------------------------------------------------------------------
 // Save books to: a choice of the library folders, like Library folders
-// above it. The folders come from Books' index snapshot (the saved
-// index, read without starting or waiting on a worker); each is a row
-// with its label, a check where chosen, and the built-in default first.
+// above it. The folders come from Books' index snapshot (`Env::library`,
+// shared as-is when Settings opened over Books; never read from disk or
+// waited on here, and none means the library folders alone); each is a
+// row with its label, a check where chosen, and the built-in default
+// first.
 
 pub(super) struct CatalogFolderScreen {
     top: TopBar,
     store: Store,
+    /// Books' index snapshot (`Env::library`), shared as-is; the
+    /// subfolders it names are the ones offered. Held for the screen's
+    /// life, so a reload after `on_return` offers the same folders.
+    library: Option<Arc<crate::library::LibraryIndex>>,
     /// The screen's size, for placing the list.
     screen: Rect,
     list: List,
@@ -1273,7 +1279,12 @@ pub(super) struct CatalogFolderScreen {
 }
 
 impl CatalogFolderScreen {
-    pub(super) fn new(t: &Theme, screen: Rect, store: Store) -> Self {
+    pub(super) fn new(
+        t: &Theme,
+        screen: Rect,
+        store: Store,
+        library: Option<Arc<crate::library::LibraryIndex>>,
+    ) -> Self {
         let l10n = store.l10n();
         let mut top = TopBar::new(PageId::CatalogFolder.title(l10n), true);
         top.show_battery = true;
@@ -1281,6 +1292,7 @@ impl CatalogFolderScreen {
         let mut this = Self {
             top,
             store,
+            library,
             screen,
             list: List::new(Vec::new()),
             pager: Pager::new(1),
@@ -1294,21 +1306,24 @@ impl CatalogFolderScreen {
 
     /// The library folders to offer, from Books' index snapshot: the
     /// saved library folders that exist, then their subfolders that
-    /// hold books (from the index's Collections), each with its label.
-    /// A folder outside every library root is never offered.
+    /// hold books (from the snapshot's Collections), each with its
+    /// label. With no snapshot (no Books under Settings), the library
+    /// folders alone are offered. A folder outside every library root
+    /// is never offered.
     fn offered(&self) -> Vec<PathBuf> {
         let store = &self.store;
         let roots = store.library_folders();
-        let index = store.library();
-        let tree = crate::library::collections::Collections::from_index(&index, &roots);
+        let tree =
+            self.library.as_deref().map(|index| crate::library::collections::Collections::from_index(index, &roots));
         let mut existing: Vec<PathBuf> = Vec::new();
         for root in &roots {
             if root.is_dir() && !existing.contains(root) {
                 existing.push(root.clone());
             }
         }
-        let mut subs: Vec<PathBuf> =
-            tree.folders.keys().filter(|p| !existing.contains(*p) && p.is_dir()).cloned().collect();
+        let mut subs: Vec<PathBuf> = tree.as_ref().map_or_else(Vec::new, |tree| {
+            tree.folders.keys().filter(|p| !existing.contains(*p) && p.is_dir()).cloned().collect()
+        });
         subs.sort_by_cached_key(|p| {
             let root_pos = roots.iter().position(|r| p.starts_with(r)).unwrap_or(usize::MAX);
             (root_pos, folder_label(p, &roots).to_lowercase(), p.clone())

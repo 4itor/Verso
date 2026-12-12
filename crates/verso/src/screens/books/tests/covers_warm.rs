@@ -83,7 +83,7 @@ fn folder_previews_pick_visible_folders_only_and_follow_a_book_just_read() -> an
     assert_eq!(picked(&books, "/books").unwrap(), ["5", "20", "0", "1"]);
     assert!(books.previews.leads("5"));
     // A new index clears the picks; the visible ones are picked again.
-    let index = books.index.clone();
+    let index = (*books.index).clone();
     books.pending = Some(Snapshot { index, ..Default::default() });
     with_cx(&t, screen, |cx| books.apply_pending(cx));
     assert_eq!(picked(&books, "/books").unwrap(), ["5", "20", "0", "1"]);

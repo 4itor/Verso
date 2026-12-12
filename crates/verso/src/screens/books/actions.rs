@@ -618,7 +618,9 @@ impl Books {
         for (_, change) in &changes {
             change.apply_home(&mut self.home, &self.roots, &text_files);
             if self.browsing_ready {
-                change.apply(&mut self.index);
+                let mut index = Arc::try_unwrap(self.index.clone()).unwrap_or_else(|arc| (*arc).clone());
+                change.apply(&mut index);
+                self.index = Arc::new(index);
             }
             if let PathChange::Move(from, to) = change {
                 self.navigation.move_path(from, to);

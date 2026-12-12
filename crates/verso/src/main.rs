@@ -244,7 +244,7 @@ fn start_screens(
 ) -> Result<Vec<Box<dyn Screen>>> {
     let name = name.unwrap_or("home");
     if let Some(stack) = screens::settings::simulator_stack(name) {
-        let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None };
+        let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None, library: None };
         return Ok(screens::settings::rebuild(&stack, theme, rect, &env));
     }
     Ok(vec![match name {
@@ -282,7 +282,7 @@ fn relayout_screens(
             screens::books::relayout_stack(state, theme, rect, worker, store, net, kept)
         }
         settings if !state.settings.is_empty() && screens::settings::simulator_stack(settings).is_some() => {
-            let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None };
+            let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None, library: None };
             screens::settings::rebuild(&state.settings, theme, rect, &env)
         }
         _ => start_screens(name, theme, rect, worker, store, net).expect("checked at startup"),

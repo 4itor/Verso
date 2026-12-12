@@ -209,7 +209,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         assert!(books.name_sheet().is_none());
         let old = library.join("Old");
         assert!(books.folders.contains(&old));
-        let before = books.index.clone();
+        let before = (*books.index).clone();
         books.navigate(Some(old.clone()), cx);
         books.start_name(NameOperation::Rename(old.clone()), &t);
         books.on_text_input(&TextInput::Clear, cx);
@@ -223,7 +223,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         assert!(books.index.empty_folders.contains(&new));
         assert!(!books.index.empty_folders.contains(&old));
         let revision = books.changes.last().unwrap().0;
-        let acknowledged = books.index.clone();
+        let acknowledged = (*books.index).clone();
         books.pending = Some(Snapshot { index: acknowledged, revision, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some(new.clone()));
@@ -237,7 +237,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         books.on_text_input(&TextInput::Insert("Old".into()), cx);
         books.on_text_input(&TextInput::Submit, cx);
         let revision = books.changes.last().unwrap().0;
-        books.pending = Some(Snapshot { index: books.index.clone(), revision, ..Default::default() });
+        books.pending = Some(Snapshot { index: (*books.index).clone(), revision, ..Default::default() });
         books.apply_pending(cx);
         assert!(books.index.empty_folders.contains(&old));
         books.ask_delete_folder(new.clone(), cx);
@@ -269,7 +269,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         // Once the index and a worker Home both carry the edits, drop them.
         let latest = books.changes.last().unwrap().0;
         books.worker_home_revision = latest - 1;
-        books.pending = Some(Snapshot { index: books.index.clone(), revision: latest, ..Default::default() });
+        books.pending = Some(Snapshot { index: (*books.index).clone(), revision: latest, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.changes.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [latest]);
         books.worker_home_revision = latest;

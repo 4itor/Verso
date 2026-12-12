@@ -28,7 +28,7 @@ impl Books {
                 replayed = true;
             }
         }
-        self.index = index;
+        self.index = Arc::new(index);
         self.index_revision = revision;
         self.sort_keys.clear();
         let started = std::time::Instant::now();

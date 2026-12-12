@@ -243,6 +243,8 @@ impl Books {
             let mut replayed = false;
             for (revision, change) in &self.changes {
                 if *revision > snapshot.revision {
+                    // A publication older than a queued edit must not undo
+                    // it: replay the edit over the snapshot, as below.
                     change.apply(&mut snapshot.index);
                     replayed = true;
                 }
@@ -250,7 +252,7 @@ impl Books {
             let started = std::time::Instant::now();
             cx.redraw();
             self.sort_keys.index_changed(&self.index.books, &snapshot.index.books);
-            self.index = snapshot.index;
+            self.index = Arc::new(snapshot.index);
             self.index_revision = snapshot.revision;
             self.prune_changes();
             self.use_collections(snapshot.collections.take(), snapshot.groups.take(), replayed);
@@ -476,6 +478,7 @@ pub(super) fn relayout_stack_from(
     kept: Option<KeptReader>,
 ) -> Vec<Box<dyn Screen>> {
     let screen = books.screen;
+    let library = books.library_snapshot();
     books.reopen_after_relayout(state, t, kept);
     // The KOReader import leaves out the book open under Settings.
     let open = books.open_book_id().map(str::to_owned);
@@ -489,8 +492,13 @@ pub(super) fn relayout_stack_from(
             stats,
         )));
     }
-    let env =
-        crate::screens::settings::Env { store: store.clone(), waker: waker.clone(), net, open_book: open.clone() };
+    let env = crate::screens::settings::Env {
+        store: store.clone(),
+        waker: waker.clone(),
+        net,
+        open_book: open.clone(),
+        library,
+    };
     screens.extend(crate::screens::settings::rebuild(&state.settings, t, screen, &env));
     if let Some(setup) = &state.setup {
         let setup = crate::screens::setup::SetupScreen::resume(t, screen, store, waker, setup);

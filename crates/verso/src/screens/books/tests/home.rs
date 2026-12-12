@@ -697,7 +697,7 @@ fn changing_library_folders_shows_scanning_on_home_library_card_until_new_scan_f
 
     // 2. With browsing_ready and existing counts > 0, adding a second folder
     // still shows "Scanning…" on both subtitle and fallback until the pass finishes.
-    books.index = index;
+    books.index = Arc::new(index);
     books.roots = old_roots.clone();
     books.scanned = Some(old_roots.clone());
     books.browsing_ready = true;

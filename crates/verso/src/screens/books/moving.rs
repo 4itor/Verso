@@ -422,7 +422,7 @@ mod tests {
                 std::fs::write(dest.join(name), b"existing")?;
             }
             with_cx(&t, screen, |cx| {
-                let original = b.index.clone();
+                let original = (*b.index).clone();
                 b.start_move(vec![Target::Book("0".into()), Target::Book("1".into()), Target::Book("2".into())], cx);
                 b.navigate(Some(dest.clone()), cx);
                 b.start_paste(cx);

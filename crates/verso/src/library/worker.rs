@@ -234,6 +234,11 @@ impl Worker {
         }
         state.current.clone().unwrap_or_else(|| Arc::new(LibraryIndex::default()))
     }
+    /// The worker's current index when one has been published, without
+    /// waiting for the first publish: the UI thread must never block here.
+    pub fn current_nowait(&self) -> Option<Arc<LibraryIndex>> {
+        self.state().current.clone()
+    }
     /// Pauses cover and fingerprint work until the returned guard is dropped.
     pub fn pause_covers(&self) -> CoverPause {
         let mut state = self.state();

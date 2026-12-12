@@ -297,7 +297,9 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         std::fs::create_dir(&blocked).unwrap();
         let mut survivor = book(2);
         survivor.path = blocked;
-        books.index.books.push(survivor);
+        let mut index = (*books.index).clone();
+        index.books.push(survivor);
+        books.index = Arc::new(index);
         books.collections = Arc::new(Collections::from_index(&books.index, &books.roots));
         books.refresh(&t);
         books.start_selection(Target::Book("2".into()), cx);

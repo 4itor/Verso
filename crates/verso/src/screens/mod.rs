@@ -219,6 +219,14 @@ pub trait Screen {
         None
     }
 
+    /// The library index this screen already holds, for a screen opened
+    /// over it (Settings' *Save books to*). Shared, never cloned, and
+    /// never waited on: `None` where no index is held yet, so the caller
+    /// falls back to the library folders alone.
+    fn library_snapshot(&self) -> Option<std::sync::Arc<crate::library::LibraryIndex>> {
+        None
+    }
+
     /// Draws the whole screen. Called whenever anything may have changed;
     /// only what actually changed reaches the display.
     fn draw(&mut self, cx: &mut DrawCx);

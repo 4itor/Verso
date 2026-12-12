@@ -63,7 +63,7 @@ fn browsing_takes_the_worker_hierarchy_unless_folders_or_edits_changed() -> anyh
     };
     books.pending = Some(snapshot(books.roots.clone(), true));
     books.prepare_browsing();
-    assert!(Arc::ptr_eq(&books.collections, &tree) && books.index == index);
+    assert!(Arc::ptr_eq(&books.collections, &tree) && *books.index == index);
     books.home_active = false;
     with_cx(&t, screen, |cx| {
         // Browsing has an index now; the unchanged copy is dropped.
@@ -122,7 +122,7 @@ fn page_jump_moves_browsing_and_search_pages_and_defers_updates() -> anyhow::Res
         books.on_key(KeyAction::PageNext, cx);
         assert_eq!(books.pager.page, 0);
         assert_eq!(books.page_start(1), books.books[12].metadata.title);
-        books.pending = Some(Snapshot { index: books.index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: (*books.index).clone(), ..Default::default() });
         books.apply_pending(cx);
         assert!(books.pending.is_some(), "library updates wait for the sheet");
         tap(&mut books, Point::new(600, 400), cx);
@@ -564,7 +564,7 @@ fn collection_snapshots_defer_under_touch_and_overlays_then_fall_back_safely() -
         books.save_navigation();
         books.after_present();
         books.navigation_writer.flush().unwrap();
-        let old = books.index.clone();
+        let old = (*books.index).clone();
         books.pending = Some(Snapshot { partial: true, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some("/books/Fiction/Nested".into()));
