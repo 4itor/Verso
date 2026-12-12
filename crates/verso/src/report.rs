@@ -678,6 +678,138 @@ mod tests {
     }
 
     #[test]
+    fn large_catalogues_do_not_break_the_report_log() {
+        // Regression: 50 in-limit catalogues expand to ~141 KiB of secret
+        // spellings, over the 128 KiB limit on one environment string.
+        // Passing them to awk that way stopped awk starting ("Argument
+        // list too long") and left the report's log section empty -- the
+        // report still "succeeded", minus the one section a problem
+        // report exists for. Secrets now travel on the redactor's stdin,
+        // framed ahead of the log itself; there is no limit on their
+        // total size, and the log is always present and redacted.
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let app = root.join("verso");
+        let data = app.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
+        fs::write(data.join("settings.json"), r#"{"library_folders":["/mnt/us/documents"]}"#).unwrap();
+        // Each field at its limit: a 1,024-byte address holding a key, a
+        // 256-byte username, and a password of 255 z's plus a quote (256
+        // bytes decoded; its JSON- and Debug-escaped spellings, with the
+        // quote escaped, are longer still).
+        let password_json = format!("{}\\\"", "z".repeat(255));
+        let password = format!("{}\"", "z".repeat(255));
+        let escaped = format!("{}\\\"", "z".repeat(255));
+        let catalogs: Vec<String> = (0..50)
+            .map(|i| {
+                format!(
+                    r##"{{"id":"c{i}","name":"C{i}","url":"https://host/{i}/{}","username":"{}","password":"{}","preset":""}}"##,
+                    "x".repeat(1008),
+                    "y".repeat(256),
+                    password_json,
+                )
+            })
+            .collect();
+        fs::write(data.join("catalogs.json"), format!(r#"{{"version":1,"catalogs":[{}]}}"#, catalogs.join(",")))
+            .unwrap();
+        let log = [
+            "hello log line with https://host/0/ and end".to_owned(),
+            format!("opds pw {password} tail"),
+            format!("opds pw2 {escaped} tail"),
+            "unrelated line that should pass through unchanged".to_owned(),
+            "deleted /mnt/us/documents/Some Book.epub".to_owned(),
+        ]
+        .join("\n");
+        fs::write(app.join("verso.log"), format!("{log}\n")).unwrap();
+
+        let out_file = root.join("out-report.txt");
+        let rep = Command::new("sh")
+            .arg(script_path())
+            .args(["report", "--output", out_file.to_str().unwrap()])
+            .env("VERSO_STORAGE_ROOT", root)
+            .env("VERSO_DATA", &data)
+            .env("VERSO_COLLECTOR", write_fake_collector(root))
+            .output()
+            .unwrap();
+        assert!(rep.status.success(), "{}", String::from_utf8_lossy(&rep.stderr));
+        let text = fs::read_to_string(&out_file).unwrap();
+        // The log section is there, in full...
+        assert!(text.contains("hello log line with https://host/0/ and end"), "{text}");
+        assert!(text.contains("unrelated line that should pass through unchanged"), "{text}");
+        assert!(text.contains("deleted <book 1>"), "{text}");
+        // ...and every secret spelling is scrubbed from it.
+        assert!(text.contains("opds pw <redacted> tail"), "{text}");
+        assert!(text.contains("opds pw2 <redacted> tail"), "{text}");
+        assert!(!text.contains(&"z".repeat(20)), "password leaked:\n{text}");
+        assert!(!text.contains(&"x".repeat(20)), "address leaked:\n{text}");
+        assert!(!text.contains("verso-redact-header-end"), "framing leaked into the report:\n{text}");
+    }
+
+    #[test]
+    fn secret_extraction_decodes_hex_escapes_and_the_scan_handles_odd_secrets() {
+        // Regressions around the secrets' own shapes, through the same
+        // stdin framing as above (the plan, Decision: report.sh scrubs
+        // catalogue secrets...):
+        // - hexval turned \uXXXX escapes with a-f digits into negative
+        //   code points (awk converts a letter to 0, so the old
+        //   arithmetic gave -87 for "a"): a password stored as
+        //   `abcdef` must still be recognised.
+        // - A decoded secret holding a newline arrives as physical
+        //   lines; its JSON-escaped spelling is what a log line holds.
+        // - Secrets that look like generated placeholders, or are
+        //   purely numeric, obscure nothing and loop on nothing.
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let app = root.join("verso");
+        let data = app.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
+        fs::write(data.join("settings.json"), r#"{"library_folders":["/mnt/us/documents"]}"#).unwrap();
+        fs::write(
+            data.join("catalogs.json"),
+            concat!(
+                r#"{"version":1,"catalogs":["#,
+                r#"{"id":"hex","name":"Hex","url":"http://h/opds","username":"u\u0061ser","password":"\u0061bcdef","preset":""},"#,
+                r#"{"id":"nl","name":"Nl","url":"http://n/opds","username":"nl-user","password":"line1\nline2","preset":""},"#,
+                r#"{"id":"ph","name":"Ph","url":"http://p/opds","username":"ph-user","password":"<redacted>","preset":""},"#,
+                r#"{"id":"num","name":"Num","url":"http://m/opds","username":"007","password":"7","preset":""}"#,
+                r#"]}"#,
+            ),
+        )
+        .unwrap();
+        let log = [
+            "pw abcdef and user uaser end",
+            r"json line1\nline2 here",
+            "x <redacted> y book z",
+            "code 007 and 7 end",
+            "deleted /mnt/us/documents/Novel.epub",
+        ]
+        .join("\n");
+        fs::write(app.join("verso.log"), format!("{log}\n")).unwrap();
+
+        let out_file = root.join("out-report.txt");
+        let rep = Command::new("sh")
+            .arg(script_path())
+            .args(["report", "--output", out_file.to_str().unwrap()])
+            .env("VERSO_STORAGE_ROOT", root)
+            .env("VERSO_DATA", &data)
+            .env("VERSO_COLLECTOR", write_fake_collector(root))
+            .output()
+            .unwrap();
+        assert!(rep.status.success(), "{}", String::from_utf8_lossy(&rep.stderr));
+        let text = fs::read_to_string(&out_file).unwrap();
+        assert!(text.contains("pw <redacted> and user <redacted> end"), "{text}");
+        assert!(text.contains(r"json <redacted> here"), "{text}");
+        // The word "book" is not itself a secret here and stays; the
+        // generated-looking placeholder in the original line is copied
+        // through whole, neither matched nor looped on.
+        assert!(text.contains("x <redacted> y book z"), "{text}");
+        assert!(text.contains("code <redacted> and <redacted> end"), "{text}");
+        assert!(text.contains("deleted <book 1>"), "{text}");
+    }
+
+    #[test]
     fn crash_reports_rotate_to_newest_five_and_unseen_notice_tracks_dismissal() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();

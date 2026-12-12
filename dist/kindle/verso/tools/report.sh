@@ -180,252 +180,180 @@ library_roots() {
 # credential characters.
 #
 # The progress-sync login keeps its length floor of 4 (see below).
+#
+# One awk program reads whichever of the two files exists, the contents
+# kept apart by FILENAME (the paths pass through the environment; they
+# are not secrets), so the decoding helpers exist once. Secrets leave on
+# stdout, one spelling per line, and redact_stream frames them onto its
+# own stdin (see there): they never travel in the environment, argv or a
+# file, whatever their total size.
 stored_secrets() {
-    if [ -r "${CATALOGS}" ]; then
-        awk '
-        function hexval(ch) {
-            if (ch >= "0" && ch <= "9") return ch + 0
-            if (ch >= "a" && ch <= "f") return ch - 97 + 10
-            if (ch >= "A" && ch <= "F") return ch - 65 + 10
-            return -1
-        }
-        function utf8_of(cp,    b2) {
-            if (cp < 128) return sprintf("%c", cp)
-            if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
-            b2 = 128 + (int(cp / 64) % 64)
-            return sprintf("%c%c%c", 224 + int(cp / 4096), b2, 128 + (cp % 64))
-        }
-        # Decodes a JSON string body (escapes still in it): \n \t \r \b \f
-        # \" \\ \/ and \uXXXX; a surrogate pair combines and a lone
-        # surrogate becomes U+FFFD, which can only over-redact.
-        function decode(s,    out, i, j, n, c, cp, hv, lo) {
-            out = ""; n = length(s)
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (c == "\\" && i < n) {
-                    i++; c = substr(s, i, 1)
-                    if (c == "n") out = out "\n"
-                    else if (c == "t") out = out "\t"
-                    else if (c == "r") out = out "\r"
-                    else if (c == "b") out = out "\b"
-                    else if (c == "f") out = out "\f"
-                    else if (c == "u") {
-                        cp = 0
-                        for (j = 1; j <= 4; j++) {
-                            hv = hexval(substr(s, i + j, 1))
-                            if (hv < 0) { cp = -1; break }
-                            cp = cp * 16 + hv
-                        }
-                        if (cp < 0) out = out "u"
-                        else {
-                            i += 4
-                            if (cp >= 55296 && cp <= 56319 && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == "u") {
-                                lo = 0
-                                for (j = 1; j <= 4; j++) {
-                                    hv = hexval(substr(s, i + 2 + j, 1))
-                                    if (hv < 0) { lo = -1; break }
-                                    lo = lo * 16 + hv
-                                }
-                                if (lo >= 56320 && lo <= 57343) {
-                                    out = out utf8_of(65536 + (cp - 55296) * 1024 + (lo - 56320))
-                                    i += 6
-                                } else out = out utf8_of(65533)
-                            }
-                            else if (cp >= 55296 && cp <= 57343) out = out utf8_of(65533)
-                            else out = out utf8_of(cp)
-                        }
+    set --
+    if [ -r "${CATALOGS}" ]; then set -- "$@" "${CATALOGS}"; fi
+    if [ -r "${SETTINGS}" ]; then set -- "$@" "${SETTINGS}"; fi
+    [ "$#" -gt 0 ] || return 0
+    VERSO_CATALOGS_PATH="${CATALOGS}" VERSO_SETTINGS_PATH="${SETTINGS}" awk '
+    BEGIN {
+        catalogs_path = ENVIRON["VERSO_CATALOGS_PATH"]
+        settings_path = ENVIRON["VERSO_SETTINGS_PATH"]
+    }
+    function hexval(ch,    p) {
+        # Table lookup, not arithmetic: awk converts a letter to 0, so
+        # ch - 97 + 10 turned every a-f digit negative.
+        if (ch == "") return -1
+        p = index("0123456789abcdef", tolower(ch))
+        return p ? p - 1 : -1
+    }
+    function utf8_of(cp,    b2) {
+        if (cp < 128) return sprintf("%c", cp)
+        if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+        b2 = 128 + (int(cp / 64) % 64)
+        return sprintf("%c%c%c", 224 + int(cp / 4096), b2, 128 + (cp % 64))
+    }
+    # Decodes a JSON string body (escapes still in it): \n \t \r \b \f
+    # \" \\ \/ and \uXXXX; a surrogate pair combines and a lone
+    # surrogate becomes U+FFFD, which can only over-redact.
+    function decode(s,    out, i, j, n, c, cp, hv, lo) {
+        out = ""; n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c == "\\" && i < n) {
+                i++; c = substr(s, i, 1)
+                if (c == "n") out = out "\n"
+                else if (c == "t") out = out "\t"
+                else if (c == "r") out = out "\r"
+                else if (c == "b") out = out "\b"
+                else if (c == "f") out = out "\f"
+                else if (c == "u") {
+                    cp = 0
+                    for (j = 1; j <= 4; j++) {
+                        hv = hexval(substr(s, i + j, 1))
+                        if (hv < 0) { cp = -1; break }
+                        cp = cp * 16 + hv
                     }
-                    else out = out c
+                    if (cp < 0) out = out "u"
+                    else {
+                        i += 4
+                        if (cp >= 55296 && cp <= 56319 && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == "u") {
+                            lo = 0
+                            for (j = 1; j <= 4; j++) {
+                                hv = hexval(substr(s, i + 2 + j, 1))
+                                if (hv < 0) { lo = -1; break }
+                                lo = lo * 16 + hv
+                            }
+                            if (lo >= 56320 && lo <= 57343) {
+                                out = out utf8_of(65536 + (cp - 55296) * 1024 + (lo - 56320))
+                                i += 6
+                            } else out = out utf8_of(65533)
+                        }
+                        else if (cp >= 55296 && cp <= 57343) out = out utf8_of(65533)
+                        else out = out utf8_of(cp)
+                    }
                 }
                 else out = out c
             }
-            return out
+            else out = out c
         }
-        # The spellings a decoded secret takes JSON-escaped and Debug-escaped,
-        # joined by a record separator that cannot appear in either form.
-        function escaped_forms(s,    e, d, i, k, n, c, cp, hexd) {
-            e = ""; d = ""; n = length(s)
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (c == "\\") { e = e "\\\\"; d = d "\\\\" }
-                else if (c == "\"") { e = e "\\\""; d = d "\\\"" }
-                else if (c == "/") { e = e "\\/"; d = d "/" }
-                else if (c == "\n") { e = e "\\n"; d = d "\\n" }
-                else if (c == "\r") { e = e "\\r"; d = d "\\r" }
-                else if (c == "\t") { e = e "\\t"; d = d "\\t" }
-                else if (c == "\b") { e = e "\\b"; d = d "\\b" }
-                else if (c == "\f") { e = e "\\f"; d = d "\\f" }
-                else if (c < " ") {
-                    cp = 0
-                    for (k = 1; k <= 31; k++) if (sprintf("%c", k) == c) { cp = k; break }
-                    e = e sprintf("\\u%04x", cp)
-                    d = d sprintf("\\u{%x}", cp)
-                }
-                else if (c == "\x27") { e = e c; d = d "\\" c }
-                else { e = e c; d = d c }
+        return out
+    }
+    # The spellings a decoded secret takes JSON-escaped and Debug-escaped,
+    # joined by a record separator that cannot appear in either form.
+    function escaped_forms(s,    e, d, i, k, n, c, cp) {
+        e = ""; d = ""; n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c == "\\") { e = e "\\\\"; d = d "\\\\" }
+            else if (c == "\"") { e = e "\\\""; d = d "\\\"" }
+            else if (c == "/") { e = e "\\/"; d = d "/" }
+            else if (c == "\n") { e = e "\\n"; d = d "\\n" }
+            else if (c == "\r") { e = e "\\r"; d = d "\\r" }
+            else if (c == "\t") { e = e "\\t"; d = d "\\t" }
+            else if (c == "\b") { e = e "\\b"; d = d "\\b" }
+            else if (c == "\f") { e = e "\\f"; d = d "\\f" }
+            else if (c < " ") {
+                cp = 0
+                for (k = 1; k <= 31; k++) if (sprintf("%c", k) == c) { cp = k; break }
+                e = e sprintf("\\u%04x", cp)
+                d = d sprintf("\\u{%x}", cp)
             }
-            return e "\x1e" d
+            else if (c == "\x27") { e = e c; d = d "\\" c }
+            else { e = e c; d = d c }
         }
-        function emit(v,    forms, n, parts) {
-            if (v == "") return
-            print v
-            forms = escaped_forms(v)
-            n = split(forms, parts, "\x1e")
-            if (n >= 1 && parts[1] != "" && parts[1] != v) print parts[1]
-            if (n >= 2 && parts[2] != "" && parts[2] != v && parts[2] != parts[1]) print parts[2]
-        }
-        # Prints every string value of key in x. A value whose closing quote
-        # is missing (malformed JSON) ends the scan of that text: nothing
-        # past it is trusted, and the scan always terminates.
-        function values_in(x, key,    rest, esc, cur, n, i, c) {
-            rest = x
-            while (match(rest, "\"" key "\"[ \t\r\n]*:[ \t\r\n]*\"")) {
-                rest = substr(rest, RSTART + RLENGTH)
-                esc = 0; cur = ""
-                n = length(rest)
-                for (i = 1; i <= n; i++) {
-                    c = substr(rest, i, 1)
-                    if (esc) { cur = cur "\\" c; esc = 0 }
-                    else if (c == "\\") { esc = 1 }
-                    else if (c == "\"") {
-                        emit(decode(cur))
-                        rest = substr(rest, i + 1)
-                        break
-                    } else { cur = cur c }
-                }
-                if (i > n) break
-            }
-        }
-        { content = content "\n" $0 }
-        END {
-            # Catalogue addresses, usernames and passwords, at any length.
-            values_in(content, "url")
-            values_in(content, "username")
-            values_in(content, "password")
-        }
-        ' "${CATALOGS}" 2>/dev/null
-    fi
-    if [ -r "${SETTINGS}" ]; then
-        awk '
-        function hexval(ch) {
-            if (ch >= "0" && ch <= "9") return ch + 0
-            if (ch >= "a" && ch <= "f") return ch - 97 + 10
-            if (ch >= "A" && ch <= "F") return ch - 65 + 10
-            return -1
-        }
-        function utf8_of(cp,    b2) {
-            if (cp < 128) return sprintf("%c", cp)
-            if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
-            b2 = 128 + (int(cp / 64) % 64)
-            return sprintf("%c%c%c", 224 + int(cp / 4096), b2, 128 + (cp % 64))
-        }
-        function decode(s,    out, i, j, n, c, cp, hv, lo) {
-            out = ""; n = length(s)
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (c == "\\" && i < n) {
-                    i++; c = substr(s, i, 1)
-                    if (c == "n") out = out "\n"
-                    else if (c == "t") out = out "\t"
-                    else if (c == "r") out = out "\r"
-                    else if (c == "b") out = out "\b"
-                    else if (c == "f") out = out "\f"
-                    else if (c == "u") {
-                        cp = 0
-                        for (j = 1; j <= 4; j++) {
-                            hv = hexval(substr(s, i + j, 1))
-                            if (hv < 0) { cp = -1; break }
-                            cp = cp * 16 + hv
-                        }
-                        if (cp < 0) out = out "u"
-                        else {
-                            i += 4
-                            if (cp >= 55296 && cp <= 56319 && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == "u") {
-                                lo = 0
-                                for (j = 1; j <= 4; j++) {
-                                    hv = hexval(substr(s, i + 2 + j, 1))
-                                    if (hv < 0) { lo = -1; break }
-                                    lo = lo * 16 + hv
-                                }
-                                if (lo >= 56320 && lo <= 57343) {
-                                    out = out utf8_of(65536 + (cp - 55296) * 1024 + (lo - 56320))
-                                    i += 6
-                                } else out = out utf8_of(65533)
-                            }
-                            else if (cp >= 55296 && cp <= 57343) out = out utf8_of(65533)
-                            else out = out utf8_of(cp)
-                        }
-                    }
-                    else out = out c
-                }
-                else out = out c
-            }
-            return out
-        }
-        function escaped_forms(s,    e, d, i, k, n, c, cp) {
-            e = ""; d = ""; n = length(s)
-            for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
-                if (c == "\\") { e = e "\\\\"; d = d "\\\\" }
-                else if (c == "\"") { e = e "\\\""; d = d "\\\"" }
-                else if (c == "/") { e = e "\\/"; d = d "/" }
-                else if (c == "\n") { e = e "\\n"; d = d "\\n" }
-                else if (c == "\r") { e = e "\\r"; d = d "\\r" }
-                else if (c == "\t") { e = e "\\t"; d = d "\\t" }
-                else if (c == "\b") { e = e "\\b"; d = d "\\b" }
-                else if (c == "\f") { e = e "\\f"; d = d "\\f" }
-                else if (c < " ") {
-                    cp = 0
-                    for (k = 1; k <= 31; k++) if (sprintf("%c", k) == c) { cp = k; break }
-                    e = e sprintf("\\u%04x", cp)
-                    d = d sprintf("\\u{%x}", cp)
-                }
-                else if (c == "\x27") { e = e c; d = d "\\" c }
-                else { e = e c; d = d c }
-            }
-            return e "\x1e" d
-        }
-        function emit(v,    forms, n, parts) {
-            if (v == "") return
-            print v
-            forms = escaped_forms(v)
-            n = split(forms, parts, "\x1e")
-            if (n >= 1 && parts[1] != "" && parts[1] != v) print parts[1]
-            if (n >= 2 && parts[2] != "" && parts[2] != v && parts[2] != parts[1]) print parts[2]
-        }
-        # Prints the string after the first match of pattern (a key, its colon
-        # and the opening quote) in s, when it has at least min characters.
-        # An unterminated value prints nothing and returns at once.
-        function value_at(s, pattern, min,    esc, cur, n, i, c, v) {
-            if (!match(s, pattern)) return
-            s = substr(s, RSTART + RLENGTH)
+        return e "\x1e" d
+    }
+    function emit(v,    forms, n, parts) {
+        if (v == "") return
+        print v
+        forms = escaped_forms(v)
+        n = split(forms, parts, "\x1e")
+        if (n >= 1 && parts[1] != "" && parts[1] != v) print parts[1]
+        if (n >= 2 && parts[2] != "" && parts[2] != v && parts[2] != parts[1]) print parts[2]
+    }
+    # Prints every string value of key in x. A value whose closing quote
+    # is missing (malformed JSON) ends the scan of that text: nothing
+    # past it is trusted, and the scan always terminates.
+    function values_in(x, key,    rest, esc, cur, n, i, c) {
+        rest = x
+        while (match(rest, "\"" key "\"[ \t\r\n]*:[ \t\r\n]*\"")) {
+            rest = substr(rest, RSTART + RLENGTH)
             esc = 0; cur = ""
-            n = length(s)
+            n = length(rest)
             for (i = 1; i <= n; i++) {
-                c = substr(s, i, 1)
+                c = substr(rest, i, 1)
                 if (esc) { cur = cur "\\" c; esc = 0 }
                 else if (c == "\\") { esc = 1 }
                 else if (c == "\"") {
-                    v = decode(cur)
-                    if (v != "" && length(v) >= min) emit(v)
-                    return
+                    emit(decode(cur))
+                    rest = substr(rest, i + 1)
+                    break
                 } else { cur = cur c }
             }
+            if (i > n) break
         }
-        { content = content "\n" $0 }
-        END {
-            value_at(content, "\"deepl_api_key\"[ \t\r\n]*:[ \t\r\n]*\"", 1)
+    }
+    # Prints the string after the first match of pattern (a key, its colon
+    # and the opening quote) in s, when it has at least min characters.
+    # An unterminated value prints nothing and returns at once.
+    function value_at(s, pattern, min,    esc, cur, n, i, c, v) {
+        if (!match(s, pattern)) return
+        s = substr(s, RSTART + RLENGTH)
+        esc = 0; cur = ""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (esc) { cur = cur "\\" c; esc = 0 }
+            else if (c == "\\") { esc = 1 }
+            else if (c == "\"") {
+                v = decode(cur)
+                if (v != "" && length(v) >= min) emit(v)
+                return
+            } else { cur = cur c }
+        }
+    }
+    {
+        if (FILENAME == catalogs_path) catalogs = catalogs "\n" $0
+        else if (FILENAME == settings_path) settings = settings "\n" $0
+    }
+    END {
+        # Catalogue addresses, usernames and passwords, at any length.
+        if (catalogs != "") {
+            values_in(catalogs, "url")
+            values_in(catalogs, "username")
+            values_in(catalogs, "password")
+        }
+        if (settings != "") {
+            value_at(settings, "\"deepl_api_key\"[ \t\r\n]*:[ \t\r\n]*\"", 1)
             # The progress sync login. Values shorter than 4 characters are
             # left: they would blank out common words in every log line.
-            if (match(content, /"progress_sync"[ \t\r\n]*:[ \t\r\n]*[{][^}]*[}]/)) {
-                login = substr(content, RSTART, RLENGTH)
+            if (match(settings, /"progress_sync"[ \t\r\n]*:[ \t\r\n]*[{][^}]*[}]/)) {
+                login = substr(settings, RSTART, RLENGTH)
                 value_at(login, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
             }
         }
-        ' "${SETTINGS}" 2>/dev/null
-    fi
+    }
+    ' "$@" 2>/dev/null
 }
 
 # Redacts book paths, stored secrets and the device name on stdin -> stdout. A
@@ -433,11 +361,16 @@ stored_secrets() {
 # path ends is a guess, as names hold quotes, colons and arrows: when unsure,
 # redact too much.
 #
-# Stored secrets (stored_secrets) reach awk through the environment, never
-# through -v or argv: -v interprets backslash escapes (a password with a \
-# or a " would be mangled before it is ever matched) and argv is readable
-# by every process on the device. Each secret arrives in every spelling it
-# can take in a log line (decoded, JSON-escaped, Debug-escaped).
+# Stored secrets (stored_secrets) and library roots reach the awk below on
+# its stdin, ahead of the log itself, framed so neither can be mistaken for
+# log text: roots as R<TAB> lines, secrets as S<TAB> lines (a decoded secret
+# holding a newline arrives as its physical lines, each prefixed -- exactly
+# the spellings the old split produced), then one end-mark line, then the
+# log in the same pipeline. Secret material never travels in the
+# environment, argv or a file: 50 in-limit catalogues expand to about
+# 141 KiB of spellings, over the 128 KiB limit on a single environment
+# string, which stopped awk starting at all ("Argument list too long")
+# and left the report log section empty.
 #
 # redact_line runs structural redaction FIRST: the string value of a known
 # secret key ("password", "username", "url", "address", "key",
@@ -445,67 +378,33 @@ stored_secrets() {
 # holds, so an escaped, encoded or merely unusual spelling cannot slip
 # past the plain scan -- and a malformed fragment (an unterminated string)
 # is passed through untouched rather than looped on. The plain secret
-# scan then runs once, left to right, over the ORIGINAL line: at each
-# position the longest matching secret wins, the match is consumed, and
-# the output is never rescanned. A password of "a" therefore cannot loop
-# on its own replacement "<redacted>", and a password contained in another
-# secret loses to the longer match at the same position.
+# scan then runs once, left to right, over the ORIGINAL line: it takes
+# the earliest match (the longest secret there; secrets are sorted
+# longest-first and duplicates are dropped on load), consumes it, and
+# never rescans its output. A password of "a" therefore cannot loop on
+# its own replacement "<redacted>", and a password contained in another
+# secret loses to the longer match at the same position. Matches are
+# found with index(): one C search per distinct secret over the
+# unscanned stretch, not a test of every secret at every character.
 redact_stream() {
-    roots_data="$(library_roots | awk '
+    redact_header_end='verso-redact-header-end'
+    {
+        library_roots | awk '
         {
             sub(/[\/]+$/, "")
-            if ($0 != "" && !seen[$0]++) print $0
+            if ($0 != "" && !seen[$0]++) printf "R\t%s\n", $0
         }
-    ')"
-    secrets_data="$(stored_secrets)"
-    VERSO_ROOTS="${roots_data}" VERSO_SECRETS="${secrets_data}" VERSO_STORAGE_ROOT_VALUE="${ROOT}" awk '
+        '
+        stored_secrets | awk '{ printf "S\t%s\n", $0 }'
+        printf '%s\n' "${redact_header_end}"
+        cat
+    } | VERSO_STORAGE_ROOT_VALUE="${ROOT}" VERSO_REDACT_HEADER_END="${redact_header_end}" awk '
     BEGIN {
-        roots_raw = ENVIRON["VERSO_ROOTS"]
-        secrets_raw = ENVIRON["VERSO_SECRETS"]
         storage_root = ENVIRON["VERSO_STORAGE_ROOT_VALUE"]
+        header_end = ENVIRON["VERSO_REDACT_HEADER_END"]
+        in_header = 1
         n_roots = 0
-        if (roots_raw != "") {
-            m = split(roots_raw, tmp, "\n")
-            for (i = 1; i <= m; i++) {
-                if (tmp[i] != "") {
-                    n_roots++
-                    roots[n_roots] = tmp[i]
-                }
-            }
-        }
         n_secrets = 0
-        if (secrets_raw != "") {
-            m = split(secrets_raw, stmp, "\n")
-            for (i = 1; i <= m; i++) {
-                if (stmp[i] != "") {
-                    n_secrets++
-                    secrets[n_secrets] = stmp[i]
-                }
-            }
-        }
-        # Sort roots by length descending (insertion sort) so nested roots match first.
-        for (i = 2; i <= n_roots; i++) {
-            key = roots[i]
-            j = i - 1
-            while (j >= 1 && length(roots[j]) < length(key)) {
-                roots[j + 1] = roots[j]
-                j--
-            }
-            roots[j + 1] = key
-        }
-        # Sort secrets longest first, so the first hit at a position is the
-        # longest match there (a catalogue URL holding a username loses to
-        # the URL, and a password that is a substring of another secret
-        # never wins over it).
-        for (i = 2; i <= n_secrets; i++) {
-            key = secrets[i]
-            j = i - 1
-            while (j >= 1 && length(secrets[j]) < length(key)) {
-                secrets[j + 1] = secrets[j]
-                j--
-            }
-            secrets[j + 1] = key
-        }
         storage[1] = "/mnt/us"
         n_storage = 1
         if (storage_root != storage[1]) storage[++n_storage] = storage_root
@@ -520,16 +419,45 @@ redact_stream() {
         secret_key["key"] = 1
         secret_key["deepl_api_key"] = 1
     }
+    # Runs when the header end mark arrives: roots longest-first (nested
+    # roots match first) and secrets longest-first, so the first hit at a
+    # position is the longest match there (a catalogue URL holding a
+    # username loses to the URL, and a password that is a substring of
+    # another secret never wins over it).
+    function finish_header(    i, j, key, t) {
+        for (i = 2; i <= n_roots; i++) {
+            key = roots[i]
+            j = i - 1
+            while (j >= 1 && length(roots[j]) < length(key)) {
+                roots[j + 1] = roots[j]
+                j--
+            }
+            roots[j + 1] = key
+        }
+        for (i = 2; i <= n_secrets; i++) {
+            key = secrets[i]
+            t = sec_len[i]
+            j = i - 1
+            while (j >= 1 && sec_len[j] < t) {
+                secrets[j + 1] = secrets[j]
+                sec_len[j + 1] = sec_len[j]
+                j--
+            }
+            secrets[j + 1] = key
+            sec_len[j + 1] = t
+        }
+    }
     # --- structural (JSON) redaction -------------------------------------
     # A hand scanner, not a regex: it walks the line once, tracking string
     # boundaries and escapes, so a secret containing "}" or ":" cannot
     # break out of its value, and a malformed fragment (no closing quote)
     # is copied through and ends the scan instead of looping.
-    function hex_digit(ch) {
-        if (ch >= "0" && ch <= "9") return ch + 0
-        if (ch >= "a" && ch <= "f") return ch - 97 + 10
-        if (ch >= "A" && ch <= "F") return ch - 65 + 10
-        return -1
+    function hexval(ch,    p) {
+        # Table lookup, not arithmetic: awk converts a letter to 0, so
+        # ch - 97 + 10 turned every a-f digit negative.
+        if (ch == "") return -1
+        p = index("0123456789abcdef", tolower(ch))
+        return p ? p - 1 : -1
     }
     function utf8_encode(cp,    b2) {
         if (cp < 128) return sprintf("%c", cp)
@@ -553,7 +481,7 @@ redact_stream() {
                 else if (c == "u") {
                     cp = 0
                     for (j = 1; j <= 4; j++) {
-                        hv = hex_digit(substr(s, i + j, 1))
+                        hv = hexval(substr(s, i + j, 1))
                         if (hv < 0) { cp = -1; break }
                         cp = cp * 16 + hv
                     }
@@ -563,7 +491,7 @@ redact_stream() {
                         if (cp >= 55296 && cp <= 56319 && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == "u") {
                             lo = 0
                             for (j = 1; j <= 4; j++) {
-                                hv = hex_digit(substr(s, i + 2 + j, 1))
+                                hv = hexval(substr(s, i + 2 + j, 1))
                                 if (hv < 0) { lo = -1; break }
                                 lo = lo * 16 + hv
                             }
@@ -620,31 +548,68 @@ redact_stream() {
         }
         return out
     }
+    # First index >= from of a generated placeholder ("<redacted>" or a
+    # well-formed "<book N>"), or 0. A "<book " not followed by digits and
+    # ">" is ordinary text, so the search continues past it.
+    function next_placeholder(s, from,    best, pos, rest_from) {
+        best = 0
+        pos = index(substr(s, from), "<redacted>")
+        if (pos) best = from + pos - 1
+        rest_from = from
+        while (rest_from <= length(s)) {
+            pos = index(substr(s, rest_from), "<book ")
+            if (!pos) break
+            pos += rest_from - 1
+            if (match(substr(s, pos), /^<book [0-9]+>/)) {
+                if (best == 0 || pos < best) best = pos
+                break
+            }
+            rest_from = pos + 6
+        }
+        return best
+    }
     # --- plain secret scan -------------------------------------------------
-    # One left-to-right pass over the ORIGINAL line: at each position the
-    # longest secret there (secrets are sorted longest-first) is replaced
-    # and consumed; the replacement is output, never rescanned, so a
-    # secret that appears inside "<redacted>" (a password of "a", say)
-    # cannot loop. Returns the rewritten line.
-    function secret_scan(line,    out, i, n, len, hit) {
+    # One left-to-right pass over the ORIGINAL line, driven by occurrences
+    # rather than by testing every secret at every character: index() (one
+    # C search per distinct secret) finds the earliest match in the
+    # unscanned stretch, the longest secret there wins (secrets are sorted
+    # longest-first), and the match is consumed. The output is never
+    # rescanned, so a secret inside "<redacted>" (a password of "a", say)
+    # cannot loop. A generated placeholder is copied verbatim when the
+    # scan reaches it and no match is taken from inside one -- but a match
+    # starting before it may run across it, as before. Returns the
+    # rewritten line.
+    function secret_scan(line,    out, i, n, k, slen, cand, best_pos, best_len, span_start) {
         out = ""; i = 1; n = length(line)
         while (i <= n) {
-            # A placeholder an earlier pass generated is copied verbatim:
-            # its characters are ours, never those of the original line, so they
-            # must not be matched (a one-letter password would otherwise
-            # eat the letter a inside every placeholder).
-            if (substr(line, i, 10) == "<redacted>") { out = out "<redacted>"; i += 10; continue }
-            if (substr(line, i, 6) == "<book " && match(substr(line, i), /^<book [0-9]+>/)) {
-                out = out substr(line, i, RLENGTH); i += RLENGTH; continue
+            if (substr(line, i, 1) == "<") {
+                if (substr(line, i, 10) == "<redacted>") { out = out "<redacted>"; i += 10; continue }
+                if (substr(line, i, 6) == "<book " && match(substr(line, i), /^<book [0-9]+>/)) {
+                    out = out substr(line, i, RLENGTH); i += RLENGTH; continue
+                }
             }
-            hit = 0
+            span_start = next_placeholder(line, i + 1)
+            best_pos = 0; best_len = 0
             for (k = 1; k <= n_secrets; k++) {
-                len = length(secrets[k])
-                if (len == 0 || i + len - 1 > n) continue
-                if (substr(line, i, len) == secrets[k]) { hit = len; break }
+                slen = sec_len[k]
+                cand = index(substr(line, i), secrets[k])
+                if (!cand) continue
+                cand += i - 1
+                if (span_start && cand >= span_start) continue
+                if (best_pos == 0 || cand < best_pos || (cand == best_pos && slen > best_len)) {
+                    best_pos = cand; best_len = slen
+                    # Longest-first: nothing later can beat a match at the
+                    # cursor, only tie it.
+                    if (best_pos == i) break
+                }
             }
-            if (hit > 0) { out = out "<redacted>"; i += hit }
-            else { out = out substr(line, i, 1); i++ }
+            if (best_pos == 0) {
+                if (span_start) { out = out substr(line, i, span_start - i); i = span_start }
+                else { out = out substr(line, i); break }
+            } else {
+                out = out substr(line, i, best_pos - i) "<redacted>"
+                i = best_pos + best_len
+            }
         }
         return out
     }
@@ -797,7 +762,38 @@ redact_stream() {
         # in place and the path around them is untouched.
         return secret_scan(out)
     }
-    { print redact_line($0) }
+    in_header {
+        if ($0 == header_end) {
+            finish_header()
+            in_header = 0
+            next
+        }
+        # Roots and secrets arrive prefixed. Any other header line is taken
+        # as a secret too, failing closed (over-redact rather than leak);
+        # that also keeps a decoded secret holding a newline working
+        # through its physical lines.
+        if (substr($0, 1, 2) == "R\t") {
+            v = substr($0, 3)
+            k = "r" v
+            if (v != "" && !(k in seen_root)) {
+                seen_root[k] = 1
+                roots[++n_roots] = v
+            }
+            next
+        }
+        v = (substr($0, 1, 2) == "S\t") ? substr($0, 3) : $0
+        k = "s" v
+        if (v != "" && !(k in seen_secret)) {
+            # The "s" prefix stops numeric-looking secrets ("007", "7")
+            # collapsing into one number index.
+            seen_secret[k] = 1
+            n_secrets++
+            secrets[n_secrets] = v
+            sec_len[n_secrets] = length(v)
+        }
+        next
+    }
+    !in_header { print redact_line($0) }
     '
 }
 
