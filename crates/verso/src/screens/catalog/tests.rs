@@ -517,44 +517,6 @@ fn book_feed_xml(base: &str, cover_href: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A catalogue page whose downloads service is the one `downloads`
-/// handed in (a fake the test drives through its status), over
-/// `server`'s feed at `/feed`. The tempdir leaks, as in `open`.
-fn open_with_downloads(catalog: &SavedCatalog, downloads: Arc<DlService>) -> Catalog {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::at(dir.path().join("data"));
-    store.update_catalogs(|catalogs| catalogs.push(catalog.clone())).unwrap();
-    let radio = FakeRadio::new(true);
-    let keeper = Arc::new(Keeper::new(radio.clone(), true));
-    let service = Service::for_test(
-        keeper,
-        Box::new({
-            let radio = radio.clone();
-            move || radio.link()
-        }),
-        Duration::from_millis(50),
-        catalog,
-        store.catalog_auth(catalog),
-    );
-    let t = Theme::for_dpi(300);
-    let waker = crate::platform::Waker::new(|| {});
-    let page = Catalog::with_downloads(&t, SCREEN, store, waker, service, catalog.clone(), Some(downloads));
-    std::mem::forget(dir);
-    page
-}
-
-/// A downloads service over `store` whose thread never runs a job (its
-/// device always fails to reach the network, so a queued job settles as
-/// a network failure at once if it ever runs; the tests drive `Status`
-/// through the public `download`/`cancel` only in `rows_and_the_sheet_…`).
-fn fake_downloads(store: &Store) -> Arc<DlService> {
-    use crate::opds::downloads::Device;
-    let device = Device { reach: Box::new(|_| Err(crate::update::CheckError::NoConnection)) };
-    let service = Arc::new(DlService::with(store.clone(), device));
-    store.install_catalog_downloads(service.clone());
-    service
-}
-
 /// The sheet's buttons follow the acquisitions: EPUB first, then the
 /// other formats, a sample after its free twin, and nothing for a buy
 /// link or a format Verso doesn't read. With no downloadable file the
@@ -671,20 +633,77 @@ fn a_cover_over_the_byte_cap_shows_the_placeholder() {
 /// Rows and the sheet follow the download service's `Status::revision`:
 /// queued and working show on the row and in the sheet, a finished
 /// download reads *In library* on both, and cancelling clears it.
+///
+/// Deterministic: the fake `reach` blocks on a gate after the job is
+/// claimed, so the thread sits in `Working(Preparing)` until the test
+/// opens the gate. Without the gate the job could claim, fail at
+/// `reach` and clear `working` before the page's next background pass
+/// ever saw it in flight — the flake this replaces.
 #[test]
 fn rows_and_the_sheet_follow_the_download_status() {
+    use crate::opds::downloads::{Device, DownloadError};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    #[derive(Default)]
+    struct ReachGate {
+        entered: Mutex<bool>,
+        entered_cv: Condvar,
+    }
+    impl ReachGate {
+        fn reach(
+            &self,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<Option<crate::platform::wifi::Hold>, crate::update::CheckError> {
+            {
+                let mut entered = self.entered.lock().unwrap();
+                *entered = true;
+                self.entered_cv.notify_all();
+            }
+            // Block until the job is cancelled; the status stays
+            // frozen in Preparing meanwhile.
+            while !cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(crate::update::CheckError::NoConnection)
+        }
+        fn wait_entered(&self) {
+            let started = Instant::now();
+            let mut entered = self.entered.lock().unwrap();
+            while !*entered {
+                let (guard, _) = self.entered_cv.wait_timeout(entered, Duration::from_millis(5)).unwrap();
+                entered = guard;
+                assert!(started.elapsed() < Duration::from_secs(10), "the job never reached the gate");
+            }
+        }
+    }
+
     let server = Server::answering(|req| {
         let base = base_of(req);
         Http::Ok(book_feed_xml(&base, &format!("{base}/cover.png")))
     });
     let mut catalog = sample("home");
     catalog.url = server.url("/feed");
+
+    // One store for the page and the service, over a real library
+    // folder (the download's destination check needs one to reach the
+    // gate). The tempdir and the worker live in this test; nothing is
+    // leaked.
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::at(dir.path().join("data"));
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let library = root.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let store = Store::at(root.join("data"));
+    store.save_library_folders(vec![library]).unwrap();
     store.update_catalogs(|catalogs| catalogs.push(catalog.clone())).unwrap();
-    let downloads = fake_downloads(&store);
-    std::mem::forget(dir);
-    let mut page = open_with_downloads(&catalog, downloads.clone());
+    store.with_space_free(Arc::new(|_| Ok(1 << 40)));
+    let gate = Arc::new(ReachGate::default());
+    let held = gate.clone();
+    let device = Device { reach: Box::new(move |cancelled| held.reach(cancelled)) };
+    let downloads = Arc::new(DlService::with(store.clone(), device));
+    store.install_catalog_downloads(downloads.clone());
+    let _worker = store.library_worker(crate::platform::Waker::new(|| {}));
+
+    let mut page = open_page(store, &catalog, downloads.clone());
     let t = Theme::for_dpi(300);
     settle(&mut page, &t);
     assert!(matches!(page.showing, Showing::Feed(_)));
@@ -694,31 +713,48 @@ fn rows_and_the_sheet_follow_the_download_status() {
     assert!(page.sheet.is_some(), "the book sheet opens");
     assert_eq!(page.sheet.as_ref().unwrap().state, BookState::Available);
 
-    // Queue the EPUB (the first button): the sheet shows the job in
-    // flight (Waiting, or already Preparing on its thread) and the row
-    // carries its state too.
+    // Queue the EPUB (the first button). The thread claims it and
+    // blocks in the gated reach, so the status is frozen: Working
+    // (Preparing), nothing queued. The sheet and the row show exactly
+    // that, however long the test takes to look.
     let first = page.sheet.as_ref().unwrap().format_buttons[0].0.rect();
     tap(&mut page, &t, first);
+    gate.wait_entered();
     background(&mut page, &t);
-    assert!(
-        matches!(page.sheet.as_ref().unwrap().state, BookState::Waiting | BookState::Working(_)),
-        "the job is in flight: {:?}",
-        page.sheet.as_ref().unwrap().state
-    );
-    assert!(page.list.rows[0].value.is_some(), "the row carries its state");
-
-    // Cancelling removes the queued job itself (the sheet may still
-    // briefly show the just-claimed step, then settles Available or
-    // Failed — never queued again).
     let key = Key { catalog: "home".into(), entry: "b1".into() };
+    let status = downloads.status();
+    assert_eq!(status.working.as_ref(), Some(&(key.clone(), Step::Preparing)));
+    assert!(status.queued.is_empty(), "the claimed job left the queue");
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::Working(Step::Preparing));
+    assert_eq!(
+        page.list.rows[0].value.as_deref(),
+        Some(crate::i18n::L10n::english().t("catalog-state-preparing").as_ref()),
+        "the row carries the preparing state"
+    );
+
+    // Cancel: the gate's reach sees the flag and fails at once, so the
+    // job settles as that network failure with nothing queued.
     downloads.cancel(&key);
-    settle(&mut page, &t);
+    let started = Instant::now();
+    loop {
+        let status = downloads.status();
+        if status.working.is_none() && status.queued.is_empty() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the cancelled job never settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     background(&mut page, &t);
-    assert_eq!(downloads.status().queued, Vec::<Key>::new(), "the queued job was removed");
-    assert!(
-        !matches!(page.sheet.as_ref().unwrap().state, BookState::Waiting),
-        "no longer queued: {:?}",
-        page.sheet.as_ref().unwrap().state
+    let status = downloads.status();
+    assert_eq!(status.queued, Vec::<Key>::new(), "the queued job was removed");
+    assert_eq!(
+        status.failed,
+        vec![(key.clone(), DownloadError::Network(crate::update::CheckError::NoConnection))],
+        "the cancelled job settled as the reach failure"
+    );
+    assert_eq!(
+        page.sheet.as_ref().unwrap().state,
+        BookState::Failed(DownloadError::Network(crate::update::CheckError::NoConnection))
     );
 
     // A recorded book reads In library on row and sheet: drive it
