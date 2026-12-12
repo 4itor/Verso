@@ -32,6 +32,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_folder: Option<PathBuf>, // Legacy single-folder setting.
     pub library_folders: Option<Vec<PathBuf>>,
+    /// Where downloaded catalogue books go, inside a library folder;
+    /// `None` is the root with the most books. Omitted from reports
+    /// (`report.sh`'s denylist), like the folders themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_folder: Option<PathBuf>,
     /// Page turns between full flashes that clear ghosting; 0 never flashes
     /// periodically (chapter starts and pictures still do).
     pub page_flash: u32,
@@ -275,6 +280,7 @@ impl Default for Settings {
             legacy_footer: None,
             library_folder: None,
             library_folders: None,
+            catalog_folder: None,
             page_flash: DEFAULT_PAGE_FLASH,
             screen_flash: 0,
             tap_zones: TapZones::Standard,

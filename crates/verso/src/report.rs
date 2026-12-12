@@ -210,6 +210,7 @@ mod tests {
             r#"{
                 "tap_zones": "halves",
                 "library_folders": ["/mnt/us/documents", "/mnt/us/Secret Shelf"],
+                "catalog_folder": "/mnt/us/Secret Shelf/Downloads",
                 "page_flash": 6,
                 "hostname": "my-private-kindle",
                 "translate_provider": "deepl",
@@ -218,6 +219,17 @@ mod tests {
                 "orientation": "portrait",
                 "sleep_show": "pictures"
             }"#,
+        )
+        .unwrap();
+        // A catalogue with a Kavita-style key in its address, a username and
+        // password, and one whose address is short. catalogs.json is never
+        // copied into the report; its secrets are scrubbed from the logs.
+        fs::write(
+            data.join("catalogs.json"),
+            r#"{"version":1,"catalogs":[
+                {"id":"home","name":"Home Shelf","url":"http://server.lan:8080/api/opds/SECRETKEY123","username":"shelf-keeper","password":"correct horse battery staple","preset":"kavita"},
+                {"id":"short","name":"Short","url":"http://h/opds","username":"ab","password":"xq7k","preset":""}
+            ]}"#,
         )
         .unwrap();
         fs::write(prev.join("plan.txt"), "verso-plan\t1\nversion\t0.1.0\nfrom\t0.0.9\n").unwrap();
@@ -355,6 +367,16 @@ mod tests {
                 "sync: shelf-owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
                 "sync: <redacted> at <redacted> key <redacted>",
             ),
+            // So do catalogue addresses (with a Kavita key), usernames and
+            // passwords -- addresses and passwords at any length, since a
+            // short address still holds a key. The second catalogue's
+            // 2-character username is left, like the sync login's short
+            // values, or ordinary log words would be blanked everywhere.
+            (
+                "opds: shelf-keeper at http://server.lan:8080/api/opds/SECRETKEY123 pw correct horse battery staple",
+                "opds: <redacted> at <redacted> pw <redacted>",
+            ),
+            ("opds2: ab at http://h/opds xq7k", "opds2: ab at <redacted> <redacted>"),
             // Markdown (.md and .markdown) book paths and cache files.
             ("opened /mnt/us/documents/Field Notes.md: parse 3 ms", "opened <book 22>: parse 3 ms"),
             ("opened /mnt/us/documents/Long Essay.markdown: parse 5 ms", "opened <book 23>: parse 5 ms"),
@@ -458,6 +480,11 @@ mod tests {
         assert!(!text.contains("12345678-1234-1234-1234-1234567890ab"), "DeepL API key leaked into report:\n{text}");
         assert!(!text.contains("99999999-aaaa-bbbb"), "DeepL-Auth-Key header leaked into report:\n{text}");
         assert!(!text.contains("Secret Shelf"), "library folder leaked into report:\n{text}");
+        assert!(!text.contains("catalog_folder"), "catalogue folder leaked into report:\n{text}");
+        assert!(!text.contains("Downloads"), "catalogue folder leaked into report:\n{text}");
+        for secret in ["SECRETKEY123", "shelf-keeper", "correct horse battery", "Home Shelf"] {
+            assert!(!text.contains(secret), "catalogue secret leaked into report:\n{text}");
+        }
         assert!(!text.contains("my-private-kindle"), "hostname leaked into report");
 
         // 3. Update state present.

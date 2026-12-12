@@ -3,13 +3,14 @@
 //! `Store` owns paths under `<data>/` (`settings.json`, `library.json`,
 //! `home.json`, `opened.json`, `library-navigation.json`, `reading-speed.json`,
 //! `books/<id>.json`, `covers/`, `annotations/`, `dictionaries.json`,
-//! `dictionary-folders.json`), caches normalized `Settings`, and coordinates
+//! `dictionary-folders.json`, `catalogs.json`), caches normalized `Settings`, and coordinates
 //! shared lazy handles (`dictionary_service`, `library_worker`, `updates`, `sync`, `wifi`).
-//! Atomic counters (`settings_saves`, `book_saves`, `bulk_saves`) keep cached
+//! Atomic counters (`settings_saves`, `catalog_saves`, `book_saves`, `bulk_saves`) keep cached
 //! readers/writers coherent without polling FUSE. Worker clones strip service
 //! handles so threads never hold `Arc` cycles. `Store::freeze` silences all
 //! writes before `EXIT_RESTART` after developer live-data edits.
 mod atomic;
+mod catalogs;
 mod dictionary_folders;
 mod home;
 pub mod navigation;
@@ -27,6 +28,9 @@ pub(crate) use atomic::{atomic, atomic_batch, atomic_bytes, read, read_checked, 
 use atomic::{atomic_batch_with_progress, frozen, sync_removals};
 #[cfg(test)]
 pub(crate) use atomic::{batch_sync_count, removal_sync_count};
+pub use catalogs::Catalog;
+#[allow(unused_imports)]
+pub use catalogs::{MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_URL_BYTES, MAX_CATALOGS};
 pub use dictionary_folders::{
     MAX_DICTIONARY_FOLDERS, default_dictionary_folders, find_dictionary_folder, koreader_dictionary_folder,
     with_dictionary_folder, without_dictionary_folder,
@@ -246,6 +250,14 @@ pub struct Store {
     /// Serializes `settings.json` writes (shared `.tmp` file) and
     /// read-modify-write updates so concurrent writers never clobber each other.
     settings_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The catalogues (`catalogs.json`), cached like the settings and counted
+    /// with `catalog_saves`, so screens notice one added without re-reading.
+    catalogs_cache: std::sync::Arc<std::sync::Mutex<Option<Vec<Catalog>>>>,
+    /// Serializes `catalogs.json` writes and read-modify-write updates.
+    catalogs_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// Counts catalogue saves through this store and its clones, like
+    /// `settings_saves`.
+    catalog_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Counts external book-state writes through this store and its clones, so
     /// the position writer knows when to re-read its cached `BookState`.
     book_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -334,6 +346,9 @@ impl Store {
             settings_cache: Default::default(),
             l10n_override: None,
             settings_write: Default::default(),
+            catalogs_cache: Default::default(),
+            catalogs_write: Default::default(),
+            catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),
             bulk_saves: Default::default(),
@@ -1113,6 +1128,9 @@ impl Store {
             settings_cache: Default::default(),
             l10n_override: None,
             settings_write: Default::default(),
+            catalogs_cache: Default::default(),
+            catalogs_write: Default::default(),
+            catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),
             bulk_saves: Default::default(),

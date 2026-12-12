@@ -37,6 +37,7 @@ UPDATE_DIR="${APP_DIR}/update"
 LOG="${APP_DIR}/verso.log"
 LOG_OLD="${APP_DIR}/verso.log.old"
 SETTINGS="${DATA_DIR}/settings.json"
+CATALOGS="${DATA_DIR}/catalogs.json"
 INSTALLED="${APP_DIR}/installed.json"
 COLLECTOR="${VERSO_COLLECTOR:-${SCRIPT_DIR}/collect-diagnostics.sh}"
 
@@ -157,9 +158,61 @@ library_roots() {
         "${ROOT}/documents"
 }
 
-# Extracts stored secrets (API keys) from settings.json so redact_stream scrubs
-# them if they ever appear in logs or crash reports.
+# Extracts stored secrets (API keys, catalogue logins) from settings.json and
+# catalogs.json so redact_stream scrubs them if they ever appear in logs or
+# crash reports. catalogs.json itself is never copied into a report.
 stored_secrets() {
+    if [ -r "${CATALOGS}" ]; then
+        awk '
+        function unescape(s,    out, i, c, n) {
+            out = ""
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c == "\\" && i < n) {
+                    i++
+                    c = substr(s, i, 1)
+                }
+                out = out c
+            }
+            return out
+        }
+        # Prints every string value of key in x (at least min characters).
+        # Values are matched against the raw line in redact_stream, so a
+        # value with JSON escapes (\", \\, \/) scrubs only its escaped form;
+        # that is the same limit the settings values above have.
+        function values_in(x, key, min,    rest, esc, cur, n, i, c, v) {
+            rest = x
+            while (match(rest, "\"" key "\"[ \t\r\n]*:[ \t\r\n]*\"")) {
+                rest = substr(rest, RSTART + RLENGTH)
+                esc = 0; cur = ""
+                n = length(rest)
+                for (i = 1; i <= n; i++) {
+                    c = substr(rest, i, 1)
+                    if (esc) { cur = cur "\\" c; esc = 0 }
+                    else if (c == "\\") { esc = 1 }
+                    else if (c == "\"") {
+                        v = unescape(cur)
+                        if (v != "" && length(v) >= min) print v
+                        rest = substr(rest, i + 1)
+                        break
+                    } else { cur = cur c }
+                }
+            }
+        }
+        { content = content "\n" $0 }
+        END {
+            # Catalogue addresses, usernames and passwords. An address is
+            # kept at any length it is a real address (scheme://host): a
+            # short one still holds a key. Usernames shorter than 4
+            # characters are left, like the sync ones, or they would
+            # blank common words in every log line.
+            values_in(content, "url", 1)
+            values_in(content, "username", 4)
+            values_in(content, "password", 1)
+        }
+        ' "${CATALOGS}" 2>/dev/null
+    fi
     if [ -r "${SETTINGS}" ]; then
         awk '
         function unescape(s,    out, i, c, n) {
@@ -460,7 +513,7 @@ last_session_version() {
 }
 
 # Prints a safe summary of settings.json with library_folders, library_folder,
-# and hostname omitted.
+# catalog_folder and hostname omitted.
 settings_summary() {
     if [ ! -r "${SETTINGS}" ]; then
         printf '%s\n' '[no settings.json found]'
@@ -560,7 +613,7 @@ settings_summary() {
                 printed++
                 continue
             }
-            if (key == "library_folders" || key == "library_folder" || key == "hostname") {
+            if (key == "library_folders" || key == "library_folder" || key == "catalog_folder" || key == "hostname") {
                 continue
             }
             printf "  %s: %s\n", key, val
