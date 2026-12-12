@@ -1196,6 +1196,29 @@ day, and not below 20% battery unless the Kindle is charging.
   with such a highlight, that version can't save new highlights, notes or
   bookmarks until you update again.
 
+### Updating without Wi-Fi
+
+If your Kindle never goes online, you can update it from a file. This works from Verso 0.6.0 on. An older Verso doesn't look for files, so update it once by unpacking the release zip by hand, as for a first install, or update it online.
+
+1. Connect the Kindle to your computer and copy `verso-<version>.zip` to the top folder of the Kindle drive, or to its `documents` folder. This is the same zip as a first install, and it stays packed. On a Kobo, copy `verso-<version>-kobo.zip` to the top folder of the drive.
+2. Check that you copied the zip itself. Some browsers and computers unpack a zip when it downloads (Safari on macOS may), and Verso can't use the unpacked folder.
+3. If you installed any downloads from the list below, such as fonts or Russian word forms, copy their files from the same release beside the zip. They are named like `fonts-serif-<version>.tar.gz` (`kobo-fonts-serif-<version>.tar.gz` on a Kobo). A download you installed keeps the old version of its files until you do this, so the update waits for the file of any installed download that the new release changes. A file for a download you haven't installed is installed along with the update.
+4. Eject the Kindle and start Verso.
+
+Home and **Settings → Updates & downloads** now offer the update as coming from a file, with its release notes. **Update** restarts Verso into the new version. It uses the same checks, 2-minute trial, automatic rollback and **Go back** as an online update, and it never turns Wi-Fi on. **Skip this version** works as it does for an online update. **Later** hides the offer until you start Verso again or copy a different file.
+
+Once the new version has started, Verso deletes the files the next time it starts or you open **Settings → Updates & downloads**. If the update is rolled back, it keeps them.
+
+Verso ignores a file it can't use. **Settings → Updates & downloads** names up to three of them, each with a reason:
+
+- *is for an older Verso*: the release is older than the one you have.
+- *isn’t a Verso release zip from 0.6.0 or later*: the zip is from an older release, or someone unpacked it and zipped it again. Copy the zip from the release page without changing it.
+- *needs a newer Verso*: the release uses a format your Verso can't read yet. Update Verso online, or by hand, first.
+- *isn’t signed by Verso, so it was ignored*: the file isn't an official release, or it was changed after Verso signed it.
+- *is damaged*: the copy is incomplete or broken. Copy it again.
+
+A damaged download file stops the update before anything changes. A message names the file, and you copy it again.
+
 ### Downloads
 
 **Settings → Updates & downloads → Downloads** links to **Get dictionaries**,
