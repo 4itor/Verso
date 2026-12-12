@@ -957,13 +957,7 @@ impl Zips {
     /// `verso-<version>.zip` in the root, with the fixture manifest at
     /// `version` signed by the run's key; returns its path.
     fn zip(&self, version: &str) -> PathBuf {
-        let mut manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
-        manifest["version"] = version.into();
-        let manifest = serde_json::to_vec(&manifest).unwrap();
-        let comment = verso_update::trusted_comment(&v(version), verso_update::Platform::Kindle);
-        let sig = minisign::sign(Some(&self.pk), &self.sk, &manifest[..], Some(&comment), Some("test"))
-            .unwrap()
-            .into_string();
+        let (manifest, sig) = self.signed(version);
         let path = self.b.root.path().join(format!("verso-{version}.zip"));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         let name = format!("verso/update/release/{version}/latest.json");
@@ -980,6 +974,27 @@ impl Zips {
         }
         zip.finish().unwrap();
         path
+    }
+
+    /// The fixture manifest at `version`, and its signature by the run's key.
+    fn signed(&self, version: &str) -> (Vec<u8>, String) {
+        let mut manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
+        manifest["version"] = version.into();
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let comment = verso_update::trusted_comment(&v(version), verso_update::Platform::Kindle);
+        let sig = minisign::sign(Some(&self.pk), &self.sk, &manifest[..], Some(&comment), Some("test"))
+            .unwrap()
+            .into_string();
+        (manifest, sig)
+    }
+
+    /// The kept release slot `slot`, holding the manifest signed at `version`.
+    fn keep(&self, slot: &str, version: &str) {
+        let (manifest, sig) = self.signed(version);
+        let dir = self.b.root.path().join(format!("verso/update/release/{slot}"));
+        mkdir(&dir);
+        std::fs::write(dir.join("latest.json"), manifest).unwrap();
+        std::fs::write(dir.join("latest.json.minisig"), sig).unwrap();
     }
 
     fn scan(&self) -> bool {
@@ -1692,11 +1707,12 @@ fn a_settle_leaves_state_json_alone_and_hints_gain_nothing_from_the_file() {
     let staged = z.stage_files(true);
     z.install(&staged);
     let before = std::fs::read(&path).unwrap();
-    let (modules, offers) = (z.b.updates.modules(), z.b.updates.offers());
+    let offers = z.b.updates.offers();
     assert!(z.scan());
     assert!(!z.path("verso-0.4.0.zip").exists() && !z.recorded(), "settled");
     assert_eq!(std::fs::read(&path).unwrap(), before, "state.json byte for byte");
-    assert_eq!(z.b.updates.modules(), modules);
+    // Downloads' rows may now come from the kept release; hints never do.
+    assert!(z.b.updates.hint_rows().is_empty(), "hints read only state.modules");
     assert_eq!(z.b.updates.offers(), offers);
     assert!(z.b.updates.status().state.modules.is_empty());
 }
@@ -1721,4 +1737,127 @@ fn pruning_keeps_the_installed_go_backs_and_a_staged_versions_slots() {
     z.scan();
     let kept: Vec<_> = ["0.0.9", "0.2.0", "0.4.0", "notes"].iter().map(|s| slot(s).exists()).collect();
     assert_eq!(kept, [false, true, true, true]);
+}
+
+// The kept release manifest (`files.rs`, `status.rs`).
+
+/// Downloads' rows as (id, state).
+fn rows(updates: &Updates) -> Vec<(String, ModuleState)> {
+    updates.modules().into_iter().map(|(m, s)| (m.id, s)).collect()
+}
+
+#[test]
+fn downloads_rows_come_from_the_kept_manifest_unless_a_newer_offer_is_known() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.keep("0.1.0", "0.1.0");
+    let fonts = |state| vec![("fonts".to_owned(), state)];
+    assert!(rows(&z.b.updates).is_empty(), "not read yet");
+    assert!(z.scan(), "None to Some");
+    let revision = z.b.updates.revision();
+    assert!(!z.scan(), "the same slot changes nothing");
+    assert_eq!(z.b.updates.revision(), revision);
+    // No state.json at all, and nothing online.
+    assert!(!z.path(check::STATE_PATH).exists());
+    assert_eq!(rows(&z.b.updates), fonts(ModuleState::Available));
+    assert!(z.b.updates.has_kept_rows());
+    // A stale state.modules from an older check, needing a newer app.
+    {
+        let mut inner = z.b.updates.lock();
+        let mut stale = Manifest::parse(MANIFEST).unwrap();
+        stale.components.retain(|c| c.id == "fonts");
+        stale.components[0].min_app = Some(v("9.0.0"));
+        inner.state.set_modules(&stale);
+    }
+    assert_eq!(rows(&z.b.updates), fonts(ModuleState::Available), "the kept manifest wins");
+    // An online offer newer than the install: state.modules, "Update Verso first".
+    assert!(z.b.check(true));
+    assert!(z.b.updates.status().state.update(&v("0.1.0")).is_some());
+    assert_eq!(rows(&z.b.updates), fonts(ModuleState::UpdateFirst));
+    assert!(!z.b.updates.has_kept_rows());
+}
+
+#[test]
+fn a_kept_slot_that_is_unsigned_too_big_or_another_version_is_ignored() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.4.0", false, &[("app", &component_hash("app"))]);
+    let slot = z.path("verso/update/release/0.4.0");
+    let good = |z: &Zips| {
+        z.keep("0.4.0", "0.4.0");
+        z.scan();
+        assert!(z.b.updates.has_kept_rows());
+    };
+    let ignored = |z: &Zips, what: &str| {
+        z.scan();
+        assert!(!z.b.updates.has_kept_rows() && z.b.updates.modules().is_empty(), "{what}");
+    };
+    good(&z);
+    // Edited after signing.
+    let manifest = std::fs::read_to_string(slot.join("latest.json")).unwrap();
+    write(&slot.join("latest.json"), &manifest.replace("Faster", "Slower"));
+    ignored(&z, "bad signature");
+    // Too big. Signed, so only the size cap refuses it.
+    let mut big = z.signed("0.4.0").0;
+    big.resize(verso_update::MAX_MANIFEST_BYTES + 1, b' ');
+    let comment = verso_update::trusted_comment(&v("0.4.0"), verso_update::Platform::Kindle);
+    let sig = minisign::sign(Some(&z.pk), &z.sk, &big[..], Some(&comment), Some("test")).unwrap().into_string();
+    std::fs::write(slot.join("latest.json"), &big).unwrap();
+    write(&slot.join("latest.json.minisig"), &sig);
+    ignored(&z, "too big");
+    // No signature file.
+    z.keep("0.4.0", "0.4.0");
+    std::fs::remove_file(slot.join("latest.json.minisig")).unwrap();
+    ignored(&z, "unsigned");
+    // Signed, but for another version than its folder.
+    z.keep("0.4.0", "0.5.0");
+    ignored(&z, "another version");
+    good(&z);
+}
+
+#[test]
+fn after_go_back_the_older_versions_slot_is_used() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.keep("0.2.0", "0.2.0");
+    z.keep("0.4.0", "0.4.0");
+    // Go back restored 0.2.0 (which has no fonts installed); both slots stay.
+    write(&z.path(launcher::PREVIOUS_PLAN), "verso-plan\t1\nversion\t0.4.0\nfrom\t0.2.0\n");
+    z.b.install("0.4.0", false, &[("app", &component_hash("app"))]);
+    z.scan();
+    assert!(z.b.updates.inner.lock().unwrap().kept.as_ref().is_some_and(|m| m.version == v("0.4.0")));
+    z.b.install("0.2.0", false, &[("app", &component_hash("app"))]);
+    z.b.updates.forget();
+    z.scan();
+    assert!(z.b.updates.inner.lock().unwrap().kept.as_ref().is_some_and(|m| m.version == v("0.2.0")));
+}
+
+#[test]
+fn hints_offer_nothing_from_the_kept_manifest_and_removal_works_offline_but_not_for_required_parts() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.4.0", false, &[("app", &component_hash("app")), ("fonts", &component_hash("fonts"))]);
+    z.keep("0.4.0", "0.4.0");
+    z.scan();
+    z.b.link.store(0, Ordering::Relaxed);
+    assert_eq!(rows(&z.b.updates), [("fonts".to_owned(), ModuleState::Installed)]);
+    // Installed or not, the kept rows never become a hint.
+    assert!(z.b.updates.offers().is_empty() && z.b.updates.offer("fonts").is_none());
+    z.b.install("0.4.0", false, &[("app", &component_hash("app"))]);
+    z.b.updates.forget();
+    assert_eq!(rows(&z.b.updates), [("fonts".to_owned(), ModuleState::Available)]);
+    let ids = |modules: Vec<Module>| modules.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert!(offered(z.b.updates.hint_rows(), true).is_empty(), "Install in Downloads, but no hint");
+    // A check on an up-to-date install puts fonts in the hints.
+    {
+        let mut only_fonts = Manifest::parse(MANIFEST).unwrap();
+        only_fonts.components.retain(|c| c.id == "fonts");
+        z.b.updates.lock().state.set_modules(&only_fonts);
+    }
+    assert_eq!(ids(offered(z.b.updates.hint_rows(), true)), ["fonts"]);
+    // Removal, offline, with no check ever made.
+    z.b.install("0.4.0", false, &[("app", &component_hash("app")), ("fonts", &component_hash("fonts"))]);
+    z.b.updates.forget();
+    let unknown = DownloadState::Failed(DownloadError::Module(ModuleRefusal::Unknown));
+    assert_eq!(z.b.run_job(Job::RemoveModule("app".into()), None), unknown, "required");
+    assert_eq!(z.b.run_job(Job::RemoveModule("nothing".into()), None), unknown);
+    assert_eq!(z.b.run_job(Job::RemoveModule("fonts".into()), None), DownloadState::Ready(v("0.4.0")));
+    assert!(z.b.server.paths().is_empty(), "no network");
 }

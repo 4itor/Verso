@@ -81,10 +81,12 @@ impl DownloadsScreen {
         updates.scan_files(&waker);
         // Every time: the list may predate this release (a state.json from
         // an older build has none) or the newest one. Not while a file
-        // offer waits and Wi-Fi is off: that would turn it on (Automatic
-        // mode) and block installing from the file.
+        // offer waits (or a kept manifest supplies the rows) and Wi-Fi is
+        // off: that would turn it on (Automatic mode) and block installing
+        // from the file.
         let wifi_on = store.wifi().status().state == Some(crate::platform::wifi::State::On);
-        if wifi_on || updates.status().file.as_ref().is_none_or(|f| f.offer().is_none()) {
+        let file_offer = updates.status().file.as_ref().is_some_and(|f| f.offer().is_some());
+        if should_check(wifi_on, file_offer, updates.has_kept_rows()) {
             updates.check_now(&waker);
         }
         let mut this = Self {
@@ -466,6 +468,12 @@ pub(super) fn fit_samples(
         .collect()
 }
 
+/// Whether opening Downloads asks for a check: always with Wi-Fi on, and
+/// with it off only when no file offer or kept manifest can supply the rows.
+fn should_check(wifi_on: bool, file_offer: bool, kept_rows: bool) -> bool {
+    wifi_on || !(file_offer || kept_rows)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -498,5 +506,13 @@ mod tests {
             Action::Push(next) => assert_eq!(next.name(), "Get dictionaries"),
             _ => panic!("tapping the Get dictionaries row should push GetDictionaries"),
         }
+    }
+
+    #[test]
+    fn opening_offline_checks_only_without_a_file_offer_or_kept_manifest() {
+        assert!(should_check(true, true, true));
+        assert!(!should_check(false, false, true));
+        assert!(!should_check(false, true, false));
+        assert!(should_check(false, false, false));
     }
 }

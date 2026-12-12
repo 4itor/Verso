@@ -200,13 +200,14 @@ impl Updates {
     }
 
     /// Stages module `id`'s removal: no network, only a plan. The module
-    /// must be one the last verified manifest offers, so a required
-    /// component is never removed.
+    /// must be an optional one the last verified manifest or the kept
+    /// release offers, so a required component is never removed.
     fn stage_removal(&self, id: &str, report: &mut dyn FnMut(Step) -> bool) -> Result<Staged, DownloadError> {
         self.ensure_read()?;
         let (installed, offered) = {
             let inner = self.lock();
-            (inner.installed.clone().flatten(), inner.state.modules.iter().any(|m| m.id == id))
+            let kept = inner.kept.as_ref().is_some_and(|m| m.component(id).is_some_and(|c| !c.required));
+            (inner.installed.clone().flatten(), kept || inner.state.modules.iter().any(|m| m.id == id))
         };
         if !offered {
             return Err(DownloadError::Module(ModuleRefusal::Unknown));

@@ -385,10 +385,11 @@ impl UpdateScreen {
         }
     }
 
-    /// A module's description from the last check, else its id.
-    fn module_name<'a>(&'a self, id: &'a str) -> &'a str {
-        let module = self.status.state.modules.iter().find(|m| m.id == id);
-        module.map(|m| m.description.as_str()).filter(|d| !d.is_empty()).unwrap_or(id)
+    /// A module's description from the list Downloads shows, else its id.
+    fn module_name(&self, id: &str) -> String {
+        let modules = self.updates.modules();
+        let module = modules.iter().find(|(m, _)| m.id == id);
+        module.map(|(m, _)| m.description.as_str()).filter(|d| !d.is_empty()).unwrap_or(id).to_owned()
     }
 
     fn sync_buttons(&mut self) {

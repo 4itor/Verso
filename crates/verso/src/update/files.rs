@@ -7,6 +7,11 @@
 //! are the same as the last one's reuses its result, so opening Settings
 //! doesn't open the zips again. Nothing is saved: file offers live in memory.
 //!
+//! Every scan also reads and verifies the installed version's kept release
+//! manifest into `Inner::kept` (none if it is missing, unsigned, too big or
+//! another version's). Downloads' rows and `stage_removal` read it; hints
+//! (`Updates::offers`) never do, they stay on the last check.
+//!
 //! Before each scan the worker settles the files an update used. Staging
 //! from files writes `from-files.json` (the staged components' hashes and
 //! the files used, by folder key, bare name, size and time). Once
@@ -236,10 +241,24 @@ impl Updates {
             found
         });
         let offer = (found != Found::default()).then(|| Arc::new(FileOffer { found }));
-        let mut inner = self.inner.lock_unpoisoned();
-        if inner.file.as_deref() == offer.as_deref() {
+        let kept = match self.read_release(&installed.as_ref().map_or_else(|| self.app.clone(), |i| i.version.clone()))
+        {
+            Ok(manifest) => Some(Arc::new(manifest)),
+            Err(e) => {
+                log::info!("update files: no kept release: {e}");
+                None
+            }
+        };
+        // Only this worker writes them, so compare without holding the lock.
+        let (old_kept, old_file) = {
+            let inner = self.inner.lock_unpoisoned();
+            (inner.kept.clone(), inner.file.clone())
+        };
+        if old_kept == kept && old_file.as_deref() == offer.as_deref() {
             return settled;
         }
+        let mut inner = self.inner.lock_unpoisoned();
+        inner.kept = kept;
         inner.file = offer;
         self.bump();
         true
@@ -367,6 +386,21 @@ impl Updates {
             Ok(()) => log::info!("update files: deleted {}, installed", path.display()),
             Err(e) => log::warn!("update files: deleting {}: {e}", path.display()),
         }
+    }
+
+    /// The kept release of `version` (`release/<version>/`), read within the
+    /// size caps and verified: its signature, platform and version.
+    fn read_release(&self, version: &Version) -> Result<Manifest, String> {
+        let dir = self.paths.root.join(RELEASE_DIR).join(version.to_string());
+        let read =
+            |name: &str, max: usize| read_capped(&dir.join(name), max).map_err(|e| format!("reading {name}: {e}"));
+        let keys: Vec<&str> = self.source.keys.iter().map(String::as_str).collect();
+        let bytes = read("latest.json", verso_update::MAX_MANIFEST_BYTES)?;
+        let signature = String::from_utf8(read("latest.json.minisig", verso_update::MAX_SIGNATURE_BYTES)?)
+            .map_err(|e| e.to_string())?;
+        let manifest =
+            verso_update::verify_manifest(&bytes, &signature, &keys, self.paths.platform).map_err(|e| e.to_string())?;
+        if manifest.version == *version { Ok(manifest) } else { Err("another version".to_owned()) }
     }
 
     /// Removes the kept releases that neither the installed version nor

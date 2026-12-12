@@ -66,13 +66,43 @@ impl Updates {
         }
     }
 
-    /// Settings → Updates & downloads → Downloads: the last verified
-    /// manifest's modules and what can be done with each
-    /// (`State::module_states`).
+    /// Settings → Updates & downloads → Downloads: the modules and what can
+    /// be done with each (`State::module_states`). From the installed
+    /// version's kept release manifest while no newer online offer is
+    /// known, else from the last check's.
     pub fn modules(&self) -> Vec<(Module, ModuleState)> {
         let inner = self.lock();
         let installed = inner.installed.as_ref().and_then(Option::as_ref);
-        inner.state.module_states(installed, &self.app).into_iter().map(|(m, s)| (m.clone(), s)).collect()
+        match Self::kept(&inner) {
+            Some(manifest) => {
+                let mut kept = State::default();
+                kept.set_modules(manifest);
+                kept.module_states(installed, &self.app).into_iter().map(|(m, s)| (m.clone(), s)).collect()
+            }
+            None => Self::checked_modules(&inner, &self.app),
+        }
+    }
+
+    /// The kept manifest that supplies Downloads' rows: none when an online
+    /// offer is newer than the installed version.
+    fn kept(inner: &Inner) -> Option<&Manifest> {
+        let installed = inner.installed.as_ref().and_then(Option::as_ref)?;
+        inner
+            .kept
+            .as_deref()
+            .filter(|m| m.version == installed.version && inner.state.update(&installed.version).is_none())
+    }
+
+    /// The last check's modules, as Downloads shows them online.
+    fn checked_modules(inner: &Inner, app: &Version) -> Vec<(Module, ModuleState)> {
+        let installed = inner.installed.as_ref().and_then(Option::as_ref);
+        inner.state.module_states(installed, app).into_iter().map(|(m, s)| (m.clone(), s)).collect()
+    }
+
+    /// Whether a kept release manifest supplies Downloads' rows, so it needs
+    /// no check to show them.
+    pub fn has_kept_rows(&self) -> bool {
+        Self::kept(&self.lock()).is_some()
     }
 
     /// The modules a hint may offer: those Downloads shows as Install, when
@@ -80,7 +110,13 @@ impl Updates {
     /// Every hint where a download helps (the font list, Dictionaries, a
     /// lookup) goes through this or [`Updates::offer`].
     pub fn offers(&self) -> Vec<Module> {
-        offered(self.modules(), can_install())
+        offered(self.hint_rows(), can_install())
+    }
+
+    /// The rows hints draw on: only the last check, never the kept manifest,
+    /// whose parts may need a download the reader can't make.
+    pub(super) fn hint_rows(&self) -> Vec<(Module, ModuleState)> {
+        Self::checked_modules(&self.lock(), &self.app)
     }
 
     /// The module `id`, when a hint may offer it ([`Updates::offers`]).

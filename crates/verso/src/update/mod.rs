@@ -443,6 +443,9 @@ struct Inner {
     file: Option<Arc<FileOffer>>,
     /// The file "Later" was chosen for, until the next start.
     file_later: Option<files::Stamp>,
+    /// The installed version's kept release manifest, verified by the
+    /// `update-files` worker (`files.rs`); screens never read the disk.
+    kept: Option<Arc<Manifest>>,
     /// The `update-files` worker is deleting files an update used
     /// (`files.rs`): no download may start meanwhile.
     settling: bool,
@@ -554,6 +557,7 @@ impl Updates {
             saves: 0,
             file: None,
             file_later: None,
+            kept: None,
             settling: false,
         };
         let (cancel, awake) = (AtomicBool::new(false), AtomicBool::new(false));
