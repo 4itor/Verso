@@ -229,6 +229,10 @@ pub struct Store {
     dictionary_downloads_dir: PathBuf,
     /// Dictionary downloads, made on first use.
     dictionary_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::dictionary::downloads::Downloads>>>,
+    /// Catalogue downloads, made on first use. Stripped from worker clones
+    /// (`dictionary_context`, `library_worker`), as `dictionary_downloads` is.
+    #[allow(dead_code)] // the book sheet (Phase 10)
+    catalog_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::opds::downloads::Downloads>>>,
     pub(crate) dictionary_service:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::dictionary::worker::Service>>>,
     pub(crate) dictionary_folder_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -344,6 +348,7 @@ impl Store {
             wordforms,
             dictionary_downloads_dir,
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             selected_home: Default::default(),
             opened_leader: Default::default(),
             settings_saves: Default::default(),
@@ -498,6 +503,7 @@ impl Store {
         Self {
             dictionary_service: Default::default(),
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             sync: Default::default(),
             wifi: Default::default(),
             l10n_override: None,
@@ -512,6 +518,7 @@ impl Store {
         }
         let context = Self {
             dictionary_service: Default::default(),
+            catalog_downloads: Default::default(),
             library_worker: Default::default(),
             sync: Default::default(),
             wifi: Default::default(),
@@ -1027,6 +1034,11 @@ impl Store {
     pub fn dictionary_downloads(&self) -> std::sync::Arc<crate::dictionary::downloads::Downloads> {
         self.dictionary_downloads.get_or_init(|| crate::dictionary::downloads::Downloads::new(self)).clone()
     }
+    /// Catalogue book downloads and the `verso-opds-download` thread.
+    #[allow(dead_code)] // the book sheet (Phase 10)
+    pub fn catalog_downloads(&self) -> std::sync::Arc<crate::opds::downloads::Downloads> {
+        self.catalog_downloads.get_or_init(|| crate::opds::downloads::Downloads::new(self)).clone()
+    }
     pub fn updates(&self) -> std::sync::Arc<crate::update::Updates> {
         self.updates
             .get_or_init(|| {
@@ -1138,6 +1150,7 @@ impl Store {
             // Inside the test's own folder: tests run side by side.
             dictionary_downloads_dir: root.join("dictionary-downloads"),
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             root,
             selected_home: Default::default(),
             opened_leader: Default::default(),
