@@ -26,7 +26,7 @@ pub const MAX_ZIPS: usize = 8;
 /// At most this many part files are considered, newest first.
 pub const MAX_PART_FILES: usize = 32;
 /// A zip larger than this isn't a Verso release (they are about 13 MB).
-pub const MAX_ZIP_BYTES: u64 = 64 << 20;
+pub const MAX_ZIP_BYTES: u64 = 256 << 20;
 /// Looking for a zip64 record reads this much of the end of the file.
 const TAIL_BYTES: u64 = (64 << 10) + 42;
 /// Reading the two embedded entries may read this much more: stored data is

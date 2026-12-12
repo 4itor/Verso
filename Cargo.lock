@@ -3054,6 +3054,7 @@ dependencies = [
  "libc",
  "log",
  "md-5",
+ "minisign",
  "mupdf-sys",
  "pulldown-cmark",
  "qrcode",

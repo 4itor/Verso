@@ -34,7 +34,7 @@ const VERSION_MM: f32 = 6.0;
 pub(super) fn summary(s: &Settings, store: &Store) -> String {
     let l10n = store.l10n();
     let status = store.updates().status();
-    if let Some(offer) = status.update() {
+    if let Some((offer, _)) = status.update() {
         return l10n.fmt("updates-summary-available", &[("version", offer.version.to_string().into())]);
     }
     let check = l10n.t(if s.check_updates { "updates-summary-auto" } else { "updates-summary-manual" });
@@ -84,6 +84,12 @@ impl UpdatesPage {
             whats_new_sheet: None,
             relabel_at: Cell::new(None),
         }
+    }
+
+    /// The page was opened (not just searched): look for update files.
+    pub(super) fn opened(self) -> Self {
+        self.updates.scan_files(&self.env.waker);
+        self
     }
 
     /// "Checked today at 14:02" becomes "yesterday" at midnight: the next
@@ -162,7 +168,7 @@ impl UpdatesPage {
     }
 
     fn open_offer(&mut self, cx: &EventCx) {
-        if let Some(offer) = self.status.update() {
+        if let Some((offer, _)) = self.status.update() {
             self.offer = Some(OfferSheet::new(cx.theme, cx.screen, offer.clone(), cx.l10n));
         }
     }
@@ -270,7 +276,7 @@ impl Page for UpdatesPage {
 
     fn custom_height(&self, id: RowId, w: i32, t: &Theme, text: &mut TextRenderer) -> i32 {
         match (id, self.status.update()) {
-            ("update_card", Some(offer)) => {
+            ("update_card", Some((offer, _))) => {
                 self.card(t, text, Rect::new(0, 0, w, 0), offer, self.env.store.l10n()).card.h
             }
             _ => t.mm(VERSION_MM),
@@ -279,7 +285,7 @@ impl Page for UpdatesPage {
 
     fn draw_custom(&mut self, id: RowId, rect: Rect, cx: &mut DrawCx) {
         let t = cx.theme;
-        match (id, self.status.update().cloned()) {
+        match (id, self.status.update().map(|(offer, _)| offer.clone())) {
             ("update_card", Some(offer)) => {
                 let card = self.card(t, cx.text, rect, &offer, cx.l10n);
                 if self.card_press.is_down() {

@@ -78,9 +78,15 @@ impl DownloadsScreen {
         let mut top = TopBar::new(l10n.t("downloads-title"), true);
         top.place(screen, t);
         let content = screen.split_top(t.top_bar).1.inset(t.margin);
+        updates.scan_files(&waker);
         // Every time: the list may predate this release (a state.json from
-        // an older build has none) or the newest one.
-        updates.check_now(&waker);
+        // an older build has none) or the newest one. Not while a file
+        // offer waits and Wi-Fi is off: that would turn it on (Automatic
+        // mode) and block installing from the file.
+        let wifi_on = store.wifi().status().state == Some(crate::platform::wifi::State::On);
+        if wifi_on || updates.status().file.as_ref().is_none_or(|f| f.offer().is_none()) {
+            updates.check_now(&waker);
+        }
         let mut this = Self {
             top,
             store,
@@ -232,7 +238,7 @@ impl Screen for DownloadsScreen {
         let t = cx.theme;
         self.top.draw(cx);
         self.draw_dict_row(cx);
-        if let Some(offer) = self.status.update() {
+        if let Some((offer, _)) = self.status.update() {
             let (title, note) = self.behind.split_top(t.mm(7.0));
             cx.line(&cx.l10n.t("downloads-update-first"), t.button, title, HAlign::Left);
             let text = cx.l10n.fmt("downloads-update-first-note", &[("version", offer.version.to_string().into())]);

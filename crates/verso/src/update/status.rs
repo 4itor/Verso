@@ -3,16 +3,43 @@
 use super::*;
 
 impl Status {
-    /// The update Home tells about: none once it was skipped, or "Later"
-    /// was chosen since the last check.
-    pub fn notice(&self) -> Option<&Offer> {
-        self.state.notice(&self.current)
+    /// The update Home tells about, with where it comes from: none once it
+    /// was skipped, or "Later" was chosen (online: since the last check; a
+    /// file: until the next start or another file).
+    pub fn notice(&self) -> Option<(&Offer, OfferSource)> {
+        let online = self.state.notice(&self.current);
+        let file = self.file_offer().filter(|(o, _)| !self.state.is_skipped(&o.version) && !self.file_later);
+        newer(online, file)
     }
 
     /// An update newer than the installed version, even if skipped or
     /// postponed: the dot on the Settings icon, and Settings' Update button.
-    pub fn update(&self) -> Option<&Offer> {
-        self.state.update(&self.current)
+    pub fn update(&self) -> Option<(&Offer, OfferSource)> {
+        newer(self.state.update(&self.current), self.file_offer())
+    }
+
+    /// The file offer, if newer than the installed version, and whether it's blocked.
+    fn file_offer(&self) -> Option<(&Offer, bool)> {
+        let file = self.file.as_deref()?;
+        file.offer().filter(|o| o.version > self.current).map(|o| (o, file.blocked()))
+    }
+}
+
+/// The newer of an online and a file offer (`blocked`: the file waits for a
+/// part file). On a tie the file wins, nothing needs downloading, unless it's
+/// blocked.
+fn newer<'a>(online: Option<&'a Offer>, file: Option<(&'a Offer, bool)>) -> Option<(&'a Offer, OfferSource)> {
+    match (online, file) {
+        (Some(on), Some((off, blocked))) => {
+            if off.version > on.version || off.version == on.version && !blocked {
+                Some((off, OfferSource::File))
+            } else {
+                Some((on, OfferSource::Online))
+            }
+        }
+        (Some(on), None) => Some((on, OfferSource::Online)),
+        (None, Some((off, _))) => Some((off, OfferSource::File)),
+        (None, None) => None,
     }
 }
 
@@ -27,6 +54,8 @@ impl Updates {
             dev: installed.is_none_or(|i| i.dev),
             problem: inner.problem.clone(),
             download: inner.download.clone(),
+            file: inner.file.clone(),
+            file_later: inner.file.as_ref().zip(inner.file_later.as_ref()).is_some_and(|(f, s)| f.is(s)),
             cancelling: inner.downloading && self.cancel.load(Ordering::Relaxed),
             revision: self.revision(),
         }
@@ -71,14 +100,26 @@ impl Updates {
         inner.running && !inner.downloading
     }
 
-    /// "Later" on the update sheet: hides Home's notice until the next
-    /// successful check.
-    pub fn postpone(&self) {
+    /// "Later" on the sheet offering `version`: hides every notice of that
+    /// version or older, so the other source can't show it again. An online
+    /// offer stays hidden until the next successful check; a file, until the
+    /// next start or another file.
+    pub fn postpone(&self, version: &Version) {
         let now = (self.device.clock)();
         let mut inner = self.lock();
-        inner.state.postpone(now);
+        let installed = inner.installed.as_ref().and_then(Option::as_ref);
+        let current = installed.map_or_else(|| self.app.clone(), |i| i.version.clone());
+        if let Some(file) = inner.file.as_ref().filter(|f| f.offer().is_some_and(|o| o.version <= *version)) {
+            inner.file_later = file.stamp();
+        }
+        let online = inner.state.update(&current).is_some_and(|o| o.version <= *version);
+        if online {
+            inner.state.postpone(now);
+        }
         self.bump();
-        self.save_later(inner);
+        if online {
+            self.save_later(inner);
+        }
     }
 
     /// "Skip this version": hides Home's notice until a newer version.

@@ -188,7 +188,7 @@ impl OfferSheet {
     /// Carries out Later or Skip.
     pub fn apply(&self, event: &OfferEvent, updates: &Updates) {
         match event {
-            OfferEvent::Later => updates.postpone(),
+            OfferEvent::Later => updates.postpone(&self.offer.version),
             OfferEvent::Skip => updates.skip(&self.offer.version),
             OfferEvent::Close | OfferEvent::Update => {}
         }
@@ -794,7 +794,7 @@ pub(super) fn fit_samples(
         notes: vec![("10.12.3".parse().unwrap(), "Faster page turns.\n\n- Dictionary fixes.\n"); n],
     };
     let updates = Arc::new(Updates::new(
-        update::Paths { root: "/nonexistent".into() },
+        update::Paths::at("/nonexistent".into(), verso_update::Platform::Kindle),
         update::Source::configured(),
         test_keeper(),
     ));
@@ -875,8 +875,11 @@ mod tests {
         use std::time::Instant;
 
         let root = tempfile::tempdir().unwrap();
-        let updates =
-            Arc::new(Updates::new(update::Paths { root: root.path().to_owned() }, Source::configured(), test_keeper()));
+        let updates = Arc::new(Updates::new(
+            update::Paths::at(root.path().to_owned(), verso_update::Platform::Kindle),
+            Source::configured(),
+            test_keeper(),
+        ));
         let t = Theme::for_dpi(300);
         let screen = Rect::new(0, 0, 1272, 1696);
         let version: Version = "0.3.0".parse().unwrap();

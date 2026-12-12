@@ -405,7 +405,7 @@ impl Books {
         }
         let status = self.updates.status();
         self.update_revision = status.revision;
-        let notice = status.notice().cloned();
+        let notice = status.notice().map(|(offer, _)| offer.clone());
         let dot = status.update().is_some();
         if notice != self.notice || dot != self.update_dot {
             self.notice = notice;

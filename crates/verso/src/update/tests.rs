@@ -96,7 +96,8 @@ fn bench_with(server: Server, keeper: Option<Arc<Keeper>>) -> Bench {
         free_space: Box::new(move |_| Ok(space.load(Ordering::Relaxed))),
         wifi: keeper,
     };
-    let mut updates = Updates::with(Paths { root: root.path().to_owned() }, source, v("0.1.0"), device);
+    let mut updates =
+        Updates::with(Paths::at(root.path().to_owned(), verso_update::Platform::Kindle), source, v("0.1.0"), device);
     let short = Duration::from_millis(500);
     updates.timeouts = Timeouts {
         connect: short,
@@ -929,4 +930,207 @@ fn hints_offer_only_modules_downloads_would_install() {
     let ids = |launcher| offered(modules.clone(), launcher).into_iter().map(|m| m.id).collect::<Vec<_>>();
     assert_eq!(ids(true), ["fonts-serif"]);
     assert!(ids(false).is_empty(), "no launcher to install it");
+}
+
+/// A bench also trusting a key made for the run, with release zips to drop in its
+/// storage root. The app is 0.3.0, so the fixture's optional `fonts` applies.
+struct Zips {
+    b: Bench,
+    pk: minisign::PublicKey,
+    sk: minisign::SecretKey,
+}
+
+fn zips(server: Server) -> Zips {
+    let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
+    let mut b = bench(server);
+    let updates = Arc::get_mut(&mut b.updates).unwrap();
+    updates.source.keys.push(pair.pk.to_box().unwrap().into_string());
+    updates.app = v("0.3.0");
+    Zips { b, pk: pair.pk, sk: pair.sk }
+}
+
+impl Zips {
+    /// `verso-<version>.zip` in the root, with the fixture manifest at
+    /// `version` signed by the run's key; returns its path.
+    fn zip(&self, version: &str) -> PathBuf {
+        let mut manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
+        manifest["version"] = version.into();
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let comment = verso_update::trusted_comment(&v(version), verso_update::Platform::Kindle);
+        let sig = minisign::sign(Some(&self.pk), &self.sk, &manifest[..], Some(&comment), Some("test"))
+            .unwrap()
+            .into_string();
+        let path = self.b.root.path().join(format!("verso-{version}.zip"));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let name = format!("verso/update/release/{version}/latest.json");
+        for (name, bytes) in [(name.clone(), manifest), (format!("{name}.minisig"), sig.into_bytes())] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, &bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    fn scan(&self) -> bool {
+        self.b.updates.scan_once()
+    }
+}
+
+#[test]
+fn drops_follow_the_platform_and_where_the_root_is() {
+    use verso_update::Platform::{Kindle, Kobo};
+    let drops = |platform, root: &str| {
+        Paths::drops(platform, Path::new(root))
+            .into_iter()
+            .map(|(k, p)| (k, p.display().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let top = |p: &str| vec![("top", p.to_owned())];
+    assert_eq!(drops(Kindle, "/mnt/us"), [("top", "/mnt/us".into()), ("documents", "/mnt/us/documents".into())]);
+    assert_eq!(drops(Kobo, "/mnt/onboard/.adds"), top("/mnt/onboard"), "the drive, not .adds");
+    assert_eq!(drops(Kobo, "/tmp/preset"), top("/tmp/preset"), "a root not named .adds is the drive");
+    assert_eq!(drops(Kobo, ".adds"), top("."), "a bare .adds has no parent folder to name");
+}
+
+#[test]
+fn a_file_offer_wins_a_tie_unless_blocked_and_the_newer_offer_wins() {
+    // (zip version, a stale `fonts` installed, which offer Home tells about)
+    let cases = [
+        ("0.4.0", false, "0.4.0", OfferSource::File),
+        ("0.3.0", false, "0.3.0", OfferSource::File),
+        ("0.2.0", false, "0.3.0", OfferSource::Online),
+        // Fonts changed and installed, but no file for them: blocked, so it loses the tie.
+        ("0.3.0", true, "0.3.0", OfferSource::Online),
+        ("0.4.0", true, "0.4.0", OfferSource::File),
+    ];
+    for (zip, fonts, version, source) in cases {
+        let z = zips(serve(MANIFEST, SIG));
+        z.b.install("0.1.0", false, if fonts { &[("fonts", "stale")] } else { &[] });
+        z.zip(zip);
+        assert!(z.b.check(true) && z.scan());
+        let status = z.b.updates.status();
+        let (offer, from) = status.notice().unwrap();
+        assert_eq!((offer.version.to_string().as_str(), from), (version, source), "{zip} fonts {fonts}");
+        assert_eq!(status.update().map(|(o, s)| (o.version.clone(), s)), Some((v(version), source)));
+    }
+}
+
+#[test]
+fn later_hides_a_file_offer_until_the_next_start_or_another_file() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    let first = z.zip("0.3.0");
+    assert!(z.scan());
+    assert!(z.b.updates.status().notice().is_some());
+    z.b.updates.postpone(&v("0.3.0"));
+    let status = z.b.updates.status();
+    assert!(status.notice().is_none() && status.update().is_some(), "hidden, the dot stays");
+    assert!(!z.b.root.path().join(check::STATE_PATH).exists(), "a file's Later isn't saved");
+    // The next start: a new Updates reads the same files.
+    let device = Device {
+        link: Box::new(|| Ok(Link::Off)),
+        clock: Box::new(|| START),
+        kept_awake: Box::new(|| Ok(false)),
+        keep_awake: Box::new(|_| Ok(())),
+        free_space: Box::new(|_| Ok(1 << 40)),
+        wifi: None,
+    };
+    let paths = Paths::at(z.b.root.path().to_owned(), verso_update::Platform::Kindle);
+    let restarted = Updates::with(paths, z.b.updates.source.clone(), v("0.3.0"), device);
+    assert!(restarted.scan_once() && restarted.status().notice().is_some());
+    // Another file brings it back.
+    std::fs::remove_file(first).unwrap();
+    z.zip("0.4.0");
+    assert!(z.scan());
+    assert!(z.b.updates.status().notice().is_some());
+}
+
+#[test]
+fn later_hides_every_source_of_the_version() {
+    // A file and an online offer of one version; with fonts stale the file is blocked and Online shows.
+    for (zip, fonts) in [("0.3.0", false), ("0.3.0", true)] {
+        let z = zips(serve(MANIFEST, SIG));
+        z.b.install("0.1.0", false, if fonts { &[("fonts", "stale")] } else { &[] });
+        z.zip(zip);
+        assert!(z.b.check(true) && z.scan());
+        let shown = z.b.updates.status().notice().map(|(o, s)| (o.version.clone(), s)).unwrap();
+        z.b.updates.postpone(&shown.0);
+        let status = z.b.updates.status();
+        assert!(status.notice().is_none(), "{zip} fonts {fonts}: shown {shown:?}");
+        assert!(status.update().is_some(), "the dot stays");
+    }
+}
+
+#[test]
+fn later_for_a_file_leaves_a_newer_online_offer() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.2.0");
+    assert!(z.b.check(true) && z.scan());
+    z.b.updates.postpone(&v("0.2.0"));
+    let status = z.b.updates.status();
+    assert_eq!(status.notice().map(|(o, s)| (o.version.clone(), s)), Some((v("0.3.0"), OfferSource::Online)));
+}
+
+#[test]
+fn a_scan_and_the_start_up_check_both_run() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.3.0");
+    let waker = Waker::new(|| {});
+    z.b.updates.scan_files(&waker);
+    z.b.updates.check_on_start(&waker, None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let status = z.b.updates.status();
+        if status.file.is_some() && status.state.checked.is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("not both done: {:?}", z.b.updates.status());
+}
+
+#[test]
+fn an_unchanged_scan_keeps_the_revision() {
+    let z = zips(serve(MANIFEST, SIG));
+    assert!(!z.scan(), "nothing there");
+    z.zip("0.3.0");
+    assert!(z.scan());
+    let revision = z.b.updates.revision();
+    assert!(!z.scan());
+    assert_eq!(z.b.updates.revision(), revision);
+    z.zip("0.4.0");
+    assert!(z.scan());
+    assert!(z.b.updates.revision() > revision);
+}
+
+#[test]
+fn skip_hides_a_file_offer_until_a_newer_zip() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    let first = z.zip("0.3.0");
+    assert!(z.scan());
+    z.b.updates.skip(&v("0.3.0"));
+    let status = z.b.updates.status();
+    assert!(status.notice().is_none() && status.update().is_some(), "hidden, the dot stays");
+    std::fs::remove_file(first).unwrap();
+    z.zip("0.4.0");
+    assert!(z.scan());
+    assert!(z.b.updates.status().notice().is_some());
+}
+
+#[test]
+fn a_scan_after_the_install_changed_reads_the_zips_again() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    z.zip("0.3.0");
+    assert!(z.b.check(true) && z.scan());
+    assert!(z.b.updates.status().file.is_some_and(|f| f.offer().is_some()));
+    // Same files, but 0.3.0 is installed now: the zip is nothing new.
+    let mut inner = z.b.updates.inner.lock().unwrap();
+    inner.installed.as_mut().unwrap().as_mut().unwrap().version = v("0.3.0");
+    drop(inner);
+    assert!(z.scan());
+    assert!(z.b.updates.status().file.is_none_or(|f| f.offer().is_none()));
 }

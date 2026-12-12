@@ -76,6 +76,8 @@ unic-langid = "0.9.6"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Tests sign release zips with a key made for the run.
+minisign = "0.11"
 # Tests write small word-form packs with the builder.
 verso-wordforms = { path = "../verso-wordforms", features = ["build"] }
 # Tests build dictionary packs with the builder.

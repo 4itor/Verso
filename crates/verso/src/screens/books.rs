@@ -568,7 +568,7 @@ impl Books {
             reader_path: None,
             generation: 0,
             engine_error: None,
-            notice: update_status.notice().cloned(),
+            notice: update_status.notice().map(|(offer, _)| offer.clone()),
             update_dot: update_status.update().is_some(),
             update_revision: update_status.revision,
             updates,
