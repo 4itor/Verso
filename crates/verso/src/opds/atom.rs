@@ -16,6 +16,14 @@ use std::path::Path;
 
 /// The most bytes of one feed body.
 pub const FEED_LIMIT: u64 = 4 * 1024 * 1024;
+/// The most bytes of one resolved URL, or of one `xml:base` value: a
+/// longer link is dropped (and a longer base ignored), keeping one
+/// long base from being copied into every href.
+const URL_LIMIT: usize = 8 * 1024;
+/// The most bytes of URLs retained across one feed; over this the
+/// feed is rejected, bounding the memory a feed can pin however its
+/// bases repeat.
+const URLS_LIMIT: usize = 4 * 1024 * 1024;
 /// Deeper nesting than any real feed has (the plan's XML cap).
 const DEPTH_LIMIT: usize = 64;
 /// The most elements one feed may have (the plan's XML cap).
@@ -84,6 +92,7 @@ struct EntryDraft {
     id: String,
     title: String,
     authors: Vec<String>,
+    series: Option<String>,
     summary: Option<String>,
     language: Option<String>,
     cover: Option<String>,
@@ -126,7 +135,7 @@ impl EntryDraft {
             title: self.title,
             authors: self.authors,
             summary: self.summary,
-            series: None,
+            series: self.series,
             language: self.language,
             cover: self.cover,
             thumbnail: self.thumbnail,
@@ -143,11 +152,15 @@ enum Capture {
     EntryId,
     EntryTitle,
     AuthorName,
+    Series,
     Language,
     Total,
     PerPage,
     StartIndex,
     SummaryText,
+    /// A `text/html` (or `html`) content's markup, serialised like
+    /// XHTML: the elements are real HTML, not escaped text.
+    SummaryHtml,
     SummaryXhtml,
 }
 
@@ -173,6 +186,16 @@ struct Walker {
     /// while inside an entry (kept so its nested markup isn't mistaken
     /// for fields), or of feed-level `content` outside an entry.
     skip_depth: Option<usize>,
+    /// Bytes of URLs retained in the feed so far (see `URLS_LIMIT`).
+    urls_retained: usize,
+    /// A `content` summary held until the entry closes: an explicit
+    /// `<summary>` anywhere in the entry outranks it, wherever each
+    /// appears.
+    content_help: Option<String>,
+    content_text: Option<String>,
+    /// The live summary capture came from a `<content>`, so its text
+    /// is a fallback, not a summary of record.
+    capture_from_content: bool,
 }
 
 fn local_name(name: &[u8]) -> String {
@@ -191,9 +214,10 @@ fn feed_encoding(bytes: &[u8], charset: Option<&str>) -> &'static Encoding {
     // The declaration is ASCII-compatible in every encoding a feed
     // plausibly arrives in; scan only the `<?xml …?>` prolog, as lossy
     // text (a comment mentioning "encoding" must not be mistaken for it).
-    let head = cap_bytes(&String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]), 1024).to_ascii_lowercase();
-    let head = head.trim_start().strip_prefix("<?xml").unwrap_or(&head);
-    let head = head.split("?>").next().unwrap_or(head);
+    // Anything that does not open with the declaration has none to read.
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let Some(head) = text.trim_start().strip_prefix("<?xml") else { return UTF_8 };
+    let head = head.split("?>").next().unwrap_or(head).to_ascii_lowercase();
     if let Some(at) = head.find("encoding") {
         let rest = head[at + "encoding".len()..].trim_start();
         let rest = rest.strip_prefix('=').map(str::trim_start).unwrap_or("");
@@ -224,19 +248,38 @@ fn attr_raw<'a>(e: &'a BytesStart<'a>, decoder: quick_xml::encoding::Decoder, ke
         .map(|v| v.into_owned())
 }
 
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// Escapes `text` for HTML, stopping once `limit` bytes are out: a
+/// summary of nothing but `&` would otherwise grow fivefold before
+/// the HTML is capped.
+fn escape_html_capped(text: &str, limit: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(limit));
     for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
+        let escaped = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => "",
+        };
+        if escaped.is_empty() {
+            if out.len() + c.len_utf8() > limit {
+                break;
+            }
+            out.push(c);
+        } else {
+            if out.len() + escaped.len() > limit {
+                break;
+            }
+            out.push_str(escaped);
         }
     }
     out
+}
+
+/// Bytes a serialisation may still gain before it outgrows a summary.
+fn html_room(current: usize) -> usize {
+    SUMMARY_LIMIT.saturating_sub(current)
 }
 
 /// One element serialised back to HTML, the way `dictionary::html_blocks`
@@ -252,7 +295,7 @@ fn serialise_open(name: &str, e: &BytesStart<'_>, decoder: quick_xml::encoding::
         out.push(' ');
         out.push_str(&key);
         out.push_str("=\"");
-        out.push_str(&escape_html(&value));
+        out.push_str(&escape_html_capped(&value, SUMMARY_LIMIT));
         out.push('"');
     }
     if empty {
@@ -279,6 +322,10 @@ impl Walker {
             xhtml: String::new(),
             summary_kind: SummaryKind::Text,
             skip_depth: None,
+            urls_retained: 0,
+            content_help: None,
+            content_text: None,
+            capture_from_content: false,
         }
     }
 
@@ -286,17 +333,33 @@ impl Walker {
         self.entry_depth.is_some()
     }
 
-    fn resolve(&self, href: &str) -> Option<String> {
-        self.base.resolve(href)
+    /// One retained URL, rejected when it passes either cap: the
+    /// per-URL one drops just the link, the cumulative one rejects
+    /// the whole feed (a long `xml:base` repeated into every href is
+    /// the shape that gets there).
+    fn retain(&mut self, url: &str) -> Result<bool> {
+        if url.len() > URL_LIMIT {
+            return Ok(false);
+        }
+        self.urls_retained += url.len();
+        ensure!(self.urls_retained <= URLS_LIMIT, "feed's URLs are too large");
+        Ok(true)
     }
 
-    /// The current `xml:base` for a link about to be read: the element's
-    /// own `xml:base` takes effect for its attributes.
-    fn resolve_with(&self, xml_base: Option<&str>, href: &str) -> Option<String> {
-        match xml_base {
-            Some(b) => super::url::resolve(self.base.current(), b).and_then(|r| super::url::resolve(&r, href)),
-            None => self.resolve(href),
-        }
+    /// Whether the element at `depth` is a direct child of the entry
+    /// (stack depth `entry_depth + 1`): only direct children supply
+    /// entry fields and links, so a nested source's `<id>` or `<link>`
+    /// cannot overwrite the entry's own. An `<author>`'s `<name>` is
+    /// the one sanctioned grandchild.
+    fn direct_child(&self, depth: usize) -> bool {
+        self.entry_depth.is_some_and(|entry| depth == entry + 1)
+    }
+
+    /// Whether an element inside a serialised summary or a
+    /// `text/html` content should be serialised rather than read as
+    /// feed structure.
+    fn serialising(&self) -> bool {
+        self.in_entry() && matches!(self.capture, Capture::SummaryXhtml | Capture::SummaryHtml)
     }
 
     fn start_capture(&mut self, capture: Capture, depth: usize) {
@@ -304,6 +367,9 @@ impl Walker {
         self.capture_depth = depth;
         self.text.clear();
         self.xhtml.clear();
+        // Only the `<content>` branch sets this, just before starting
+        // its capture; every other capture is a summary of record.
+        self.capture_from_content = false;
     }
 
     fn on_start(
@@ -314,57 +380,108 @@ impl Walker {
         empty: bool,
     ) -> Result<()> {
         let depth = self.stack.len(); // index this element will occupy
-        let xml_base = attr_raw(e, decoder, b"xml:base");
+        // An overlong `xml:base` is ignored, never pushed: retained
+        // into every resolved href it would multiply one attribute's
+        // bytes across the feed (see `URL_LIMIT`).
+        let xml_base = attr_raw(e, decoder, b"xml:base").filter(|b| b.len() <= URL_LIMIT);
         let pushed = xml_base.is_some();
         if let Some(b) = &xml_base {
             self.base.push(b);
         }
         self.bases.push(pushed);
+        // Every element below records exactly one stack slot (or, for
+        // an empty element, one already-popped `bases` entry): the
+        // push/pop bookkeeping stays balanced however the element is
+        // treated, so no path needs to undo it.
+        macro_rules! enter {
+            () => {
+                if !empty {
+                    self.stack.push(name.to_owned());
+                }
+            };
+        }
 
-        // Inside an XHTML summary: serialise, don't interpret.
-        if self.capture == Capture::SummaryXhtml && self.in_entry() {
-            if !empty {
-                self.stack.push(name.to_owned());
+        // Inside a serialised summary or `text/html` content:
+        // serialise, don't interpret, and never let the output pass
+        // the summary cap.
+        if self.serialising() {
+            enter!();
+            if self.xhtml.len() < SUMMARY_LIMIT {
+                self.xhtml.push_str(&serialise_open(name, e, decoder, empty));
             }
-            self.xhtml.push_str(&serialise_open(name, e, decoder, empty));
+            if empty {
+                self.bases.pop();
+                if pushed {
+                    self.base.pop();
+                }
+            }
             return Ok(());
         }
-        // Inside a non-summary `content` (Kavita's file type): swallow.
+        // Inside a skipped `content` (Kavita's file type, a content
+        // already outranked by a summary): swallow, balanced.
         if self.skip_depth.is_some() && self.in_entry() {
-            if !empty {
-                self.stack.push(name.to_owned());
+            enter!();
+            if empty {
+                self.bases.pop();
+                if pushed {
+                    self.base.pop();
+                }
             }
             return Ok(());
+        }
+
+        let direct = self.direct_child(depth);
+        macro_rules! capture {
+            ($kind:expr) => {{
+                self.start_capture($kind, depth);
+                enter!();
+                if empty {
+                    self.close_capture();
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
+                }
+            }};
         }
 
         match name {
-            "entry" if depth == 1 && self.entry_depth.is_none() => {
+            "entry" if depth == 1 && self.entry_depth.is_none() && self.capture == Capture::None => {
                 self.entry_depth = Some(depth);
                 self.draft = Some(EntryDraft::default());
-                if !empty {
-                    self.stack.push(name.to_owned());
-                } else {
-                    self.finish_entry();
+                enter!();
+                if empty {
+                    self.finish_entry()?;
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
                 }
                 return Ok(());
             }
-            "title" if depth == 1 => self.start_capture(Capture::FeedTitle, depth),
+            "title" if depth == 1 && self.capture == Capture::None => capture!(Capture::FeedTitle),
             "title"
-                if self.in_entry()
-                    && self.draft.as_ref().is_some_and(|d| d.title.is_empty())
-                    && self.capture == Capture::None =>
+                if direct
+                    && self.capture == Capture::None
+                    && self.draft.as_ref().is_some_and(|d| d.title.is_empty()) =>
             {
-                self.start_capture(Capture::EntryTitle, depth)
+                capture!(Capture::EntryTitle)
             }
-            "id" if self.in_entry() => self.start_capture(Capture::EntryId, depth),
-            "name" if self.in_entry() && self.stack.get(depth.wrapping_sub(1)).is_some_and(|n| n == "author") => {
-                self.start_capture(Capture::AuthorName, depth)
+            "id" if direct && self.capture == Capture::None => capture!(Capture::EntryId),
+            "name"
+                if self.in_entry()
+                    && self.capture == Capture::None
+                    && self.direct_child(depth - 1)
+                    && self.stack.get(depth.wrapping_sub(1)).is_some_and(|n| n == "author") =>
+            {
+                capture!(Capture::AuthorName)
             }
-            "language" if self.in_entry() => self.start_capture(Capture::Language, depth),
-            "totalResults" if depth == 1 => self.start_capture(Capture::Total, depth),
-            "itemsPerPage" if depth == 1 => self.start_capture(Capture::PerPage, depth),
-            "startIndex" if depth == 1 => self.start_capture(Capture::StartIndex, depth),
-            "summary" if self.in_entry() => {
+            "language" if direct && self.capture == Capture::None => capture!(Capture::Language),
+            "series" if direct && self.capture == Capture::None => capture!(Capture::Series),
+            "totalResults" if depth == 1 => capture!(Capture::Total),
+            "itemsPerPage" if depth == 1 => capture!(Capture::PerPage),
+            "startIndex" if depth == 1 => capture!(Capture::StartIndex),
+            "summary" if direct => {
                 let ty = attr(e, decoder, "type").unwrap_or_default();
                 // A `rel`-less absent type is text; a `text/html` type is
                 // HTML (COPS writes book summaries that way).
@@ -375,73 +492,117 @@ impl Walker {
                     "xhtml" => SummaryKind::Xhtml,
                     _ => SummaryKind::Other,
                 };
-                if self.summary_kind == SummaryKind::Xhtml {
-                    self.start_capture(Capture::SummaryXhtml, depth);
-                } else {
-                    self.start_capture(Capture::SummaryText, depth);
+                match self.summary_kind {
+                    SummaryKind::Xhtml => capture!(Capture::SummaryXhtml),
+                    // An `html` summary's markup arrives escaped in
+                    // the text; it is read as `SummaryText` and kept
+                    // as HTML at close. Its child elements (a bare
+                    // `<p>` in a malformed feed) are swallowed below
+                    // via `skip_depth` bookkeeping at the end.
+                    _ => capture!(Capture::SummaryText),
                 }
             }
-            "content" if self.in_entry() => {
+            "content" if direct => {
                 // Kavita writes the MIME type here; Gutenberg writes the
                 // book's summary as XHTML content with no `<summary>`.
-                // A content is a summary only when no summary was read.
-                let already = self.draft.as_ref().is_some_and(|d| d.summary.is_some());
+                // COPS writes `text/html` content whose markup is real
+                // XML, serialised back to HTML like XHTML. A content
+                // only ever fills the summary slot (`content_text` /
+                // `content_help` at close, `summary` when no explicit
+                // one exists), and an explicit `<summary>` in the
+                // entry always outranks it.
                 let ty = attr(e, decoder, "type").unwrap_or_default();
-                if !already && ty.trim().eq_ignore_ascii_case("xhtml") {
+                let ty = ty.trim();
+                if ty.eq_ignore_ascii_case("xhtml") {
                     self.summary_kind = SummaryKind::Xhtml;
-                    self.start_capture(Capture::SummaryXhtml, depth);
-                } else if !already
-                    && (ty.trim().eq_ignore_ascii_case("html") || ty.trim().eq_ignore_ascii_case("text/html"))
-                {
+                    capture!(Capture::SummaryXhtml);
+                    // Set after `start_capture` (which clears it): the
+                    // capture is a fallback, not a summary of record.
+                    self.capture_from_content = true;
+                } else if ty.eq_ignore_ascii_case("html") || ty.eq_ignore_ascii_case("text/html") {
                     self.summary_kind = SummaryKind::Html;
-                    self.start_capture(Capture::SummaryText, depth);
-                } else if !already && ty.trim().eq_ignore_ascii_case("text") && !ty.trim().is_empty() {
+                    capture!(Capture::SummaryHtml);
+                    self.capture_from_content = true;
+                } else if ty.is_empty() || ty.eq_ignore_ascii_case("text") {
                     // A `text` content is a fallback only if it doesn't
                     // look like Kavita's MIME type; handled at close.
                     self.summary_kind = SummaryKind::Text;
-                    self.start_capture(Capture::SummaryText, depth);
-                } else if !already && ty.trim().is_empty() {
-                    self.summary_kind = SummaryKind::Text;
-                    self.start_capture(Capture::SummaryText, depth);
-                } else {
+                    capture!(Capture::SummaryText);
+                    self.capture_from_content = true;
+                } else if ty.contains('/') {
+                    // A MIME type (Kavita's file type): not a summary.
                     self.skip_depth = Some(depth);
+                    enter!();
+                    if empty {
+                        self.skip_depth = None;
+                        self.bases.pop();
+                        if pushed {
+                            self.base.pop();
+                        }
+                    }
+                } else {
+                    // An unknown type: kept as escaped text fallback.
+                    self.summary_kind = SummaryKind::Other;
+                    capture!(Capture::SummaryText);
+                    self.capture_from_content = true;
                 }
             }
             "content" if !self.in_entry() => {
                 self.skip_depth = Some(depth);
-            }
-            "link" => {
-                let link = read_link(e, decoder);
+                enter!();
                 if empty {
-                    self.apply_link(link, xml_base.as_deref(), true);
-                } else {
-                    self.pending_link = Some(PendingLink { link, depth });
+                    self.skip_depth = None;
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
                 }
             }
-            "indirectAcquisition" if self.pending_link.is_some() => {
+            // Only direct-child links supply feed or entry links: a
+            // nested source's `<link>` is not the entry's.
+            "link" if self.capture == Capture::None && (direct || (!self.in_entry() && depth == 1)) => {
+                let link = read_link(e, decoder);
+                if empty {
+                    // The element's own `xml:base` was pushed once
+                    // above and is on the stack now: resolve against
+                    // it (no second application).
+                    self.apply_link(link)?;
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
+                } else {
+                    self.pending_link = Some(PendingLink { link, depth });
+                    self.stack.push(name.to_owned());
+                }
+            }
+            "indirectAcquisition"
+                if self.capture == Capture::None
+                    && self.pending_link.as_ref().is_some_and(|p| p.depth + 1 == depth) =>
+            {
                 if let Some(pending) = &mut self.pending_link {
                     pending.link.indirect = true;
                     if let Some(t) = attr(e, decoder, "type") {
                         pending.link.indirect_type = Some(t);
                     }
                 }
+                enter!();
+                if empty {
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
+                }
             }
-            _ => {}
-        }
-        if !empty {
-            self.stack.push(name.to_owned());
-        } else {
-            // An empty-element capture (e.g. `<title/>`) closes at once.
-            if self.capture != Capture::None && self.capture_depth == depth {
-                self.close_capture();
+            _ => {
+                enter!();
+                if empty {
+                    self.bases.pop();
+                    if pushed {
+                        self.base.pop();
+                    }
+                }
             }
-            if self.skip_depth == Some(depth) {
-                self.skip_depth = None;
-            }
-            if pushed {
-                self.base.pop();
-            }
-            self.bases.pop();
         }
         Ok(())
     }
@@ -449,8 +610,13 @@ impl Walker {
     fn on_end(&mut self, name: &str) -> Result<()> {
         let depth = self.stack.len().saturating_sub(1);
         let pushed = self.bases.pop().unwrap_or(false);
-        if self.capture == Capture::SummaryXhtml && self.in_entry() && self.capture_depth < depth {
-            self.xhtml.push_str(&format!("</{}>", name.to_ascii_lowercase()));
+        if self.serialising() && self.capture_depth < depth {
+            // quick-xml reports an empty element once (`Empty`, no
+            // following End), so every end seen here closes an open
+            // that was serialised as an open tag.
+            if self.xhtml.len() < SUMMARY_LIMIT {
+                self.xhtml.push_str(&format!("</{}>", name.to_ascii_lowercase()));
+            }
             self.stack.pop();
             if pushed {
                 self.base.pop();
@@ -469,15 +635,15 @@ impl Walker {
         }
         if self.pending_link.as_ref().is_some_and(|p| p.depth == depth) {
             let pending = self.pending_link.take().unwrap();
-            // The link's own xml:base has been popped? No: it is popped
-            // below at element close; resolve now while still pushed.
-            self.apply_link_inner(pending.link, None);
+            // The link's own `xml:base` is still on the stack here;
+            // it is popped below at element close.
+            self.apply_link(pending.link)?;
         }
         if self.skip_depth == Some(depth) {
             self.skip_depth = None;
         }
         if self.entry_depth == Some(depth) && name == "entry" {
-            self.finish_entry();
+            self.finish_entry()?;
         }
         self.stack.pop();
         if pushed {
@@ -488,13 +654,21 @@ impl Walker {
 
     fn on_text(&mut self, text: &str) {
         match self.capture {
-            Capture::SummaryXhtml if self.in_entry() => {
-                self.xhtml.push_str(&escape_html(text));
+            Capture::SummaryXhtml | Capture::SummaryHtml if self.in_entry() => {
+                let room = html_room(self.xhtml.len());
+                if room > 0 {
+                    self.xhtml.push_str(&escape_html_capped(text, room));
+                }
             }
             Capture::None => {}
+            // Field text is capped at collection time so a huge
+            // element cannot grow the buffer without bound; the
+            // summary's escaping is capped the same way below.
             _ => {
-                if self.text.len() < SUMMARY_LIMIT * 2 {
-                    self.text.push_str(text);
+                let remaining = (SUMMARY_LIMIT * 2).saturating_sub(self.text.len());
+                if remaining > 0 {
+                    let take = cap_bytes(text, text.len().min(remaining));
+                    self.text.push_str(take);
                 }
             }
         }
@@ -531,6 +705,16 @@ impl Walker {
                     d.authors.push(name);
                 }
             }
+            Capture::Series => {
+                if let Some(d) = &mut self.draft
+                    && d.series.is_none()
+                {
+                    let series = cap_field(&self.text.clone(), FIELD_LIMIT);
+                    if !series.is_empty() {
+                        d.series = Some(series);
+                    }
+                }
+            }
             Capture::Language => {
                 if let Some(d) = &mut self.draft
                     && d.language.is_none()
@@ -544,29 +728,53 @@ impl Walker {
             Capture::Total => self.feed.total = self.text.trim().parse().ok(),
             Capture::PerPage => self.feed.per_page = self.text.trim().parse().ok(),
             Capture::StartIndex => self.feed.start_index = self.text.trim().parse().ok(),
-            Capture::SummaryText | Capture::SummaryXhtml => {
-                let raw =
-                    if capture == Capture::SummaryXhtml { std::mem::take(&mut self.xhtml) } else { self.text.clone() };
-                let looks_like_mime = capture == Capture::SummaryText
-                    && self.summary_kind == SummaryKind::Text
-                    && format_for_mime(raw.trim()).is_some();
-                let html = match self.summary_kind {
-                    SummaryKind::Text | SummaryKind::Other => escape_html(&raw),
-                    SummaryKind::Html => raw,
-                    SummaryKind::Xhtml => raw,
+            Capture::SummaryText | Capture::SummaryHtml | Capture::SummaryXhtml => {
+                // A `<summary>`'s own markup fills the summary slot;
+                // a `<content>`'s goes to a fallback slot, so the
+                // explicit summary wins wherever it appears. Which of
+                // the two this capture was is recorded in
+                // `capture_from_content` when the capture starts.
+                let html: String = match capture {
+                    Capture::SummaryText => {
+                        let raw = self.text.clone();
+                        // Kavita's `content type="text"` holds the MIME
+                        // type, not a summary; drop a bare MIME type.
+                        let looks_like_mime = self.summary_kind == SummaryKind::Text
+                            && format_for_mime(raw.trim()).is_some()
+                            && !raw.trim().contains(' ');
+                        if looks_like_mime {
+                            String::new()
+                        } else {
+                            match self.summary_kind {
+                                SummaryKind::Text | SummaryKind::Other => escape_html_capped(&raw, SUMMARY_LIMIT),
+                                // An `html` summary arrives escaped;
+                                // the text as read is the HTML.
+                                _ => cap_bytes(&raw, SUMMARY_LIMIT).to_owned(),
+                            }
+                        }
+                    }
+                    Capture::SummaryHtml | Capture::SummaryXhtml => {
+                        cap_bytes(&std::mem::take(&mut self.xhtml), SUMMARY_LIMIT).to_owned()
+                    }
+                    _ => unreachable!(),
                 };
-                let html = cap_bytes(&html, SUMMARY_LIMIT).to_owned();
-                if let Some(d) = &mut self.draft
-                    && d.summary.is_none()
-                    && !html.is_empty()
-                {
-                    // Kavita's `content type="text"` holds the MIME type,
-                    // not a summary: it arrives before any real summary,
-                    // but a later `<summary>` still wins because this
-                    // check only fills an empty slot… except the MIME
-                    // text would fill it first. Drop a bare MIME type.
-                    if !looks_like_mime {
+                if !html.is_empty() {
+                    if self.capture_from_content {
+                        if capture == Capture::SummaryText {
+                            if self.content_text.is_none() {
+                                self.content_text = Some(html);
+                            }
+                        } else if self.content_help.is_none() {
+                            self.content_help = Some(html);
+                        }
+                    } else if let Some(d) = &mut self.draft
+                        && d.summary.is_none()
+                    {
                         d.summary = Some(html);
+                        // An explicit summary outranks every content
+                        // fallback, whenever each appeared.
+                        self.content_help = None;
+                        self.content_text = None;
                     }
                 }
             }
@@ -574,24 +782,32 @@ impl Walker {
         }
     }
 
-    fn finish_entry(&mut self) {
+    fn finish_entry(&mut self) -> Result<()> {
         self.entry_depth = None;
-        if let Some(draft) = self.draft.take() {
+        let help = self.content_help.take();
+        let text = self.content_text.take();
+        if let Some(mut draft) = self.draft.take() {
+            if draft.summary.is_none() {
+                draft.summary = help.or(text);
+            }
             if self.feed.entries.len() < ENTRY_LIMIT {
                 self.feed.entries.push(draft.finish());
             } else {
                 self.feed.truncated = true;
             }
         }
+        Ok(())
     }
 
-    fn apply_link(&mut self, link: Link, xml_base: Option<&str>, _empty: bool) {
-        self.apply_link_inner(link, xml_base);
-    }
-
-    fn apply_link_inner(&mut self, link: Link, xml_base: Option<&str>) {
-        let Some(href_raw) = link.href.as_deref().map(str::trim).filter(|h| !h.is_empty()) else { return };
-        let href = self.resolve_with(xml_base, href_raw).unwrap_or_else(|| href_raw.to_owned());
+    fn apply_link(&mut self, link: Link) -> Result<()> {
+        let Some(href_raw) = link.href.as_deref().map(str::trim).filter(|h| !h.is_empty()) else {
+            return Ok(());
+        };
+        // The element's own `xml:base`, when it has one, was pushed
+        // exactly once when the element opened (empty elements push
+        // before this runs), so resolving against the current base
+        // applies it once — never twice.
+        let Some(href) = self.base.resolve(href_raw) else { return Ok(()) };
         let rel = link.rel.as_deref().unwrap_or("").trim().to_owned();
         let ty = link.ty.unwrap_or_default();
 
@@ -599,27 +815,60 @@ impl Walker {
             // Feed-level links. `rel` may be absent (Atom's default is
             // "alternate"); such a link is none of these.
             match rel.as_str() {
-                "next" if self.feed.next.is_none() => self.feed.next = Some(href),
-                "previous" | "prev" if self.feed.previous.is_none() => self.feed.previous = Some(href),
-                "up" if self.feed.up.is_none() => self.feed.up = Some(href),
-                "start" if self.feed.start.is_none() => self.feed.start = Some(href),
+                "next" if self.feed.next.is_none() => {
+                    if self.retain(&href)? {
+                        self.feed.next = Some(href);
+                    }
+                }
+                "previous" | "prev" if self.feed.previous.is_none() => {
+                    if self.retain(&href)? {
+                        self.feed.previous = Some(href);
+                    }
+                }
+                "up" if self.feed.up.is_none() => {
+                    if self.retain(&href)? {
+                        self.feed.up = Some(href);
+                    }
+                }
+                "start" if self.feed.start.is_none() => {
+                    if self.retain(&href)? {
+                        self.feed.start = Some(href);
+                    }
+                }
                 "search" if self.feed.search.is_none() => {
                     let type_part = ty.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
                     if href.contains('{') {
-                        // An Atom search template, used directly.
-                        self.feed.search = Some(Search::Template(Template::new(&href)));
+                        // An Atom search template, used directly —
+                        // only when it is a usable template, so an
+                        // invalid or static one never blocks a later
+                        // valid search link.
+                        let template = Template::new(&href);
+                        if template.search_url("x").is_some() && self.retain(&href)? {
+                            self.feed.search = Some(Search::Template(template));
+                        }
                     } else if type_part.contains("opensearchdescription") {
-                        self.feed.search = Some(Search::Description(href));
+                        if self.retain(&href)? {
+                            self.feed.search = Some(Search::Description(href));
+                        }
                     } else if type_part.contains("atom") || type_part.is_empty() {
-                        self.feed.search = Some(Search::Template(Template::new(&href)));
+                        let template = Template::new(&href);
+                        if template.search_url("x").is_some() && self.retain(&href)? {
+                            self.feed.search = Some(Search::Template(template));
+                        }
                     }
                 }
                 _ => {}
             }
-            return;
+            return Ok(());
         }
 
-        let Some(draft) = &mut self.draft else { return };
+        // Retention is decided before the draft is borrowed: an
+        // overlong URL is dropped here, and the cumulative cap
+        // rejects the feed.
+        if !self.retain(&href)? {
+            return Ok(());
+        }
+        let Some(draft) = &mut self.draft else { return Ok(()) };
         // Covers: the thumbnail link is preferred for fetching, so both
         // are kept; the plain image goes to `cover`.
         if matches!(rel.as_str(), IMAGE | THUMBNAIL) {
@@ -628,15 +877,15 @@ impl Walker {
             } else if rel == THUMBNAIL && draft.thumbnail.is_none() {
                 draft.thumbnail = Some(href);
             }
-            return;
+            return Ok(());
         }
         if rel == COVER_REL && draft.cover.is_none() {
             draft.cover = Some(href);
-            return;
+            return Ok(());
         }
         if rel == THUMB_REL && draft.thumbnail.is_none() {
             draft.thumbnail = Some(href);
-            return;
+            return Ok(());
         }
 
         let access = access_for(&rel);
@@ -648,7 +897,7 @@ impl Walker {
             if draft.navigation.is_none() && draft.acquisitions.is_empty() {
                 draft.navigation = Some(href);
             }
-            return;
+            return Ok(());
         }
         // COPS and Calibre navigation entries carry no `rel` at all
         // (Atom's default `alternate`): an atom link with no acquisition
@@ -659,33 +908,30 @@ impl Walker {
             if draft.navigation.is_none() && draft.acquisitions.is_empty() {
                 draft.navigation = Some(href);
             }
-            return;
+            return Ok(());
         }
         if !is_acquisition_rel && !is_enclosure {
-            return;
+            return Ok(());
         }
 
         let access = access.unwrap_or(Access::Free);
-        let mime = ty.trim();
+        // MIME parameters never change the format, and an explicit
+        // undecided type never falls through to the inner one.
+        let mime_trimmed = ty.trim();
+        let mime = mime_trimmed.split(';').next().unwrap_or_default().trim();
         let kepub = is_kepub_mime(mime);
-        let format = if mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream") {
-            format_from_href(&href)
-        } else {
-            format_for_mime(mime)
-        };
+        let mime_missing_or_octet = mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream");
+        let format = if mime_missing_or_octet { format_from_href(&href) } else { format_for_mime(mime) };
         // An indirectAcquisition wraps the real file: the link's own
         // type is the outer one (`.acsm` for a licence file, whose
-        // children name the locked book inside). An outer type that is
-        // no book format can never be downloaded directly — Verso
-        // would fetch the licence, not the book — so it shows "Not
-        // available in Verso" however bookish the inner types are.
-        // With no explicit outer type the inner types decide instead.
-        let outer_is_book = format.is_some();
-        let inner_format =
-            link.indirect_type.as_deref().map(str::trim).filter(|t| !t.is_empty()).and_then(format_for_mime);
-        let mime_explicit = !(mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream"));
-        let indirect_bad = link.indirect && !outer_is_book && mime_explicit;
-        let format = if outer_is_book || mime_explicit { format } else { inner_format.or(format) };
+        // children name the locked book inside). Never infer the
+        // format from an inner type — the outer type alone decides,
+        // so an explicit non-book outer type (`.acsm`, `octet-stream`
+        // over a bookish href) is never downloadable however bookish
+        // the inner types are. Only a missing outer type lets the
+        // href's extension decide.
+        let _ = link.indirect_type.as_deref();
+        let indirect_bad = link.indirect && !mime.is_empty() && format.is_none();
         let access = if indirect_bad || access == Access::Other { Access::Other } else { access };
         draft.acquisitions.push(Acquisition {
             href,
@@ -695,6 +941,7 @@ impl Walker {
             title: link.title.as_ref().map(|t| cap_field(t, FIELD_LIMIT)).filter(|t| !t.is_empty()),
         });
         draft.kepub.push(kepub);
+        Ok(())
     }
 }
 
@@ -733,39 +980,11 @@ fn access_for(rel: &str) -> Option<Access> {
 fn format_from_href(href: &str) -> Option<BookFormat> {
     let path = href.split(['?', '#']).next().unwrap_or(href);
     let name = path.rsplit('/').next().unwrap_or(path);
-    // Percent-decode just enough for an extension check.
-    let mut decoded = String::with_capacity(name.len());
-    let mut bytes = name.bytes().peekable();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let h1 = bytes.next();
-            let h2 = bytes.next();
-            match (h1, h2) {
-                (Some(a), Some(c)) => match ((a as char).to_digit(16), (c as char).to_digit(16)) {
-                    (Some(x), Some(y)) => {
-                        decoded.push(char::from_digit(x * 16 + y, 16).map_or('%', |_| (x * 16 + y) as u8 as char))
-                    }
-                    _ => {
-                        decoded.push('%');
-                        if let Some(a) = h1 {
-                            decoded.push(a as char);
-                        }
-                        if let Some(c) = h2 {
-                            decoded.push(c as char);
-                        }
-                    }
-                },
-                (Some(a), None) => {
-                    decoded.push('%');
-                    decoded.push(a as char);
-                }
-                _ => decoded.push('%'),
-            }
-        } else {
-            decoded.push(b as char);
-        }
-    }
-    BookFormat::from_path(Path::new(&decoded))
+    // Percent-decode with the real decoder: an encoded dot (`%2E`) is
+    // still an extension separator, and decoding byte-wise would
+    // mangle anything non-ASCII on the way through.
+    let decoded = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+    BookFormat::from_path(Path::new(&*decoded))
 }
 
 /// Parses one OPDS 1 feed body. `final_url` is the URL after redirects,
@@ -789,7 +1008,10 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 nodes += 1;
-                ensure!(nodes <= NODES_LIMIT && walker.stack.len() <= DEPTH_LIMIT, "feed is too complex");
+                // An element at depth D occupies stack index D-1, so
+                // exactly DEPTH_LIMIT nested elements are allowed:
+                // the (DEPTH_LIMIT+1)-th is refused.
+                ensure!(nodes <= NODES_LIMIT && walker.stack.len() < DEPTH_LIMIT, "feed is too complex");
                 let name = local_name(e.name().as_ref());
                 if walker.stack.is_empty() {
                     ensure!(!root, "feed has more than one root");
@@ -828,7 +1050,7 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
     ensure!(root, "not a feed");
     ensure!(walker.stack.is_empty(), "unclosed feed");
     if let Some(pending) = walker.pending_link.take() {
-        walker.apply_link_inner(pending.link, None);
+        walker.apply_link(pending.link)?;
     }
     Ok(walker.feed)
 }
@@ -968,6 +1190,13 @@ mod tests {
         assert!(parse(&with_doctype, BASE, None).is_err());
         let deep = format!("<feed>{}</feed>", "<a>".repeat(DEPTH_LIMIT + 10));
         assert!(parse(deep.as_bytes(), BASE, None).is_err());
+        // Exactly DEPTH_LIMIT nested elements parse (balanced XML);
+        // one more fails.
+        fn nested(n: usize) -> String {
+            format!("<feed>{}{}</feed>", "<a>".repeat(n), "</a>".repeat(n))
+        }
+        assert!(parse(nested(DEPTH_LIMIT - 1).as_bytes(), BASE, None).is_ok(), "64 nested elements");
+        assert!(parse(nested(DEPTH_LIMIT).as_bytes(), BASE, None).is_err(), "65 nested elements");
     }
 
     #[test]
@@ -999,15 +1228,193 @@ mod tests {
 
     #[test]
     fn series_and_language_are_kept() {
-        // Series comes from the entry's own elements when a server sends
-        // them (Calibre-web puts it in the XHTML content); the model's
-        // series field is filled by later phases' parsers too.
+        // Series comes from the entry's own `<series>` element when a
+        // server sends one (Calibre-web puts it in the XHTML content,
+        // which stays in the summary text).
         let feed = parse_str(&feed_with(
-            r#"<entry><id>1</id><title>T</title><dcterms:language>en</dcterms:language><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry>"#,
+            r#"<entry><id>1</id><title>T</title><series>Example Series</series><dcterms:language>en</dcterms:language><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry><entry><id>2</id><title>U</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="c.epub"/></entry>"#,
         ));
         let book = only_book(&feed);
         assert_eq!(book.language.as_deref(), Some("en"));
-        assert_eq!(book.series, None);
+        assert_eq!(book.series.as_deref(), Some("Example Series"));
+        let plain = feed.entries.iter().find(|e| e.id == "2").expect("second entry");
+        assert_eq!(plain.series, None);
+    }
+
+    #[test]
+    fn overlong_url_and_base_are_dropped_not_retained() {
+        // A link whose resolved URL passes the per-URL cap is dropped
+        // (the raw href stays out of the model entirely).
+        let long_href = format!("{}.epub", "a".repeat(URL_LIMIT));
+        let feed = parse_str(&feed_with(&format!(
+            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="{long_href}"/><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="ok.epub"/></entry>"#
+        )));
+        let book = only_book(&feed);
+        assert_eq!(book.acquisitions().len(), 1, "{:?}", book.acquisitions());
+        assert!(book.acquisitions()[0].href.ends_with(".epub"));
+
+        // An overlong `xml:base` is ignored, so its bytes never reach
+        // the retained hrefs.
+        let long_base = "b".repeat(URL_LIMIT + 1);
+        let feed = parse_str(&feed_with(&format!(
+            r#"<entry xml:base="http://x/{long_base}"><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="book.epub"/></entry>"#
+        )));
+        let book = only_book(&feed);
+        assert_eq!(book.acquisitions()[0].href, "http://192.168.1.20:8080/book.epub");
+    }
+
+    #[test]
+    fn cumulative_retained_urls_reject_the_feed() {
+        // Many entries under one long (but individually legal) base:
+        // every resolved href repeats the base, and the cumulative
+        // cap rejects the feed rather than pinning it all.
+        let base_path = "c".repeat(URL_LIMIT - 64);
+        let mut entries = String::new();
+        let n = URLS_LIMIT / (URL_LIMIT - 10) + 2;
+        for i in 0..n {
+            entries.push_str(&format!(
+                r#"<entry xml:base="http://x/{base_path}"><id>{i}</id><title>T{i}</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b{i}.epub"/></entry>"#
+            ));
+        }
+        let body = feed_with(&entries);
+        assert!(parse(body.as_bytes(), BASE, None).is_err(), "cumulative URLs must reject");
+    }
+
+    #[test]
+    fn link_xml_base_applies_once() {
+        let feed = parse(
+            feed_with(
+                r#"<entry><id>1</id><title>T</title><link xml:base="sub/" rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="book.epub"/></entry>"#,
+            )
+            .as_bytes(),
+            "http://x/opds/",
+            None,
+        )
+        .unwrap();
+        let book = only_book(&feed);
+        assert_eq!(book.acquisitions()[0].href, "http://x/opds/sub/book.epub");
+    }
+
+    #[test]
+    fn nested_fields_do_not_overwrite_the_entry() {
+        // A nested source's `<id>`/`<title>`/`<link>` cannot overwrite
+        // the entry's own; a grandchild `<name>` under `<author>` and
+        // indirect nesting are still read, and skipped children of a
+        // swallowed content keep the stack balanced.
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>real-id</id><title>Real Title</title><source><id>nested-id</id><title>Nested Title</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="nested.epub"/></source><author><name>Real Author</name></author><wrap><author><name>Nested Author</name></author></wrap><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="real.epub"/></entry><entry><id>2</id><title>Second</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry>"#,
+        ));
+        let book = only_book(&feed);
+        assert_eq!(book.id, "real-id");
+        assert_eq!(book.title, "Real Title");
+        assert_eq!(book.authors, ["Real Author"]);
+        assert_eq!(book.acquisitions().len(), 1, "{:?}", book.acquisitions());
+        assert!(book.acquisitions()[0].href.ends_with("real.epub"), "{:?}", book.acquisitions());
+        assert_eq!(feed.entries.len(), 2);
+    }
+
+    #[test]
+    fn invalid_or_static_search_templates_are_ignored() {
+        // An invalid template and a static (non-template) search href
+        // must not block the later valid template.
+        let feed = parse_str(&feed_with(
+            r#"<link rel="search" href="/search/{searchTerms}+{unknown}"/><link rel="search" type="application/atom+xml" href="/static-search"/><link rel="search" href="/search/{searchTerms}"/><entry><id>1</id><title>S</title><link rel="subsection" href="sub"/></entry>"#,
+        ));
+        match &feed.search {
+            Some(Search::Template(t)) => assert_eq!(t.as_str(), "http://192.168.1.20:8080/search/{searchTerms}"),
+            other => panic!("search: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn text_html_content_keeps_its_markup_and_summary_wins() {
+        // COPS-style `text/html` content: nested markup and `<br/>`
+        // paragraph breaks survive into the HTML; an escaped-HTML
+        // content reads the same way.
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>1</id><title>Cops</title><content type="text/html"><strong>Series:</strong>Book<br /><p class="description">A collection.</p></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="a.epub"/></entry><entry><id>2</id><title>Escaped</title><content type="text">&lt;p&gt;Escaped break&lt;/p&gt;</content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry><entry><id>3</id><title>Priority</title><content type="text/html"><p>From content</p></content><summary type="text">Explicit summary</summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="c.epub"/></entry><entry><id>4</id><title>Priority2</title><summary type="text">Explicit first</summary><content type="text/html"><p>From content later</p></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="d.epub"/></entry>"#,
+        ));
+        let by_id: std::collections::HashMap<&str, &Entry> = feed.entries.iter().map(|e| (e.id.as_str(), e)).collect();
+        let cops = by_id["1"].summary.as_deref().expect("cops content");
+        assert!(cops.contains("<strong>Series:</strong>"), "{cops}");
+        assert!(cops.contains("Book<br"), "{cops}");
+        assert!(cops.contains("<p class=\"description\">A collection.</p>"), "{cops}");
+        // Escaped HTML in a `text` content stays escaped text.
+        assert_eq!(by_id["2"].summary.as_deref(), Some("&lt;p&gt;Escaped break&lt;/p&gt;"));
+        // An explicit `<summary>` outranks content in either order.
+        assert_eq!(by_id["3"].summary.as_deref(), Some("Explicit summary"));
+        assert_eq!(by_id["4"].summary.as_deref(), Some("Explicit first"));
+    }
+
+    #[test]
+    fn empty_elements_inside_serialised_summaries_stay_balanced() {
+        // An empty `<br/>` inside XHTML serialises once (no synthetic
+        // close), and an empty `<entry/>` after such a summary still
+        // finishes cleanly.
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>1</id><title>T</title><summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>One<br/>Two</p><p>Three<br/>Four</p></div></summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="a.epub"/></entry><entry/><entry><id>3</id><title>After</title><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="c.epub"/></entry>"#,
+        ));
+        assert_eq!(feed.entries.len(), 3);
+        let summary = feed.entries[0].summary.as_deref().expect("summary");
+        assert!(summary.contains("<p>One<br/>Two</p><p>Three<br/>Four</p>"), "{summary}");
+        assert!(!summary.contains("</br>"), "{summary}");
+        assert_eq!(feed.entries[1].title, "");
+    }
+
+    #[test]
+    fn only_a_real_declaration_supplies_the_encoding() {
+        // No declaration at all: UTF-8, so the windows-1251 bytes fail
+        // to decode as the Cyrillic title (no sniffing of comments or
+        // body text for "encoding").
+        let mut bytes = b"<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>".to_vec();
+        bytes.extend_from_slice(&[0xCA, 0xE0, 0xF2, 0xE0, 0xEB, 0xEE, 0xE3]);
+        bytes.extend_from_slice(b"</title><entry><id>1</id><title>Book</title></entry></feed>");
+        let feed = parse(&bytes, BASE, None).unwrap();
+        assert_ne!(feed.title, "Каталог", "no declaration, no windows-1251");
+
+        // A comment mentioning encoding is not a declaration.
+        let mut bytes =
+            b"<!-- encoding=\"windows-1251\" --><feed xmlns=\"http://www.w3.org/2005/Atom\"><title>".to_vec();
+        bytes.extend_from_slice(&[0xCA, 0xE0, 0xF2, 0xE0, 0xEB, 0xEE, 0xE3]);
+        bytes.extend_from_slice(b"</title><entry><id>1</id><title>Book</title></entry></feed>");
+        let feed = parse(&bytes, BASE, None).unwrap();
+        assert_ne!(feed.title, "Каталог", "a comment is not a declaration");
+    }
+
+    #[test]
+    fn indirect_inner_type_never_makes_a_file_downloadable() {
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/vnd.adobe.acsm+xml" href="book.acsm"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/octet-stream" href="licence.bin"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" href="plain.epub"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/epub+zip; charset=utf-8" href="params.epub"/></entry>"#,
+        ));
+        let book = only_book(&feed);
+        let got: Vec<_> =
+            book.acquisitions().iter().map(|a| (a.href.as_str(), a.format, a.access, a.downloadable())).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        // Explicit non-book outer type: never downloadable, whatever
+        // the inner type says, and access is Other.
+        assert_eq!(got[0].1, None);
+        assert_eq!(got[0].2, Access::Other);
+        assert!(!got[0].3, "{got:?}");
+        // An explicit octet-stream outer type is undecided on its own;
+        // with an indirect child it must not borrow the inner EPUB.
+        assert_eq!(got[1].1, None);
+        assert!(!got[1].3, "{got:?}");
+        // A missing outer type lets the href extension decide.
+        assert_eq!(got[2].1, Some(BookFormat::Epub));
+        assert!(got[2].3, "{got:?}");
+        // MIME parameters are ignored.
+        assert_eq!(got[3].1, Some(BookFormat::Epub));
+        assert!(got[3].3, "{got:?}");
+    }
+
+    #[test]
+    fn encoded_extension_fallback_decodes_the_dot() {
+        let feed = parse_str(&feed_with(
+            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" href="book%2Eepub"/><link rel="http://opds-spec.org/acquisition" type="application/octet-stream" href="tale%2Epdf"/></entry>"#,
+        ));
+        let book = only_book(&feed);
+        let formats: Vec<_> = book.acquisitions().iter().map(|a| a.format).collect();
+        assert_eq!(formats, [Some(BookFormat::Epub), Some(BookFormat::Pdf)], "{:?}", book.acquisitions());
     }
 
     fn fixture(name: &str) -> Vec<u8> {
