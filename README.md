@@ -101,11 +101,12 @@ model tested.
 **Optional alternatives:**
 
 - **KPM** (helpful on firmware 5.19.4+ if `.sh` items don't show up in the
-  library, or if you prefer a package manager): copy `verso-<version>.kpkg` to
-  the root of the Kindle over USB, eject, run
-  `;kpm install file:///mnt/us/verso-<version>.kpkg` in the Kindle search bar
-  (or `kpm install file:///mnt/us/verso-<version>.kpkg` over SSH / kterm), and
-  launch with `;kpm launch verso`.
+  library, or if you prefer a package manager): on Wi-Fi, type
+  `;kpm add-repo https://updates.verso-reader.app/kpm.json` and then
+  `;kpm install verso` in the Kindle search bar (leave out the `;` over SSH or
+  in kterm), and launch with `;kpm launch verso`. Without Wi-Fi, copy
+  `verso-<version>.kpkg` to the root of the Kindle over USB and run
+  `;kpm install file:///mnt/us/verso-<version>.kpkg` instead.
 - **KUAL:** if you already use KUAL, you can also start Verso from
   **KUAL → Verso → Start Verso** (included in the same zip).
 

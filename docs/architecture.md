@@ -298,8 +298,8 @@ pictures are in `sleep/`; prepared copies and the last shown are in
 - **Hosting:** `.github/workflows/updates-mirror.yml` copies each published
   GitHub Release to a public R2 bucket, `updates.verso-reader.app`: the
   Kindle's files at its root and the Kobo's under `kobo/`, archives first and
-  manifests last, so a manifest never names a missing file. Manifests and
-  catalogs are `no-cache`, archives immutable.
+  manifests last, so a manifest never names a missing file. Manifests,
+  catalogs and the KPM repository `kpm.json` are `no-cache`, archives immutable.
   Every build keeps the address it shipped with, so it can't move. The host isn't trusted (the manifest is signed), and the app has no
   GitHub fallback. `release.sh` publishes only plain versions as latest;
   pre-releases (`--prerelease`) never reach the mirror or devices.
