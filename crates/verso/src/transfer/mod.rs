@@ -13,6 +13,7 @@
 mod api;
 mod auth;
 mod books;
+mod catalogs;
 mod device;
 mod dictionaries;
 mod files;
@@ -37,6 +38,7 @@ use crate::store::Store;
 use api::{Api, Context};
 use auth::Auth;
 use books::Books;
+use catalogs::Catalogs;
 use dictionaries::Dictionaries;
 use files::Files;
 use progress_sync::ProgressSync;
@@ -113,6 +115,7 @@ pub enum SettingChange {
     DeepLKeySaved,
     DeepLKeyRemoved,
     TranslateProvider(crate::store::TranslateProvider),
+    Catalogs,
 }
 
 /// What the screen shows.
@@ -417,7 +420,8 @@ impl Session {
             self.dictionaries_changed.clone(),
         );
         let translate = Translate::new(self.store.clone(), activity.clone());
-        let progress_sync = ProgressSync::new(self.store.clone(), activity);
+        let progress_sync = ProgressSync::new(self.store.clone(), activity.clone());
+        let catalogs = Catalogs::new(self.store.clone(), activity);
         Context {
             port: self.device.listen.port(),
             names: Box::new(names),
@@ -429,6 +433,7 @@ impl Session {
             screenshots: Some(screenshots),
             translate: Some(translate),
             progress_sync: Some(progress_sync),
+            catalogs: Some(catalogs),
         }
     }
 

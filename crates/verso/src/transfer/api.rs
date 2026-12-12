@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::auth::{self, Auth, Login};
 use super::books::Books;
+use super::catalogs::Catalogs;
 use super::dictionaries::Dictionaries;
 use super::files::Files;
 use super::http::{Body, Method, Request, Response};
@@ -67,6 +68,8 @@ pub struct Context {
     pub translate: Option<Translate>,
     /// Settings tab's Sync handlers; None only in minimal unit tests.
     pub progress_sync: Option<ProgressSync>,
+    /// Settings tab's Catalogs handlers; None only in minimal unit tests.
+    pub catalogs: Option<Catalogs>,
 }
 
 pub struct Api {
@@ -206,6 +209,14 @@ impl Api {
             (Method::Put, "/api/translate") => self.translate().map_or_else(not_found, |t| t.update(body)),
             (Method::Get, "/api/sync") => self.progress_sync().map_or_else(not_found, |s| s.get()),
             (Method::Put, "/api/sync") => self.progress_sync().map_or_else(not_found, |s| s.update(body)),
+            (Method::Get, "/api/catalogs") => self.catalogs().map_or_else(not_found, |c| c.get()),
+            (Method::Put, "/api/catalogs") => self.catalogs().map_or_else(not_found, |c| c.update(body)),
+            (Method::Delete, "/api/catalogs") => {
+                self.catalogs().map_or_else(not_found, |c| match request.param("id") {
+                    Some(id) => c.delete(&id),
+                    None => err(400, "Which catalogue?"),
+                })
+            }
             _ => not_found(),
         }
     }
@@ -232,6 +243,10 @@ impl Api {
 
     fn progress_sync(&self) -> Option<&ProgressSync> {
         self.cx.progress_sync.as_ref()
+    }
+
+    fn catalogs(&self) -> Option<&Catalogs> {
+        self.cx.catalogs.as_ref()
     }
 
     fn login(&self, request: &Request, body: &mut Body<'_>) -> Response {
@@ -428,6 +443,7 @@ mod tests {
                     translate: None,
                     screenshots: None,
                     progress_sync: None,
+                    catalogs: None,
                 },
             )
             .with_l10n(l10n),

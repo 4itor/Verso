@@ -6,7 +6,8 @@
 //! [`MAX_CATALOG_URL_BYTES`] bytes, every other field of
 //! [`MAX_CATALOG_FIELD_BYTES`] bytes, and a read of 256 KiB. Passwords are
 //! plain text: Basic and Digest need the password itself, unlike kosync's
-//! MD5 key. The web app never sends a password back (Phase 12).
+//! MD5 key. The web app never sends a password back, only whether one is
+//! saved (`transfer::catalogs`).
 //!
 //! Writes go through [`Store::update_catalogs`], serialized like
 //! `update_settings`, and through `store::atomic_bytes`. A file that doesn't
@@ -21,7 +22,7 @@
 //! Wi-Fi transfer page — prunes through this one write.
 //!
 //! The readers and writers are exercised by this module's tests; the
-//! Settings and web-app callers land in later phases.
+//! Settings screen and the web app call them.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::{Store, atomic_bytes, set_aside};
 use crate::lock::MutexExt;

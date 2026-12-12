@@ -61,6 +61,7 @@ impl Env {
                 screenshots: Some(screenshots),
                 translate: None,
                 progress_sync: None,
+                catalogs: None,
             },
         ));
         let server = Server::start("127.0.0.1:0".parse().unwrap(), api, Timeouts::default()).unwrap();

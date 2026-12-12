@@ -12,7 +12,6 @@
 //! Everything saves through `Store::update_catalogs` /
 //! `update_settings`, so the web app's edits and these share one file.
 use std::borrow::Cow;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +19,7 @@ use crate::geom::Rect;
 use crate::i18n::L10n;
 use crate::lock::MutexExt;
 use crate::opds::client::{Auth, CatalogueClient, ClientError, is_plain_http};
+use crate::opds::presets::{PRESETS, Preset, new_catalog_id, preset_index, preset_name};
 use crate::platform::TextInput;
 use crate::platform::Waker;
 use crate::platform::wifi::{Hold, Link, Wait};
@@ -93,53 +93,6 @@ impl From<ClientError> for TestError {
     }
 }
 
-/// One preset a catalogue can be added from: its stored key, shown
-/// name, the address pattern its address field starts from, and the
-/// finished placeholder that hints at the shape. `<computer>` and
-/// `<server>` are where the reader types theirs. Kavita's key is part
-/// of its address, so it starts from nothing; Gutenberg and Standard
-/// Ebooks are finished addresses.
-#[derive(Clone, Copy)]
-struct Preset {
-    key: &'static str,
-    name: &'static str,
-    pattern: &'static str,
-    placeholder: &'static str,
-}
-
-const PRESETS: [Preset; 8] = [
-    Preset { key: "calibre", name: "Calibre", pattern: "http://", placeholder: "http://<computer>:8080/opds" },
-    Preset { key: "calibre-web", name: "calibre-web", pattern: "http://", placeholder: "http://<server>/opds" },
-    Preset { key: "cops", name: "COPS", pattern: "http://", placeholder: "http://<server>/feed.php" },
-    Preset { key: "kavita", name: "Kavita", pattern: "", placeholder: "http://<server>/api/opds/<key>" },
-    Preset { key: "komga", name: "Komga", pattern: "http://", placeholder: "http://<server>/opds/v1.2/catalog" },
-    Preset {
-        key: "gutenberg",
-        name: "Project Gutenberg",
-        pattern: "https://www.gutenberg.org/ebooks/search.opds/",
-        placeholder: "https://www.gutenberg.org/ebooks/search.opds/",
-    },
-    Preset {
-        key: "standard-ebooks",
-        name: "Standard Ebooks",
-        pattern: "https://standardebooks.org/feeds/opds",
-        placeholder: "https://standardebooks.org/feeds/opds",
-    },
-    Preset { key: "", name: "Other", pattern: "", placeholder: "https://…" },
-];
-
-fn preset_index(key: &str) -> usize {
-    PRESETS.iter().position(|p| p.key == key).unwrap_or(PRESETS.len() - 1)
-}
-
-fn preset_name(key: &str, l10n: L10n) -> String {
-    if key.is_empty() {
-        l10n.t("catalog-preset-other").into_owned()
-    } else {
-        PRESETS[preset_index(key)].name.to_owned()
-    }
-}
-
 /// The list row's value: "Calibre · http://…" — the address cut so a
 /// long Kavita key doesn't crowd the row. A catalogue at no address
 /// (a hand edit) reads as its preset's name.
@@ -192,17 +145,6 @@ fn folder_label(folder: &std::path::Path, roots: &[PathBuf]) -> String {
         }
     }
     crate::library::collections::name(folder)
-}
-
-/// A fresh catalogue id: random hex, so two catalogues added together
-/// never collide; a `/dev/urandom` failure falls back to the clock.
-fn new_catalog_id() -> String {
-    let mut bytes = [0u8; 8];
-    if std::fs::File::open("/dev/urandom").is_ok_and(|mut f| f.read_exact(&mut bytes).is_ok()) {
-        return bytes.iter().map(|b| format!("{b:02x}")).collect();
-    }
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("{nanos:x}")
 }
 
 /// The preset-filling address pattern: a scheme alone (`http://`) is
