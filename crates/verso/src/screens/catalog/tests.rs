@@ -725,7 +725,7 @@ fn rows_and_the_sheet_follow_the_download_status() {
     let status = downloads.status();
     assert_eq!(status.working.as_ref(), Some(&(key.clone(), Step::Preparing)));
     assert!(status.queued.is_empty(), "the claimed job left the queue");
-    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::Working(Step::Preparing));
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::Working(Step::Preparing, false));
     assert_eq!(
         page.list.rows[0].value.as_deref(),
         Some(crate::i18n::L10n::english().t("catalog-state-preparing").as_ref()),
@@ -754,7 +754,7 @@ fn rows_and_the_sheet_follow_the_download_status() {
     );
     assert_eq!(
         page.sheet.as_ref().unwrap().state,
-        BookState::Failed(DownloadError::Network(crate::update::CheckError::NoConnection))
+        BookState::Failed(DownloadError::Network(crate::update::CheckError::NoConnection), false)
     );
 
     // A recorded book reads In library on row and sheet: drive it
@@ -777,7 +777,7 @@ fn rows_and_the_sheet_follow_the_download_status() {
     };
     assert_eq!(
         BookState::from_status(&working, "home", "b1"),
-        BookState::Working(Step::Downloading { done: 40, total: 100 })
+        BookState::Working(Step::Downloading { done: 40, total: 100 }, false)
     );
 }
 
@@ -934,7 +934,10 @@ fn open_resolves_an_earlier_sessions_record_through_the_worker_index() {
     let open_rect = page.sheet.as_ref().unwrap().open_button.rect();
     let action = tap(&mut page, &t, open_rect);
     match action {
-        Action::OpenBook(book) => assert_eq!(*book, added, "the recorded book opens"),
+        Action::OpenBook(book) => {
+            assert_eq!(book.id, added.id, "the recorded book opens");
+            assert_eq!(book.path, added.path, "at the recorded book's path");
+        }
         _ => panic!("*Open* asks to open the recorded book"),
     }
 }
@@ -989,6 +992,343 @@ fn a_deleted_book_says_so_and_offers_download_again() {
     assert_eq!(sheet.note.as_deref(), Some("This book is no longer in the library"));
     assert!(!sheet.format_buttons.is_empty(), "*Download* is offered again");
     assert!(!sheet.open_button.enabled, "and *Open* is no longer offered");
+}
+
+/// A book downloaded *this session*, then deleted: the status still
+/// caches the Book `add_book` returned, and *Open* used to hand that
+/// straight to Books — which then found nothing there and popped
+/// back with a toast, the sheet never saying why and the stale
+/// record hiding every retry behind *In library*. Now the published
+/// index outranks the cache: *Open* turns the sheet to *Gone*, the
+/// record is forgotten, and a retry download runs and records afresh
+/// — its progress and its book showing, not the stale record.
+#[test]
+fn a_book_deleted_this_session_says_gone_forgets_and_retries() {
+    let server = open_server();
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (store, downloads, _library) = open_store(&catalog);
+    let mut page = open_page(store.clone(), &catalog, downloads.clone());
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    finish_download(&downloads, &catalog);
+    let added = status_book(&downloads);
+    // Deleted this session, and the worker's published index has
+    // caught up (the scan leaves it an unavailable tombstone): the
+    // cached session Book is now stale, and must not win.
+    std::fs::remove_file(&added.path).unwrap();
+    let worker = store.library_worker(crate::platform::Waker::new(|| {}));
+    worker.rescan();
+    let started = Instant::now();
+    loop {
+        let gone = worker
+            .current_nowait()
+            .is_some_and(|index| index.books.iter().find(|b| b.id == added.id).is_none_or(|b| !b.available));
+        if gone {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the rescan never dropped the book");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The sheet, same session, still carries the cached Book.
+    assert!(downloads.status().downloaded_book("home", "b1").is_some(), "the session book is cached");
+    let row = page.list.row_rect(0);
+    tap(&mut page, &t, row);
+    settle(&mut page, &t);
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::InLibrary);
+    let open_rect = page.sheet.as_ref().unwrap().open_button.rect();
+    let action = tap(&mut page, &t, open_rect);
+    assert!(matches!(action, Action::None), "*Open* on a gone book opens nothing, cache or no cache");
+    let sheet = page.sheet.as_ref().expect("the sheet stays open");
+    assert_eq!(sheet.state, BookState::Gone);
+    assert_eq!(sheet.note.as_deref(), Some("This book is no longer in the library"));
+    assert!(!sheet.format_buttons.is_empty(), "*Download* is offered again");
+
+    // The stale record is forgotten on the download thread: wait for
+    // it to land, then the retry runs. `finish_download` queues the
+    // EPUB again and waits for it to settle — before the fix the job
+    // was never refused, but its record (and the row's *In library*)
+    // hid the retry's state behind the old book.
+    let started = Instant::now();
+    loop {
+        if downloads.status().book("home", "b1").is_none() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the stale record was never forgotten");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    finish_download(&downloads, &catalog);
+    let readded = status_book(&downloads);
+    assert_eq!(readded.path, added.path, "the retry lands the book where it was");
+    background(&mut page, &t);
+    settle(&mut page, &t);
+    // The retry's record is live: the sheet reads In library again,
+    // with *Open* — off the new book, not the stale record.
+    assert_eq!(page.sheet.as_ref().unwrap().state, BookState::InLibrary, "the retry records afresh");
+}
+
+/// A server listing the same sample twice (two links, one *Sample*
+/// file) gets one *Sample* button, on the first of them — not two
+/// buttons saying the same thing, eating the column a full format
+/// needs on a small screen.
+#[test]
+fn duplicate_sample_links_get_one_sample_button() {
+    let l10n = crate::i18n::L10n::english();
+    let acq = |href: &str, format: BookFormat, access: Access| Acquisition {
+        href: href.into(),
+        format: Some(format),
+        length: None,
+        access,
+        title: None,
+    };
+    let entry = Entry {
+        id: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        summary: None,
+        series: None,
+        language: None,
+        cover: None,
+        thumbnail: None,
+        kind: EntryKind::Publication {
+            acquisitions: vec![
+                acq("http://x/book.epub", BookFormat::Epub, Access::Free),
+                acq("http://x/sample-a.epub", BookFormat::Epub, Access::Sample),
+                acq("http://x/sample-b.epub", BookFormat::Epub, Access::Sample),
+                acq("http://x/sample.pdf", BookFormat::Pdf, Access::Sample),
+            ],
+        },
+    };
+    let buttons = format_buttons(&entry, l10n);
+    let hrefs: Vec<&str> = buttons.iter().map(|b| entry.acquisitions()[b.acquisition].href.as_str()).collect();
+    assert_eq!(
+        hrefs,
+        ["http://x/book.epub", "http://x/sample-a.epub", "http://x/sample.pdf"],
+        "one *Sample* per format, on the first sample link"
+    );
+    assert!(buttons[1].sample && buttons[2].sample, "the two sample buttons are marked sample");
+}
+
+/// While a *sample* downloads, the sheet keeps offering the full
+///formats: downloading the sample must not hide *Download EPUB*
+/// behind its progress (the status keys by entry, so the sheet
+/// stamps the tapped acquisition sample itself). A full download,
+/// conversely, hides every format button as before.
+#[test]
+fn downloading_a_sample_still_offers_the_full_book() {
+    let l10n = crate::i18n::L10n::english();
+    let t = Theme::for_dpi(300);
+    let entry = Entry {
+        id: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        summary: Some("A summary.".into()),
+        series: None,
+        language: None,
+        cover: None,
+        thumbnail: None,
+        kind: EntryKind::Publication {
+            acquisitions: vec![
+                Acquisition {
+                    href: "http://x/book.epub".into(),
+                    format: Some(BookFormat::Epub),
+                    length: None,
+                    access: Access::Free,
+                    title: None,
+                },
+                Acquisition {
+                    href: "http://x/sample.epub".into(),
+                    format: Some(BookFormat::Epub),
+                    length: None,
+                    access: Access::Sample,
+                    title: None,
+                },
+            ],
+        },
+    };
+    let key = Key { catalog: "home".into(), entry: "b1".into() };
+
+    // Sample in flight (tapped, so stamped): state Working(sample),
+    // the *Sample* button itself gone, *Download EPUB* still there.
+    let status =
+        DlStatus { working: Some((key.clone(), Step::Downloading { done: 1, total: 2 })), ..Default::default() };
+    let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &status, None, false, l10n);
+    sheet.pending_acquisition = Some(1);
+    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, true), &status, &t, l10n);
+    assert_eq!(sheet.state, BookState::Working(Step::Downloading { done: 1, total: 2 }, true));
+    let offered: Vec<usize> = sheet.format_buttons.iter().map(|(_, a)| *a).collect();
+    assert_eq!(offered, [0], "*Download EPUB* stays offered while its sample downloads");
+
+    // A full download in flight: no format buttons, *Cancel* instead.
+    let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &status, None, false, l10n);
+    sheet.pending_acquisition = Some(0);
+    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, false), &status, &t, l10n);
+    assert!(sheet.format_buttons.is_empty(), "a full download hides the format buttons");
+    assert!(sheet.state.busy_full(), "and reads busy-full (progress with *Cancel*)");
+}
+
+/// On a small screen, a book offering many formats (and a sample)
+/// pages its button column: every format stays reachable inside the
+/// sheet, the first page filling what fits, *Next* reaching the
+/// last format — instead of the column running off the sheet's top
+/// and swallowing the note and the text.
+#[test]
+fn many_formats_page_within_a_small_screen() {
+    let l10n = crate::i18n::L10n::english();
+    // The smallest screen the fit sweeps use (`ui::fit::SCREENS`):
+    // 600x800 at 167 dpi, portrait.
+    let t = Theme::for_dpi(167);
+    let small = Rect { x: 0, y: 0, w: 600, h: 800 };
+    let mut acquisitions: Vec<Acquisition> = [
+        (BookFormat::Epub, Access::Free),
+        (BookFormat::Pdf, Access::Free),
+        (BookFormat::Comic, Access::Free),
+        (BookFormat::Fb2, Access::Free),
+        (BookFormat::Text, Access::Free),
+        (BookFormat::Markdown, Access::Free),
+        (BookFormat::Epub, Access::Sample),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (format, access))| Acquisition {
+        href: format!("http://x/book{i}"),
+        format: Some(format),
+        length: None,
+        access,
+        title: None,
+    })
+    .collect();
+    // The six formats are all Verso reads; a second set of duplicates
+    // (each bought/sampled again) would only dedup away, so the
+    // column is the six full formats plus the sample: seven buttons.
+    assert_eq!(acquisitions.len(), 7);
+    let entry = Entry {
+        id: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        summary: Some("A summary.".into()),
+        series: None,
+        language: None,
+        cover: None,
+        thumbnail: None,
+        kind: EntryKind::Publication { acquisitions: std::mem::take(&mut acquisitions) },
+    };
+    let mut sheet = BookSheet::new(&t, small, &entry, "home", &DlStatus::default(), None, false, l10n);
+    sheet.place(&t, l10n);
+    let content = sheet.sheet.content(&t);
+    assert!(sheet.buttons_paged, "seven buttons page on a small screen");
+    assert!(sheet.buttons_rect.y >= content.y, "the column starts inside the sheet, not above it");
+    assert!(sheet.note_rect.y >= content.y, "the note stands inside the sheet");
+    assert!(sheet.text_rect.h >= t.row, "the text keeps a strip");
+    let first_page: Vec<usize> = sheet.format_buttons.iter().map(|(_, a)| *a).collect();
+    assert!(!first_page.is_empty() && first_page.contains(&0), "EPUB leads the first page");
+    // Page through every page: together they reach all seven buttons.
+    let pages = (7 + first_page.len() - 1) / first_page.len();
+    let mut reached: Vec<usize> = first_page.clone();
+    for _ in 1..pages {
+        let next = sheet.pager_row.as_ref().map(|(_, n)| n.rect()).expect("the pager row is placed");
+        // A button needs its Down before its Tap (as `tap` sends).
+        let _ = sheet.on_gesture(&Gesture::Down(next.center()));
+        let choice = sheet.on_gesture(&Gesture::Tap(next.center()));
+        assert!(matches!(choice, Some(SheetChoice::Repage)), "the next arrow pages the column");
+        sheet.place(&t, l10n);
+        reached.extend(sheet.format_buttons.iter().map(|(_, a)| *a));
+    }
+    reached.sort_unstable();
+    assert_eq!(reached, [0, 1, 2, 3, 4, 5, 6], "every format (and the sample) is reachable by paging");
+    assert!(
+        sheet.buttons_rect.y >= content.y && sheet.buttons_rect.bottom() <= content.bottom(),
+        "the column stays in the sheet"
+    );
+}
+
+/// The cover slot is reserved for exactly as long as the sheet has a
+/// cover to show: a linked cover (still fetching, or failed) keeps
+/// its placeholder space and the text beside it; a book with no
+/// cover link reserves nothing and the text takes the full width —
+/// the failure of a fetch never jumps the text back.
+#[test]
+fn the_cover_slot_is_reserved_only_for_a_linked_cover() {
+    let l10n = crate::i18n::L10n::english();
+    let t = Theme::for_dpi(300);
+    let mut entry = Entry {
+        id: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        summary: Some("A summary.".into()),
+        series: None,
+        language: None,
+        cover: Some("http://x/cover.png".into()),
+        thumbnail: None,
+        kind: EntryKind::Publication {
+            acquisitions: vec![Acquisition {
+                href: "http://x/book.epub".into(),
+                format: Some(BookFormat::Epub),
+                length: None,
+                access: Access::Free,
+                title: None,
+            }],
+        },
+    };
+    // Linked, still fetching (or failed): placeholder space reserved,
+    // text narrowed beside it.
+    let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &DlStatus::default(), None, true, l10n);
+    sheet.place(&t, l10n);
+    let narrow = sheet.text_rect.w;
+    sheet.pending_cover = false;
+    sheet.place(&t, l10n);
+    assert_eq!(sheet.text_rect.w, narrow, "a failed cover keeps the reserved slot (no jump)");
+    assert!(sheet.cover_rect.w > 0 && sheet.cover_rect.h > 0, "the placeholder box is placed");
+
+    // No cover link at all: nothing reserved, text full width.
+    entry.cover = None;
+    let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &DlStatus::default(), None, false, l10n);
+    sheet.place(&t, l10n);
+    assert_eq!(sheet.text_rect.w, sheet.sheet.content(&t).w, "no cover link: the text takes the full width");
+    assert!(sheet.text_rect.w > narrow, "and wider than beside a cover");
+}
+
+/// A book with no summary shows its details alone — no *Loading…*
+/// stands in for a summary that was never there (the feed arrives
+/// whole; nothing here is still loading).
+#[test]
+fn a_missing_summary_never_shows_loading() {
+    let l10n = crate::i18n::L10n::english();
+    let t = Theme::for_dpi(300);
+    let entry = Entry {
+        id: "b1".into(),
+        title: "The Book".into(),
+        authors: vec!["An Author".into()],
+        summary: None,
+        series: None,
+        language: None,
+        cover: None,
+        thumbnail: None,
+        kind: EntryKind::Publication {
+            acquisitions: vec![Acquisition {
+                href: "http://x/book.epub".into(),
+                format: Some(BookFormat::Epub),
+                length: None,
+                access: Access::Free,
+                title: None,
+            }],
+        },
+    };
+    let sheet = BookSheet::new(&t, SCREEN, &entry, "home", &DlStatus::default(), None, false, l10n);
+    let text: Vec<&str> = sheet
+        .text
+        .blocks()
+        .iter()
+        .filter_map(|b| match b {
+            crate::gfx::StyledBlock::Paragraph(p) if !p.text.trim().is_empty() => Some(p.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!text.is_empty(), "the details still lead the text");
+    assert!(
+        text.iter().all(|s| !s.contains(&*l10n.t("catalog-loading"))),
+        "no *Loading…* for a missing summary: {text:?}"
+    );
 }
 
 /// A real gesture on the search keyboard does not submit on Down:

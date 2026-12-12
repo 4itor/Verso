@@ -306,6 +306,19 @@ impl Records {
         }
     }
 
+    /// Drops one entry's record (and any session book behind it);
+    /// whether one went. The sheet asks for this when a recorded book
+    /// turns out gone from the library, so the stale record stops
+    /// hiding a retry: the entry reads un-downloaded again.
+    fn forget(&mut self, key: &Key) -> bool {
+        if self.books.remove(key).is_none() {
+            return false;
+        }
+        self.order.retain(|k| k != key);
+        self.downloaded.remove(key);
+        true
+    }
+
     /// Drops a catalogue's records; whether any went.
     fn prune(&mut self, catalog: &str) -> bool {
         let before = self.order.len();
@@ -371,6 +384,10 @@ struct State {
     /// follows drops it with the catalogue's other records. A download
     /// claimed after its prune is refused before it starts.
     pending_prune: VecDeque<String>,
+    /// Entries whose recorded book is gone, asked to be forgotten
+    /// before the records have loaded: the load drops them with the
+    /// catalogue prunes above, so a stale record never resurrects.
+    pending_forget: Vec<Key>,
     waker: Option<Waker>,
     /// Paces the running job's progress.
     pacer: Pacer,
@@ -416,6 +433,7 @@ enum Work {
     Job(QueuedJob),
     Load,
     PruneCatalog(String),
+    ForgetEntry(Key),
 }
 
 impl Downloads {
@@ -437,6 +455,7 @@ impl Downloads {
                 loaded: false,
                 loading: false,
                 pending_prune: VecDeque::new(),
+                pending_forget: Vec::new(),
                 waker: None,
                 pacer: Pacer::default(),
                 queue: VecDeque::new(),
@@ -524,6 +543,28 @@ impl Downloads {
         }
     }
 
+    /// Forgets `key`'s record — the book it names is gone from the
+    /// library, and the sheet found that out — so the entry reads
+    /// un-downloaded again and a retry is not hidden behind the stale
+    /// record. Queued on this service's thread like a catalogue prune:
+    /// off the UI thread, past the state lock only, and the records
+    /// file is rewritten there. A download already running for the
+    /// entry records first and the queued forget drops it; a load
+    /// still to run drops the record with the prunes it carries.
+    pub fn forget_entry(self: &Arc<Self>, key: &Key) {
+        let queued = {
+            let mut state = self.lock();
+            state.pending_forget.push(key.clone());
+            // As in `forget_catalog`: a load already queued drops it.
+            // Only a loaded service needs its own channel entry, and
+            // the thread is up whenever the service has been activated.
+            state.loaded && self.jobs.lock_unpoisoned().is_some()
+        };
+        if queued {
+            self.queue_work(Work::ForgetEntry(key.clone()));
+        }
+    }
+
     /// Stops `key`'s job: a queued one is removed from the queue itself
     /// and never starts, a running one stops at its next chunk (its part
     /// file is deleted). Its failure entry goes with it.
@@ -602,6 +643,7 @@ impl Downloads {
                         Work::Job(queued) => this.run(&queued),
                         Work::Load => {}
                         Work::PruneCatalog(catalog) => this.prune(&catalog),
+                        Work::ForgetEntry(key) => this.forget(&key),
                     }
                 }
             });
@@ -952,6 +994,19 @@ impl Downloads {
         // the lock. A catalogue saved again keeps what it held: the
         // removal was transient, so its prune is a refund, not a drop.
         let mut changed = dropped;
+        // Entries forgotten before the load (a gone book found while
+        // the records were still unread) drop with the prunes: the
+        // record must not come back from the file.
+        let mut forgotten: Vec<Key> = Vec::new();
+        std::mem::swap(&mut forgotten, &mut state.pending_forget);
+        for key in &forgotten {
+            if books.remove(key).is_some() {
+                changed = true;
+            }
+        }
+        if !forgotten.is_empty() {
+            order.retain(|k| !forgotten.contains(k));
+        }
         let mut pending: VecDeque<String> = VecDeque::new();
         std::mem::swap(&mut pending, &mut state.pending_prune);
         while let Some(catalog) = pending.pop_front() {
@@ -1024,6 +1079,35 @@ impl Downloads {
                 }
                 changed
             }
+        };
+        if changed {
+            self.wake(self.lock());
+            self.persist_records();
+        }
+    }
+
+    /// Drops one entry's record on this thread (queued by
+    /// [`Downloads::forget_entry`]) and saves the file, as a prune
+    /// does. Naming the queue entry this item carried is drained
+    /// first, so a later load never applies it twice (a double
+    /// forget is a no-op anyway).
+    fn forget(&self, key: &Key) {
+        let changed = {
+            let mut state = self.lock();
+            if let Some(at) = state.pending_forget.iter().position(|k| k == key) {
+                state.pending_forget.remove(at);
+            }
+            // A download running for this entry when the forget was
+            // asked is still ahead of this item in the channel: it
+            // records first, and this drops that record again — the
+            // book it added is the gone one the sheet found.
+            let changed = state.records.forget(key);
+            if changed {
+                state.status.books = state.records.books_arc();
+                state.status.downloaded = state.records.downloaded_arc();
+                state.status.revision += 1;
+            }
+            changed
         };
         if changed {
             self.wake(self.lock());

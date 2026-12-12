@@ -529,39 +529,76 @@ struct SearchBox {
 /// book is in the library, a download is queued or running, it failed
 /// (with why), or nothing yet. `Gone` is a recorded download whose book
 /// is no longer in the library: the sheet says so and offers *Download*
-/// again, like a failure.
+/// again, like a failure. The `sample` on a busy or failed state says
+/// the job in flight (or just failed) is a sample file, so the sheet
+/// can tell a sample downloading from the full book downloading — and
+/// while a sample is in flight the full formats stay offered, since a
+/// sample in flight is not the book.
 #[derive(Clone, Debug, PartialEq)]
 enum BookState {
     Available,
     InLibrary,
     Gone,
-    Waiting,
-    Working(Step),
-    Failed(DownloadError),
+    Waiting { sample: bool },
+    Working(Step, bool),
+    Failed(DownloadError, bool),
 }
 
 impl BookState {
+    /// The sheet's and rows' state from the status. A live job or a
+    /// failure outranks a record: a retry queued after the book it
+    /// replaces went gone must show its progress (and its failure),
+    /// never *In library* off the stale record — which the sheet
+    /// forgets when it turns out gone, so the retry records afresh.
+    /// Whether a recorded book is still there is the library's to
+    /// say; `from_status` doesn't know, so it never returns `Gone`.
     fn from_status(status: &Status, catalog_id: &str, entry_id: &str) -> Self {
+        Self::from_status_sample(status, catalog_id, entry_id, false)
+    }
+
+    /// As [`from_status`](Self::from_status), with whether the entry's
+    /// job in flight is a sample — the sheet knows which acquisition
+    /// the reader tapped; the rows, which only render the entry, pass
+    /// `false` (a sample's row reads like any download's, and its
+    /// value is the step's line either way).
+    fn from_status_sample(status: &Status, catalog_id: &str, entry_id: &str, sample: bool) -> Self {
         let key = Key { catalog: catalog_id.to_owned(), entry: entry_id.to_owned() };
-        if status.book(catalog_id, entry_id).is_some() {
-            return BookState::InLibrary;
-        }
         if let Some((working, step)) = &status.working
             && *working == key
         {
-            return BookState::Working(step.clone());
+            return BookState::Working(step.clone(), sample);
         }
         if status.queued.contains(&key) {
-            return BookState::Waiting;
+            return BookState::Waiting { sample };
         }
         if let Some((_, error)) = status.failed.iter().find(|(failed, _)| *failed == key) {
-            return BookState::Failed(error.clone());
+            return BookState::Failed(error.clone(), sample);
+        }
+        if status.book(catalog_id, entry_id).is_some() {
+            return BookState::InLibrary;
         }
         BookState::Available
     }
 
     fn busy(&self) -> bool {
-        matches!(self, BookState::Waiting | BookState::Working(_))
+        matches!(self, BookState::Waiting { .. } | BookState::Working(..))
+    }
+
+    /// Whether a full (non-sample) download is queued or running: the
+    /// sheet then shows progress with *Cancel* and no format buttons.
+    /// A sample in flight keeps the full formats offered instead.
+    fn busy_full(&self) -> bool {
+        self.busy() && !self.sample()
+    }
+
+    /// Whether the job this state describes is a sample file.
+    fn sample(&self) -> bool {
+        match self {
+            BookState::Waiting { sample } => *sample,
+            BookState::Working(_, sample) => *sample,
+            BookState::Failed(_, sample) => *sample,
+            _ => false,
+        }
     }
 }
 
@@ -577,22 +614,30 @@ struct FormatButton {
 /// The sheet's format buttons: one per readable format (the first free
 /// file of each, EPUB first, then the format rank — a second file in the
 /// same format, which some servers list twice, gets no second button
-/// saying the same thing), plus a *Sample* button for a sample file.
-/// A format Verso doesn't read, and a buy/borrow link, get no button;
-/// with none at all the sheet shows *Not available in Verso*.
+/// saying the same thing), plus one *Sample* button per format that has
+/// a sample file (the first sample of it — a server listing the sample
+/// twice gets one button, not two saying *Sample*). A format Verso
+/// doesn't read, and a buy/borrow link, get no button; with none at all
+/// the sheet shows *Not available in Verso*.
 fn format_buttons(entry: &Entry, l10n: L10n) -> Vec<FormatButton> {
     let mut buttons: Vec<FormatButton> = Vec::new();
     let mut seen: Vec<BookFormat> = Vec::new();
+    let mut seen_samples: Vec<BookFormat> = Vec::new();
     for (i, a) in entry.acquisitions().iter().enumerate() {
         if !a.downloadable() {
             continue;
         }
         let format = a.format.expect("downloadable has a format");
         let sample = a.access == Access::Sample;
-        if !sample && seen.contains(&format) {
-            continue;
-        }
-        if !sample {
+        if sample {
+            if seen_samples.contains(&format) {
+                continue;
+            }
+            seen_samples.push(format);
+        } else {
+            if seen.contains(&format) {
+                continue;
+            }
             seen.push(format);
         }
         let label = if sample {
@@ -622,6 +667,18 @@ struct BookSheet {
     text: PagedText,
     sheet: Sheet,
     format_buttons: Vec<(Button, usize)>,
+    /// The button page showing, when the formats don't all fit (see
+    /// `place`): buttons are paged so every format stays reachable
+    /// on a small screen instead of running off the sheet's top.
+    buttons_page: usize,
+    /// Whether the format buttons need paging at the placed size.
+    buttons_paged: bool,
+    /// Which format-page prev/next arrows are on show.
+    pager_row: Option<(Button, Button)>,
+    /// The acquisition the reader tapped to download, until the job
+    /// settles: it tells the sheet whether that job is a sample.
+    /// The status alone keys by entry, not by acquisition.
+    pending_acquisition: Option<usize>,
     cancel_button: Button,
     open_button: Button,
     note: Option<String>,
@@ -682,10 +739,11 @@ impl BookSheet {
                 .any(|(i, _)| summary[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'));
             if markup { summary.to_owned() } else { synopsis_html(summary) }
         };
-        let mut blocks: Vec<_> = styled_blocks(&crate::dictionary::html_blocks(&html), t, l10n).collect();
-        if blocks.iter().all(|b| !matches!(b, crate::gfx::StyledBlock::Paragraph(p) if !p.text.trim().is_empty())) {
-            blocks = styled_blocks(&[crate::dictionary::Block::plain(l10n.t("catalog-loading"))], t, l10n).collect();
-        }
+        // A missing summary is just no summary: the details lead and
+        // the text is the details alone. Nothing is loading here —
+        // the feed is parsed whole before the sheet opens — so no
+        // *Loading…* placeholder stands in for an absent one.
+        let blocks: Vec<_> = styled_blocks(&crate::dictionary::html_blocks(&html), t, l10n).collect();
         // The details lead the paged text, so they never share its lines.
         let mut lead: Vec<_> = styled_blocks(&[crate::dictionary::Block::plain(details.clone())], t, l10n).collect();
         lead.extend(blocks);
@@ -700,6 +758,10 @@ impl BookSheet {
             text,
             sheet,
             format_buttons: Vec::new(),
+            buttons_page: 0,
+            buttons_paged: false,
+            pager_row: None,
+            pending_acquisition: None,
             cancel_button: Button::new(l10n.t("common-cancel"), ButtonKind::Secondary),
             open_button: Button::new(l10n.t("library-action-open"), ButtonKind::Primary),
             note: None,
@@ -728,54 +790,132 @@ impl BookSheet {
             }
             BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
             BookState::Gone => Some(l10n.t("catalog-book-gone").into_owned()),
-            BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
-            BookState::Working(step) => Some(state_line(step, l10n)),
-            BookState::Failed(error) => Some(download_error_line(error, l10n)),
+            BookState::Waiting { .. } => Some(l10n.t("catalog-state-waiting").into_owned()),
+            BookState::Working(step, _) => Some(state_line(step, l10n)),
+            BookState::Failed(error, _) => Some(download_error_line(error, l10n)),
         };
         let _ = status;
         self.place(t, l10n);
+    }
+
+    /// The format buttons the sheet offers in `state`: all of them when
+    /// untried, failed or gone; while a *full* download is busy, none
+    /// (the busy row carries *Cancel* instead); while a *sample* is
+    /// busy or has just failed, the full formats stay offered — a
+    /// sample in flight is not the book, and downloading it must not
+    /// hide *Download EPUB* behind its progress. *Sample* itself is
+    /// never offered twice: the tapped sample's button goes, the
+    /// others stay (a second sample format is its own button).
+    fn visible_format_buttons(&self, l10n: L10n) -> Vec<FormatButton> {
+        let buttons = format_buttons(&self.entry, l10n);
+        match &self.state {
+            BookState::InLibrary => Vec::new(),
+            BookState::Waiting { .. } | BookState::Working(..) if !self.state.sample() => Vec::new(),
+            BookState::Waiting { .. } | BookState::Working(..) | BookState::Failed(_, true) => {
+                buttons.into_iter().filter(|b| !(b.sample && Some(b.acquisition) == self.pending_acquisition)).collect()
+            }
+            _ => buttons,
+        }
     }
 
     fn place(&mut self, t: &Theme, l10n: L10n) {
         let c = self.sheet.content(t);
         let gap = t.mm(3.0);
         let bottom = t.mm(3.0);
+        let offered = self.visible_format_buttons(l10n);
+        let busy_full = self.state.busy_full();
         // Buttons at the bottom: the format buttons in a column, else
-        // Cancel (while busy) or Open (in the library) at the right.
-        let buttons_h = if self.state.busy() || self.state == BookState::InLibrary {
+        // Cancel (while busy with a full download) or Open (in the
+        // library) at the right. A column taller than the sheet can
+        // hold pages: the first page fills what's here, *Previous* /
+        // *Next* page through the rest, so every format is reachable
+        // on a small screen instead of running off the top. The note
+        // always stands clear of the text, and the text keeps a
+        // minimum strip, below.
+        let in_library = self.state == BookState::InLibrary;
+        // What the column may use: the sheet's content height less the
+        // note row (and its gaps) and less a minimum text strip. The
+        // pager row, when paged, takes one more button-height slot, so
+        // a paged column budgets for it: estimate the page size from
+        // the height without it, and if that already pages, shrink by
+        // the row (the estimate without it can stand one button too
+        // tall). Two passes settle it; the note and the text strip
+        // then always stand inside the sheet.
+        let step = t.button_h + gap;
+        let note_h = gap + t.row + gap;
+        let min_text = t.row * 2;
+        let room = (c.h - bottom - note_h - min_text).max(step);
+        let mut per_page = (room / step).max(1) as usize;
+        if offered.len() > per_page {
+            per_page = ((room - step) / step).max(1) as usize;
+        }
+        let paged = offered.len() > per_page;
+        let pages = if paged { offered.len().div_ceil(per_page).max(1) } else { 1 };
+        self.buttons_page = self.buttons_page.min(pages - 1);
+        let shown: &[FormatButton] = if paged {
+            let start = self.buttons_page * per_page;
+            &offered[start..(start + per_page).min(offered.len())]
+        } else {
+            &offered
+        };
+        self.buttons_paged = paged;
+        self.pager_row = None;
+        // The column's height: the shown buttons, plus the pager row.
+        let column_h = if busy_full || in_library {
             t.button_h
         } else {
-            let n = format_buttons(&self.entry, l10n).len().max(1);
-            n as i32 * t.button_h + (n as i32 - 1) * gap
+            let mut h = shown.len().max(1) as i32 * t.button_h + (shown.len().max(1) as i32 - 1) * gap;
+            if paged {
+                h += gap + t.button_h;
+            }
+            h
         };
-        self.buttons_rect = Rect::new(c.x, c.bottom() - bottom - buttons_h, c.w, buttons_h);
+        self.buttons_rect = Rect::new(c.x, c.bottom() - bottom - column_h, c.w, column_h);
         let y = self.buttons_rect.y;
         self.format_buttons.clear();
-        // A gone book offers *Download* again, exactly like an untried one.
-        if !self.state.busy() && self.state != BookState::InLibrary {
-            let buttons = format_buttons(&self.entry, l10n);
-            for (k, b) in buttons.iter().enumerate() {
-                let kind = if k == 0 && !b.sample { ButtonKind::Primary } else { ButtonKind::Secondary };
+        if !busy_full && !in_library {
+            for (k, b) in shown.iter().enumerate() {
+                let first_full = !b.sample && shown.iter().all(|x| x.sample || x.acquisition >= b.acquisition);
+                let kind =
+                    if first_full && self.buttons_page == 0 { ButtonKind::Primary } else { ButtonKind::Secondary };
                 let mut button = Button::new(b.label.clone(), kind);
-                button.place(Rect::new(c.x, y + k as i32 * (t.button_h + gap), c.w, t.button_h), t);
+                button.place(Rect::new(c.x, y + k as i32 * step, c.w, t.button_h), t);
                 self.format_buttons.push((button, b.acquisition));
+            }
+            if paged {
+                let pager_y = y + shown.len() as i32 * step;
+                let half = (c.w - gap) / 2;
+                let mut prev = Button::new(l10n.t("catalog-prev"), ButtonKind::Secondary);
+                prev.place(Rect::new(c.x, pager_y, half, t.button_h), t);
+                prev.enabled = self.buttons_page > 0;
+                let mut next = Button::new(l10n.t("catalog-next"), ButtonKind::Secondary);
+                next.place(Rect::new(c.right() - half, pager_y, half, t.button_h), t);
+                next.enabled = self.buttons_page + 1 < pages;
+                self.pager_row = Some((prev, next));
             }
         }
         let half = (c.w - gap) / 2;
         self.cancel_button.place(Rect::new(c.x, y, half, t.button_h), t);
         self.cancel_button.enabled = self.state.busy();
         self.open_button.place(Rect::new(c.right() - half, y, half, t.button_h), t);
-        self.open_button.enabled = self.state == BookState::InLibrary;
-        // The note (progress, failure, …) over the buttons.
+        self.open_button.enabled = in_library;
+        // The note (progress, failure, …) over the buttons, always
+        // inside the sheet: the column was capped to leave it room
+        // (and the text its strip) above.
         self.note_rect = Rect::new(c.x, y - gap - t.row, c.w, t.row);
         // The cover at the top left; the paged text (details first, then
         // the summary) beside it, running down past the cover's bottom,
-        // so a tall cover never squeezes it into a strip. With no cover
-        // slot the text takes the full width.
+        // so a tall cover never squeezes it into a strip. The slot is
+        // reserved whenever the sheet has a cover to show — fetched,
+        // still fetching, or known to have failed (the placeholder):
+        // the text's width never jumps when a cover lands or fails.
+        // A book with no cover link at all reserves nothing, and the
+        // text takes the full width.
         let cover_w = (COVER_W as i32).min(c.w / 3).max(t.mm(20.0));
         let cover_h = cover_w * 3 / 2;
         self.cover_rect = Rect::new(c.x, c.y, cover_w, cover_h);
-        let has_side = self.cover.is_some() || self.pending_cover;
+        let has_side =
+            self.cover.is_some() || self.pending_cover || self.entry.thumbnail.is_some() || self.entry.cover.is_some();
         let floor = self.note_rect.y - gap;
         self.text_rect = if has_side {
             let x = self.cover_rect.right() + gap;
@@ -789,10 +929,12 @@ impl BookSheet {
     fn draw(&mut self, cx: &mut DrawCx) {
         let t = cx.theme;
         self.sheet.draw(cx);
+        let has_cover_slot =
+            self.cover.is_some() || self.pending_cover || self.entry.thumbnail.is_some() || self.entry.cover.is_some();
         if let Some(cover) = &self.cover {
             cover.blit(cx.canvas, self.cover_rect);
             cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
-        } else {
+        } else if has_cover_slot {
             cx.canvas.fill_rounded_rect(self.cover_rect, t.radius, PAPER);
             cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
             let inset = t.mm(2.0).min(self.cover_rect.w / 12);
@@ -829,7 +971,7 @@ impl BookSheet {
         if let Some(note) = &self.note {
             cx.line(
                 note,
-                t.small.gray(if matches!(self.state, BookState::Failed(_)) { INK } else { INK2 }),
+                t.small.gray(if matches!(self.state, BookState::Failed(..)) { INK } else { INK2 }),
                 self.note_rect,
                 HAlign::Left,
             );
@@ -837,7 +979,11 @@ impl BookSheet {
         for (button, _) in &self.format_buttons {
             button.draw(cx);
         }
-        if self.state.busy() {
+        if let Some((prev, next)) = &self.pager_row {
+            prev.draw(cx);
+            next.draw(cx);
+        }
+        if self.state.busy_full() {
             self.cancel_button.draw(cx);
         }
         if self.state == BookState::InLibrary {
@@ -857,7 +1003,19 @@ impl BookSheet {
                 return Some(SheetChoice::Download(*acquisition));
             }
         }
-        if self.state.busy() && self.cancel_button.on_gesture(g) {
+        // The format column's pager: taps on its arrows only — a swipe
+        // here belongs to the summary's pages, never to the buttons.
+        if let Some((prev, next)) = &mut self.pager_row {
+            if prev.enabled && prev.on_gesture(g) {
+                self.buttons_page = self.buttons_page.saturating_sub(1);
+                return Some(SheetChoice::Repage);
+            }
+            if next.enabled && next.on_gesture(g) {
+                self.buttons_page += 1;
+                return Some(SheetChoice::Repage);
+            }
+        }
+        if self.state.busy_full() && self.cancel_button.on_gesture(g) {
             return Some(SheetChoice::Cancel);
         }
         if self.state == BookState::InLibrary && self.open_button.on_gesture(g) {
@@ -879,6 +1037,8 @@ enum SheetChoice {
     Download(usize),
     Cancel,
     Open,
+    /// The format column paged: re-lay the sheet out.
+    Repage,
 }
 
 /// A working step as the sheet's note.
@@ -1280,7 +1440,10 @@ impl Catalog {
     /// the new revision. Returns whether anything changed. A progress
     /// tick updates only the rows whose value moved (and the sheet's
     /// note) — no full rebuild, and an armed touch on an unchanged row
-    /// survives.
+    /// survives. The sheet's state stamps whether its in-flight job is
+    /// a sample (`pending_acquisition`, set when the reader tapped);
+    /// a settled job (failed, or recorded) clears that stamp, so a
+    /// later failure line or retry reads as the full book again.
     fn receive_status(&mut self, t: &Theme) -> bool {
         let status = self.downloads.status();
         if status.revision == self.seen_revision {
@@ -1290,7 +1453,16 @@ impl Catalog {
         let l10n = self.store.l10n();
         if let Some(sheet) = &mut self.sheet {
             let entry_id = sheet.entry.record_id();
-            let state = BookState::from_status(&status, &self.catalog_id, &entry_id);
+            let sample = sheet
+                .pending_acquisition
+                .is_some_and(|a| sheet.entry.acquisitions().get(a).is_some_and(|x| x.access == Access::Sample));
+            let state = BookState::from_status_sample(&status, &self.catalog_id, &entry_id, sample);
+            if !matches!(state, BookState::Waiting { .. } | BookState::Working(..))
+                && sheet.pending_acquisition.is_some()
+                && !matches!(state, BookState::Failed(_, true))
+            {
+                sheet.pending_acquisition = None;
+            }
             if sheet.state != state {
                 sheet.set_state(state, &status, t, l10n);
             }
@@ -1316,10 +1488,10 @@ impl Catalog {
         }
         for (entry, row) in feed.entries.iter().zip(self.list.rows.iter_mut()) {
             let value = match BookState::from_status(status, &self.catalog_id, &entry.record_id()) {
-                BookState::Available | BookState::Failed(_) | BookState::Gone => None,
+                BookState::Available | BookState::Failed(..) | BookState::Gone => None,
                 BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
-                BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
-                BookState::Working(step) => Some(state_line(&step, l10n)),
+                BookState::Waiting { .. } => Some(l10n.t("catalog-state-waiting").into_owned()),
+                BookState::Working(step, _) => Some(state_line(&step, l10n)),
             };
             if row.value != value {
                 row.value = value;
@@ -1364,9 +1536,25 @@ impl Catalog {
             SheetChoice::Download(acquisition) => {
                 let entry = self.sheet.as_ref().map(|s| s.entry.clone());
                 if let Some(entry) = entry {
+                    // Remember which acquisition is now in flight: the
+                    // status keys by entry, and the sheet needs to
+                    // know whether that job is a sample (see
+                    // `visible_format_buttons`).
+                    if let Some(sheet) = &mut self.sheet {
+                        sheet.pending_acquisition = Some(acquisition);
+                    }
                     let waker = self.waker.clone();
                     self.start_download(&entry, acquisition, &waker);
                 }
+                Action::None
+            }
+            SheetChoice::Repage => {
+                let t = cx.theme;
+                let l10n = cx.l10n;
+                if let Some(sheet) = &mut self.sheet {
+                    sheet.place(t, l10n);
+                }
+                cx.redraw();
                 Action::None
             }
             SheetChoice::Cancel => {
@@ -1380,34 +1568,62 @@ impl Catalog {
         }
     }
 
-    /// *Open* tapped: the recorded book opens. This session's download
-    /// carries its `Book` in the status; an earlier session's resolves
-    /// by id through the library worker's published index — never
-    /// waited on, so the UI thread stays free. A book that's gone (no
-    /// longer in the library, or not published yet) turns the sheet to
-    /// *Gone*: it says so and offers *Download* again.
+    /// *Open* tapped: the recorded book opens, resolved by id through
+    /// the library worker's published index — never waited on, so the
+    /// UI thread stays free. The published index outranks the Book
+    /// this session's download cached in the status: once the worker
+    /// has published, it is the library's current truth, so a book
+    /// renamed or deleted since the download resolves as it stands
+    /// now (the file it moved to, or gone), never as the cached copy
+    /// pointed. The cached Book stands only where no index is
+    /// published yet — the instant after a download, before the
+    /// worker's snapshot lands — which keeps *Open* immediate there.
+    ///
+    /// A published index with no available book of that id means the
+    /// book is gone: the sheet turns to *Gone*, says so, offers
+    /// *Download* again, and the stale record is forgotten so it
+    /// stops hiding the retry (its progress and its failures show).
+    /// No published index and no cached book is not gone: nothing
+    /// has contradicted the record yet. The screen is left waiting
+    /// in *In library* with a redraw — the next published index is
+    /// what `receive_status` (and any fresh *Open* tap) resolves
+    /// against, and a book Books can't open pops back here with the
+    /// gone toast if it truly has vanished by then.
     fn open_downloaded(&mut self, cx: &mut EventCx) -> Action {
         let Some(sheet) = &self.sheet else { return Action::None };
         let t = cx.theme;
         let l10n = cx.l10n;
         let entry_id = sheet.entry.record_id();
         let status = self.downloads.status();
-        let book = status.downloaded_book(&self.catalog_id, &entry_id).cloned().or_else(|| {
-            let id = status.book(&self.catalog_id, &entry_id)?;
-            self.store
-                .running_library_worker()
-                .and_then(|worker| worker.current_nowait())
-                .and_then(|index| index.books.iter().find(|b| b.id == id && b.available).cloned())
+        let recorded = status.book(&self.catalog_id, &entry_id).map(str::to_owned);
+        let published = self.store.running_library_worker().and_then(|worker| worker.current_nowait()).map(|index| {
+            index.books.iter().find(|b| recorded.as_deref() == Some(b.id.as_str()) && b.available).cloned()
         });
+        let is_published = published.is_some();
+        let book = match recorded.as_deref() {
+            Some(id) => match published {
+                Some(Some(book)) => Some(book),
+                Some(None) => None,
+                None => status.downloaded_book(&self.catalog_id, &entry_id).cloned().filter(|b| b.id == id),
+            },
+            None => status.downloaded_book(&self.catalog_id, &entry_id).cloned(),
+        };
         match book {
             Some(book) => {
                 self.close_sheet();
                 Action::OpenBook(Box::new(book))
             }
-            None => {
+            None if is_published => {
+                // Published, and the book isn't in it: gone.
+                let key = Key { catalog: self.catalog_id.clone(), entry: entry_id };
+                self.downloads.forget_entry(&key);
                 if let Some(sheet) = &mut self.sheet {
                     sheet.set_state(BookState::Gone, &status, t, l10n);
                 }
+                cx.redraw();
+                Action::None
+            }
+            None => {
                 cx.redraw();
                 Action::None
             }
@@ -1662,14 +1878,14 @@ fn row_for(
                 row = row.sub(sub);
             }
             match BookState::from_status(status, catalog_id, &entry.record_id()) {
-                BookState::Available | BookState::Failed(_) | BookState::Gone => {}
+                BookState::Available | BookState::Failed(..) | BookState::Gone => {}
                 BookState::InLibrary => {
                     row = row.value(l10n.t("catalog-in-library").into_owned());
                 }
-                BookState::Waiting => {
+                BookState::Waiting { .. } => {
                     row = row.value(l10n.t("catalog-state-waiting").into_owned());
                 }
-                BookState::Working(step) => {
+                BookState::Working(step, _) => {
                     row = row.value(state_line(&step, l10n));
                 }
             }
