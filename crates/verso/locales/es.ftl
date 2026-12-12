@@ -1,4 +1,4 @@
-# Verso UI Localization (Español)
+F# Verso UI Localization (Español)
 #
 # To add a new language, copy this file to crates/verso/locales/<code>.ftl,
 # set locale-name to its autonym, and translate the messages.
@@ -255,8 +255,8 @@ bar-item-time-left-book = Tiempo restante del libro
 bar-item-clock-24 = Reloj (24 h)
 bar-item-clock-12 = Reloj (12 h)
 bar-item-battery = Batería
-battery-level = { $percent } %
-battery-level-charging = { $percent } % · Cargando
+battery-level = { $percent }%
+battery-level-charging = { $percent }% · Cargando
 reader-bar-pages-left =
     { $count ->
         [one] Queda { $count } página
@@ -337,7 +337,7 @@ update-dl-err-wifi-off = Activa el Wi-Fi en Ajustes → Wi-Fi y transferencia y 
 update-dl-err-not-connected = El Wi-Fi está activo, pero aún no se ha unido a una red. Reinténtalo en un momento.
 update-dl-err-manifest = La información estaba dañada; no se descargó nada. Inténtalo más tarde.
 update-dl-err-unsigned = No está firmada por Verso; no se descargó nada.
-update-dl-err-low-battery = Batería al { $percent } %. Cárgala al { $min } % o conecta un cargador.
+update-dl-err-low-battery = Batería al { $percent }%. Cárgala al { $min } % o conecta un cargador.
 update-dl-err-no-space = Faltan { $size } en el { $device }. Borra algún libro y reinténtalo.
 update-dl-err-disk-full = Almacenamiento del { $device } lleno. Borra algún libro y reinténtalo.
 update-dl-err-up-to-date = Verso ya está actualizado.
@@ -359,7 +359,7 @@ dict-dl-err-catalog-unsigned = La lista no está firmada por Verso y se ha ignor
 dict-dl-err-stale = El servidor envió una lista antigua y se ha ignorado.
 dict-dl-err-not-offered = Este diccionario ya no está disponible.
 dict-dl-err-update-verso = Requiere Verso { $version } o superior.
-dict-dl-err-low-battery = Batería al { $percent } %. Cárgala al { $min } % o conecta un cargador.
+dict-dl-err-low-battery = Batería al { $percent }%. Cárgala al { $min } % o conecta un cargador.
 dict-dl-err-no-space = Hacen falta { $needed } libres y hay { $free }. Borra libros o diccionarios.
 dict-dl-err-disk-full = Almacenamiento lleno. Libera espacio y reinténtalo.
 dict-dl-err-download = Descarga detenida. Reinténtalo para continuar.
@@ -1807,7 +1807,7 @@ get-dicts-state-installed = Instalado
 get-dicts-state-update = Actualizar
 get-dicts-state-waiting = Esperando
 get-dicts-state-preparing = Preparando…
-get-dicts-state-downloading = Descargando { $percent } %
+get-dicts-state-downloading = Descargando { $percent }%
 get-dicts-state-unpacking = Desempaquetando…
 get-dicts-state-installing = Instalando…
 get-dicts-state-removing = Eliminando…
@@ -1969,9 +1969,9 @@ stats-tab-calendar = Calendario
 stats-tab-overview = Resumen
 stats-thousands-sep = .
 stats-title = Estadísticas de lectura
-stats-under-min-short = <1 m
-stats-untimed-finished = Marcado terminado sin tiempo registrado en Verso.
-stats-untimed-finished-on = Marcado terminado el { $date } sin tiempo registrado en Verso.
+stats-under-min-short = < 1 m
+stats-untimed-finished = Marcado como leído. No se registró tiempo de lectura en Verso (importado o marcado como leído anteriormente).
+stats-untimed-finished-on = Marcado como leído el { $date }. No se registró tiempo de lectura en Verso (importado o marcado como leído anteriormente).
 stats-untitled = Sin título
 stats-zero-mins = 0 min
 
@@ -1980,9 +1980,9 @@ stats-zero-mins = 0 min
 web-book-added = «{ $title }» añadido.
 web-book-added-as = «{ $title }» añadido (como { $filename }).
 web-book-dnf = abandonado
-web-book-dnf-progress = abandonado · { $percent } %
+web-book-dnf-progress = abandonado · { $percent }%
 web-book-done = terminado
-web-book-done-rereading = terminado · releyendo { $percent } %
+web-book-done-rereading = terminado · releyendo { $percent }%
 web-book-download-title = Descargar { $name }
 web-book-finished-title = Terminado el { $date }
 web-book-invalid-header = { $name }: no es un { $format } válido. Usa Archivos para otros tipos.
@@ -2156,13 +2156,13 @@ web-ok = Aceptar
 web-provider-google = Google Translate
 web-readonly = Solo lectura
 web-rename = Renombrar
-web-rename-confirm-title = ¿Renombrar «{ $name }»?
-web-rename-dialog-title = Renombrar «{ $name }»
+web-rename-confirm-title = ¿Renombrar “{ $name }”?
+web-rename-dialog-title = Renombrar “{ $name }”
 web-rename-failed = No se pudo renombrar.
 web-rename-label = Renombrar { $name }
 web-replace = Reemplazar
 web-replace-body = Ya existe un archivo con este nombre aquí.
-web-replace-title = ¿Reemplazar «{ $name }»?
+web-replace-title = ¿Reemplazar “{ $name }”?
 web-save = Guardar
 web-save-to = Guardar en:
 web-search-books-label = Buscar libros
@@ -2189,8 +2189,8 @@ web-size-b = { $value } B
 web-size-gb = { $value } GB
 web-size-kb = { $value } KB
 web-size-mb = { $value } MB
-web-status-battery = { $percent } % batería
-web-status-battery-charging = { $percent } % batería, cargando
+web-status-battery = { $percent }% batería
+web-status-battery-charging = { $percent }% batería, cargando
 web-status-free = { $size } libres
 web-sync-address = Dirección del servidor
 web-sync-enter-password = Introduce primero la contraseña.
@@ -2317,7 +2317,7 @@ end-next-book = Siguiente: { $title }
 end-finished = Terminado
 offer-lost = No se halló tu posición de KOReader; abierto al inicio.
 offer-another-device = Otro dispositivo
-offer-card-title = { $device }: pág. { $page } · { $percent } %
+offer-card-title = { $device }: pág. { $page } · { $percent }%
 offer-ahead = Más adelante
 offer-behind = Más atrás
 offer-ahead-at = { $age } · más adelante
@@ -2341,13 +2341,13 @@ search-show-bar = Mostrar barra
 search-counter = { $current } de { $total }
 search-prompt = Escribe palabra o frase
 search-error = Error al buscar: { $error }
-search-searching = Buscando… { $percent } %
+search-searching = Buscando… { $percent }%
 search-searching-matches =
     { $count ->
         [one] { $count } coincidencia
        *[other] { $count } coincidencias
-    } · { $percent } %
-search-no-matches = Sin coincidencias para «{ $query }»
+    } · { $percent }%
+search-no-matches = Sin coincidencias para “{ $query }”
 search-matches =
     { $count ->
         [one] { $count } coincidencia
@@ -2448,7 +2448,7 @@ book-stats-time-read = Tiempo leído: { $duration }
 book-status-did-not-finish = Abandonado
 book-status-finished = Terminado
 book-status-new = Nuevo
-book-status-rereading = releyendo { $percent } %
+book-status-rereading = releyendo { $percent }%
 home-card-library = Biblioteca
 home-card-stats = Estadísticas de lectura
 home-card-stats-short = Estadísticas
