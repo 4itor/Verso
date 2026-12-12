@@ -43,7 +43,7 @@ use progress_sync::ProgressSync;
 use screenshots::Screenshots;
 use server::{Server, Timeouts};
 use translate::Translate;
-use upload::{ActivitySink, Space};
+use upload::ActivitySink;
 
 pub use device::Device;
 #[cfg(test)]
@@ -405,16 +405,12 @@ impl Session {
             }
         };
         let activity: Arc<dyn ActivitySink> = Arc::new(SessionActivity { shared: weak, waker: self.waker.clone() });
-        // One for all three tabs, so their uploads see each other's.
-        let space = Space::new(self.device.free_space.clone());
-        let books = Books::new(self.store.clone(), self.library.clone(), space.clone(), activity.clone());
-        let dictionaries =
-            Dictionaries::new(self.store.clone(), space.clone(), activity.clone(), self.dictionaries_changed.clone());
-        let screenshots = Screenshots::new(self.store.clone(), space.clone(), activity.clone());
+        let books = Books::new(self.store.clone(), self.library.clone(), activity.clone());
+        let dictionaries = Dictionaries::new(self.store.clone(), activity.clone(), self.dictionaries_changed.clone());
+        let screenshots = Screenshots::new(self.store.clone(), activity.clone());
         let files = Files::new(
             self.device.files_root.clone(),
             self.store.clone(),
-            space,
             activity.clone(),
             self.developer,
             self.library_changed.clone(),

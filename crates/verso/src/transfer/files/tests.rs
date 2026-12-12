@@ -105,10 +105,10 @@ impl Env {
         let library_changed = Arc::new(AtomicBool::new(false));
         let dictionaries_changed = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(Recorded::default());
+        store.with_space_free(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024)));
         let files = Files::new(
             root.clone(),
             store.clone(),
-            Space::new(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024))),
             activity.clone(),
             developer,
             library_changed.clone(),
@@ -126,11 +126,7 @@ impl Env {
                 dictionaries: None,
                 files: Some(files),
                 translate: None,
-                screenshots: Some(Screenshots::new(
-                    store.clone(),
-                    Space::new(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024))),
-                    activity.clone(),
-                )),
+                screenshots: Some(Screenshots::new(store.clone(), activity.clone())),
                 progress_sync: None,
             },
         ));
@@ -1049,9 +1045,9 @@ fn sweeping_a_folder_removes_only_stale_parts() {
     File::create(&fresh).unwrap();
     // An upload still writing stays, even if the clock jumped past its date.
     let writing = env.root.join("documents/.verso-upload.3.part");
-    let live = crate::transfer::server::PartFile::create(writing.clone()).unwrap();
+    let live = crate::library::intake::PartFile::create(writing.clone()).unwrap();
     File::options().write(true).open(&writing).unwrap().set_modified(old).unwrap();
-    super::sweep_stale_parts(&env.root.join("documents"));
+    crate::library::intake::sweep_stale_parts(&env.root.join("documents"));
     assert!(!stale.exists());
     assert!(fresh.exists());
     assert!(writing.exists());

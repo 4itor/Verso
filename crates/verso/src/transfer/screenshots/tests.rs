@@ -2,11 +2,11 @@
 //! files count, inline and download responses, delete, and the zip.
 
 use super::*;
+use crate::library::intake::FREE_SPACE_RESERVE;
 use crate::transfer::api::{Api, Context};
 use crate::transfer::auth::Auth;
 use crate::transfer::device::FreeSpace;
 use crate::transfer::server::{Server, Timeouts};
-use crate::transfer::upload::FREE_SPACE_RESERVE;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -46,7 +46,8 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().join("data"));
         let activity = Arc::new(Recorded::default());
-        let screenshots = Screenshots::new(store.clone(), Space::new(free), activity.clone());
+        store.with_space_free(free);
+        let screenshots = Screenshots::new(store.clone(), activity.clone());
         let api = Arc::new(Api::new(
             Auth::with_code("4827".into()),
             Context {
@@ -374,7 +375,8 @@ fn a_file_that_grew_since_the_listing_is_reserved_for_beside_the_archive() {
 fn a_stopping_server_ends_the_zip_with_503() {
     let env = Env::new();
     env.shot("a.png", &[1; 500], 10);
-    let shots = Screenshots::new(env.store.clone(), Space::new(Arc::new(|_| Ok(10 * GIB))), env.activity.clone());
+    env.store.with_space_free(Arc::new(|_| Ok(10 * GIB)));
+    let shots = Screenshots::new(env.store.clone(), env.activity.clone());
     assert_eq!(shots.zip(&Stop::stopped()).status, 503);
     assert!(
         fs::read_dir(env.store.root()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("scratch"))

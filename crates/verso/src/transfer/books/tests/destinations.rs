@@ -76,7 +76,7 @@ fn enforces_destinations_inside_library_folders_and_supports_new_folder() {
 #[test]
 fn destinations_must_be_spelled_as_their_folder_lists_them() {
     fn fat_listing(dir: &Path) -> io::Result<Vec<String>> {
-        Ok(crate::transfer::files::list_names(dir)?.into_iter().filter(|n| !n.contains('~')).collect())
+        Ok(crate::library::intake::list_names(dir)?.into_iter().filter(|n| !n.contains('~')).collect())
     }
     let env = Env::new();
     let roots = [env.library_dir.clone()];
@@ -84,15 +84,21 @@ fn destinations_must_be_spelled_as_their_folder_lists_them() {
     std::fs::create_dir_all(env.library_dir.join("Novels/Old~1")).unwrap();
     for folder in ["HIDDEN~1", "HIDDEN~1/data", "Novels/Old~1"] {
         let path = env.library_dir.join(folder);
-        let refused = validate_destination(path.to_str().unwrap(), &roots, fat_listing);
-        assert_eq!(refused.map_err(|e| e.0), Err(400), "{folder}");
+        let refused = crate::library::intake::validate_destination(path.to_str().unwrap(), &roots, fat_listing);
+        assert!(matches!(refused, Err(crate::library::intake::Error::Destination(400, _))), "{folder}");
     }
     // A link spelled as listed still leads to the unlisted spelling.
     std::os::unix::fs::symlink(env.library_dir.join("HIDDEN~1"), env.library_dir.join("Shelf")).unwrap();
     let shelf = env.library_dir.join("Shelf");
-    assert_eq!(validate_destination(shelf.to_str().unwrap(), &roots, fat_listing).map_err(|e| e.0), Err(400));
+    assert!(matches!(
+        crate::library::intake::validate_destination(shelf.to_str().unwrap(), &roots, fat_listing),
+        Err(crate::library::intake::Error::Destination(400, _))
+    ));
     let novels = env.library_dir.join("Novels");
-    assert_eq!(validate_destination(novels.to_str().unwrap(), &roots, fat_listing), Ok(novels.clone()));
+    assert_eq!(
+        crate::library::intake::validate_destination(novels.to_str().unwrap(), &roots, fat_listing).unwrap(),
+        novels
+    );
 }
 
 #[test]

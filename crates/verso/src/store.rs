@@ -235,6 +235,10 @@ pub struct Store {
     /// Shared library worker: screens and Wi-Fi transfer share one handle while
     /// any is open, and dropping the last handle stops and joins its thread.
     library_worker: std::sync::Arc<std::sync::Mutex<std::sync::Weak<crate::library::worker::WorkerInner>>>,
+    /// The one free-space reservation uploads and catalogue downloads share
+    /// (`library::intake::Space`): neither can spend the 50 MB reserve the
+    /// other is holding. Made on first use.
+    space: std::sync::Arc<std::sync::OnceLock<crate::library::intake::Space>>,
     selected_home: std::sync::Arc<std::sync::Mutex<Option<crate::library::Book>>>,
     /// The book known to lead `opened.json`, so its saves (page turns) skip
     /// reading the file. None when unknown.
@@ -355,6 +359,7 @@ impl Store {
             dictionary_service: Default::default(),
             dictionary_folder_revision: Default::default(),
             library_worker: Default::default(),
+            space: Default::default(),
             updates: Default::default(),
             online: Default::default(),
             sync: Default::default(),
@@ -533,6 +538,18 @@ impl Store {
     #[cfg(test)]
     pub fn install_library_worker(&self, worker: &crate::library::worker::Worker) {
         *self.library_worker.lock_unpoisoned() = worker.weak();
+    }
+    /// The free-space reservation shared by book receives (uploads and
+    /// catalogue downloads), made on first use. Worker clones keep it: it
+    /// holds no `Store`, so it can't cycle.
+    pub fn space(&self) -> &crate::library::intake::Space {
+        self.space.get_or_init(crate::library::intake::Space::new)
+    }
+    /// Test-only: report free space through `free` instead of the device,
+    /// for this store's shared reservation.
+    #[cfg(test)]
+    pub(crate) fn with_space_free(&self, free: crate::library::intake::FreeSpace) {
+        let _ = self.space.set(crate::library::intake::Space::with_free(free));
     }
     /// The defaults while `settings.json` can't be read (see `read_settings`);
     /// they aren't cached, so the next call reads it again.
@@ -1137,6 +1154,7 @@ impl Store {
             dictionary_service: Default::default(),
             dictionary_folder_revision: Default::default(),
             library_worker: Default::default(),
+            space: Default::default(),
             updates: Default::default(),
             online: Default::default(),
             sync: Default::default(),

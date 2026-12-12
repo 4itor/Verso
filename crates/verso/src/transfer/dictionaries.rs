@@ -16,11 +16,10 @@ use serde_json::{Value, json};
 
 use super::Activity;
 use super::http::{BUFFER, Body, Request, Response, Stop};
-use super::upload::{
-    ActivitySink, Reservation, Space, UploadGuard, create_part, err, read_error, receive, write_error,
-};
+use super::upload::{ActivitySink, UploadGuard, err, intake_error, read_error, receive, write_error};
 use crate::dictionary::worker::{DeleteError, Service};
 use crate::dictionary::{self, COMPANION_EXTS, Info, basename, companion, discover_catalog, is_gzip, sibling};
+use crate::library::intake::{self, Reservation};
 use crate::store::Store;
 
 /// Maximum total unpacked bytes across one archive or staging batch (2 GiB).
@@ -139,7 +138,6 @@ impl Drop for Receiving<'_> {
 /// Everything the Dictionaries API handlers need.
 pub struct Dictionaries {
     store: Store,
-    space: Space,
     activity: Arc<dyn ActivitySink>,
     changed: Arc<AtomicBool>,
     staging_root: PathBuf,
@@ -160,13 +158,12 @@ pub(super) fn sweep_staging(data: &Path) {
 }
 
 impl Dictionaries {
-    pub fn new(store: Store, space: Space, activity: Arc<dyn ActivitySink>, changed: Arc<AtomicBool>) -> Self {
-        Self::with_limits(store, space, activity, changed, Limits::default())
+    pub fn new(store: Store, activity: Arc<dyn ActivitySink>, changed: Arc<AtomicBool>) -> Self {
+        Self::with_limits(store, activity, changed, Limits::default())
     }
 
     pub(crate) fn with_limits(
         store: Store,
-        space: Space,
         activity: Arc<dyn ActivitySink>,
         changed: Arc<AtomicBool>,
         limits: Limits,
@@ -174,7 +171,6 @@ impl Dictionaries {
         let staging_root = staging_root(&store.root());
         Self {
             store,
-            space,
             activity,
             changed,
             staging_root,
@@ -324,7 +320,7 @@ impl Dictionaries {
             return write_error("Couldn't prepare dictionary staging", e);
         }
 
-        let mut tracker = UnpackTracker::new(self.limits, &self.space, staging.path(), body.stop());
+        let mut tracker = UnpackTracker::new(self.limits, self.store.space(), staging.path(), body.stop());
         let unpack_result = match kind {
             ArchiveKind::Zip => self.unpack_zip_upload(staging.path(), &unpacked, body, reserved, &mut tracker),
             ArchiveKind::TarGz | ArchiveKind::TarBz2 => {
@@ -368,7 +364,7 @@ impl Dictionaries {
         let receiving = receiving.expect("asked for");
 
         let guard = UploadGuard::start(&*self.activity, name.clone());
-        let mut part = match create_part(&batch_dir, &name) {
+        let mut part = match intake::create_part(&batch_dir, &name) {
             Ok(part) => part,
             Err(e) => return write_error("Couldn't start saving dictionary file", e),
         };
@@ -448,7 +444,7 @@ impl Dictionaries {
             }
         };
         let staging = StagingDir { path: batch.dir };
-        let mut tracker = UnpackTracker::new(self.limits, &self.space, staging.path(), stop.clone());
+        let mut tracker = UnpackTracker::new(self.limits, self.store.space(), staging.path(), stop.clone());
         tracker.bytes = batch.files.values().map(|(_, n)| *n).fold(0, u64::saturating_add);
         tracker.entries = batch.files.len();
         self.install_staged(staging.path(), &mut tracker, None)
@@ -483,7 +479,7 @@ impl Dictionaries {
         let dir = self.store.dictionary_dir();
         let probe = if dir.exists() { dir } else { self.store.root() };
         let _ = fs::create_dir_all(&probe);
-        self.space.reserve(&probe, needed)
+        self.store.space().reserve(&probe, needed).map_err(intake_error)
     }
 
     fn unpack_zip_upload(
@@ -494,7 +490,7 @@ impl Dictionaries {
         mut reserved: Reservation,
         tracker: &mut UnpackTracker<'_>,
     ) -> Result<(), Response> {
-        let mut part = create_part(staging, "upload.zip")
+        let mut part = intake::create_part(staging, "upload.zip")
             .map_err(|e| write_error("Couldn't start saving dictionary archive", e))?;
         receive(body, &mut part, &mut vec![0u8; BUFFER], "the dictionary archive", &mut reserved, |_| {})?;
         drop(reserved);
@@ -665,7 +661,7 @@ struct UnpackTracker<'a> {
     limits: Limits,
     /// Unpacking gives up when the server stops.
     stop: Stop,
-    space: &'a Space,
+    space: &'a crate::library::intake::Space,
     probe_dir: &'a Path,
     /// A streamed archive's upload, released as it unpacks.
     reserved: Option<Reservation>,
@@ -677,7 +673,7 @@ struct UnpackTracker<'a> {
 }
 
 impl<'a> UnpackTracker<'a> {
-    fn new(limits: Limits, space: &'a Space, probe_dir: &'a Path, stop: Stop) -> Self {
+    fn new(limits: Limits, space: &'a crate::library::intake::Space, probe_dir: &'a Path, stop: Stop) -> Self {
         Self {
             limits,
             stop,
@@ -728,7 +724,7 @@ impl<'a> UnpackTracker<'a> {
 
     /// Room for `needed` more bytes, beyond the reserve.
     fn check_free_for(&self, needed: u64) -> Result<(), Response> {
-        self.space.check(self.probe_dir, needed)
+        self.space.check(self.probe_dir, needed).map_err(intake_error)
     }
 }
 

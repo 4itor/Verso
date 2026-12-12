@@ -70,7 +70,7 @@ fn pdf_uploads_check_the_header_and_open_like_the_library() {
     assert!(body["error"].as_str().unwrap().contains("isn't a valid PDF"), "{body}");
     assert!(!env.library_dir.join(".verso-upload.part").exists());
     // A header but nothing MuPDF can open: rejected after saving, part file deleted.
-    let mut late = vec![b'x'; PDF_HEADER_WITHIN - PDF_HEADER.len() + 1];
+    let mut late = vec![b'x'; crate::library::intake::PDF_HEADER_WITHIN - crate::library::intake::PDF_HEADER.len() + 1];
     late.extend_from_slice(b"%PDF-1.7");
     let (status, body) = env.upload(&env.library_dir, "late.pdf", &late);
     assert_eq!(status, 400, "a header past the first 1,024 bytes");
@@ -233,7 +233,7 @@ fn interrupted_upload_deletes_part_file_and_clears_receiving_activity() {
         env.cookie
     );
     stream.write_all(head.as_bytes()).unwrap();
-    let mut partial = Vec::from(*ZIP_HEADER);
+    let mut partial = Vec::from(*crate::library::intake::ZIP_HEADER);
     partial.extend(vec![0u8; 100_000]);
     stream.write_all(&partial).unwrap();
     let part = env.library_dir.join(".verso-upload.part");
@@ -400,16 +400,16 @@ fn validates_book_names() {
         "x.sdr.md",
         "x.sdr.pdf",
     ] {
-        assert!(sanitize_book_name(bad).is_err(), "{bad:?}");
+        assert!(crate::library::intake::sanitize_book_name(bad).is_err(), "{bad:?}");
     }
-    assert_eq!(sanitize_book_name("Dune: Messiah?.epub").unwrap(), "Dune_ Messiah_.epub");
-    assert_eq!(sanitize_book_name("Граф Монте-Кристо.EPUB").unwrap(), "Граф Монте-Кристо.EPUB");
-    assert_eq!(sanitize_book_name("Notes: Draft?.md").unwrap(), "Notes_ Draft_.md");
-    assert_eq!(sanitize_book_name("Заметки.MARKDOWN").unwrap(), "Заметки.MARKDOWN");
-    assert_eq!(sanitize_book_name("Paper: v2.PDF").unwrap(), "Paper_ v2.PDF");
-    assert_eq!(sanitize_book_name("Saga: 1?.CBZ").unwrap(), "Saga_ 1_.CBZ");
-    assert_eq!(sanitize_book_name("Tale: 2?.fb2.zip").unwrap(), "Tale_ 2_.fb2.zip");
-    assert!(sanitize_book_name("Saga.cbr").is_err(), "RAR comics aren't supported");
+    assert_eq!(crate::library::intake::sanitize_book_name("Dune: Messiah?.epub").unwrap(), "Dune_ Messiah_.epub");
+    assert_eq!(crate::library::intake::sanitize_book_name("Граф Монте-Кристо.EPUB").unwrap(), "Граф Монте-Кристо.EPUB");
+    assert_eq!(crate::library::intake::sanitize_book_name("Notes: Draft?.md").unwrap(), "Notes_ Draft_.md");
+    assert_eq!(crate::library::intake::sanitize_book_name("Заметки.MARKDOWN").unwrap(), "Заметки.MARKDOWN");
+    assert_eq!(crate::library::intake::sanitize_book_name("Paper: v2.PDF").unwrap(), "Paper_ v2.PDF");
+    assert_eq!(crate::library::intake::sanitize_book_name("Saga: 1?.CBZ").unwrap(), "Saga_ 1_.CBZ");
+    assert_eq!(crate::library::intake::sanitize_book_name("Tale: 2?.fb2.zip").unwrap(), "Tale_ 2_.fb2.zip");
+    assert!(crate::library::intake::sanitize_book_name("Saga.cbr").is_err(), "RAR comics aren't supported");
     let _ = auth::COOKIE;
 }
 
