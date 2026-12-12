@@ -615,13 +615,17 @@ impl Books {
     pub(super) fn apply_changes(&mut self, changes: Vec<(u64, PathChange)>, cx: &mut EventCx) {
         self.warm_seq = self.warm_seq.wrapping_add(1);
         let text_files = self.store.settings().text_files();
+        // One copy-on-write for the whole batch: `make_mut` clones only
+        // while the snapshot Settings took (or another holder) is still
+        // alive, never once per change.
+        if self.browsing_ready {
+            let index = Arc::make_mut(&mut self.index);
+            for (_, change) in &changes {
+                change.apply(index);
+            }
+        }
         for (_, change) in &changes {
             change.apply_home(&mut self.home, &self.roots, &text_files);
-            if self.browsing_ready {
-                let mut index = Arc::try_unwrap(self.index.clone()).unwrap_or_else(|arc| (*arc).clone());
-                change.apply(&mut index);
-                self.index = Arc::new(index);
-            }
             if let PathChange::Move(from, to) = change {
                 self.navigation.move_path(from, to);
             }

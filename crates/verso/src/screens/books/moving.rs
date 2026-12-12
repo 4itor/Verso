@@ -465,7 +465,7 @@ mod tests {
                     if moved_a { dest.join("A (3).epub") } else { library.join("Source/A.epub") }
                 );
                 // Replaying an older in-flight publication cannot undo paths.
-                b.pending = Some(Snapshot { index: original, ..Default::default() });
+                b.pending = Some(Snapshot { index: Arc::new(original), ..Default::default() });
                 b.apply_pending(cx);
                 assert_eq!(
                     b.index.books.iter().find(|e| e.id == "0").unwrap().path,

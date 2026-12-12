@@ -156,7 +156,7 @@ impl Screen for Books {
         if let Some(snapshot) = &self.pending
             && !snapshot.partial
         {
-            return Some(Arc::new(snapshot.index.clone()));
+            return Some(snapshot.index.clone());
         }
         if self.browsing_ready || !self.index.books.is_empty() {
             return Some(self.index.clone());

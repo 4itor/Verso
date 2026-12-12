@@ -324,14 +324,14 @@ impl Books {
                 if *revision > snapshot.revision {
                     // A publication older than a queued edit must not undo
                     // it: replay the edit over the snapshot, as below.
-                    change.apply(&mut snapshot.index);
+                    change.apply(Arc::make_mut(&mut snapshot.index));
                     replayed = true;
                 }
             }
             let started = std::time::Instant::now();
             cx.redraw();
             self.sort_keys.index_changed(&self.index.books, &snapshot.index.books);
-            self.index = Arc::new(snapshot.index);
+            self.index = snapshot.index;
             self.index_revision = snapshot.revision;
             self.prune_changes();
             self.use_collections(snapshot.collections.take(), snapshot.groups.take(), replayed);

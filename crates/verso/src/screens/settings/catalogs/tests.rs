@@ -83,7 +83,58 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
     let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
     assert!(panel.field.value().is_empty(), "the panel never starts from the saved password");
 
-    // Saving it empty asks for one and keeps the saved password.
+    // Typing in the panel is masked: dots, never the typed characters,
+    // and the caret sits among the dots.
+    {
+        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        assert!(panel.field.masked, "the password panel's field is masked");
+    }
+    cx_screen.page.page.apply_input(
+        &TextInput::Insert("typed-pass".into()),
+        &mut EventCx {
+            theme: &t,
+            screen: SCREEN,
+            l10n: crate::i18n::L10n::default(),
+            now: std::time::Instant::now(),
+            toast: &mut None,
+            forced: &mut vec![],
+            needs_redraw: &mut false,
+            swipe: &mut None,
+            battery: None,
+            dark: false,
+        },
+    );
+    {
+        let mut text = crate::gfx::TextRenderer::new();
+        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        assert_eq!(panel.field.value(), "typed-pass", "the value is kept for saving");
+        let (_, shown, caret) = panel.field.shown_at(&mut text, t.body, 5000.0);
+        assert_eq!(shown.as_ref(), "••••••••••", "ten graphemes, ten dots: {shown}");
+        assert_eq!(caret, shown.len(), "the caret sits at the dots' end");
+        // Typing grapheme clusters: still dots, caret with them.
+        cx_screen.page.page.apply_input(
+            &TextInput::Insert("é👩‍👩‍👧‍👦".into()),
+            &mut EventCx {
+                theme: &t,
+                screen: SCREEN,
+                l10n: crate::i18n::L10n::default(),
+                now: std::time::Instant::now(),
+                toast: &mut None,
+                forced: &mut vec![],
+                needs_redraw: &mut false,
+                swipe: &mut None,
+                battery: None,
+                dark: false,
+            },
+        );
+        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        let (_, shown, caret) = panel.field.shown_at(&mut text, t.body, 5000.0);
+        assert_eq!(shown.as_ref(), "••••••••••••", "twelve graphemes, twelve dots: {shown}");
+        assert_eq!(caret, shown.len());
+    }
+
+    // Saving the panel typed asks for nothing and replaces the password,
+    // still never shown.
     let mut toast = None;
     let mut redraw = false;
     let mut cx = EventCx {
@@ -99,8 +150,34 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
         dark: false,
     };
     cx_screen.page.page.save_field(&mut cx);
+    assert!(toast.is_none(), "no toast on a good save");
+    assert_eq!(
+        find_catalog(&cx_screen.page.page.env.store, "home").unwrap().password,
+        "typed-passé👩‍👩‍👧‍👦",
+        "the typed password is saved, shown nowhere"
+    );
+
+    // Reopening opens empty again, and saving that empty asks for one
+    // and keeps the saved password.
+    cx_screen.page.page.edit(Field::Password, &t, cx_screen.page.page.env.store.l10n());
+    let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+    assert!(panel.field.value().is_empty() && panel.field.masked);
+    let mut toast = None;
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: std::time::Instant::now(),
+        toast: &mut toast,
+        forced: &mut vec![],
+        needs_redraw: &mut false,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    cx_screen.page.page.save_field(&mut cx);
     assert_eq!(toast.as_ref().map(|x| x.text.as_str()), Some("Enter a password"));
-    assert_eq!(find_catalog(&cx_screen.page.page.env.store, "home").unwrap().password, "secret-pass");
+    assert_eq!(find_catalog(&cx_screen.page.page.env.store, "home").unwrap().password, "typed-passé👩‍👩‍👧‍👦");
 
     // A catalogue with no password shows the word, not dots.
     let mut bare = sample("bare");
@@ -175,6 +252,166 @@ fn test_connection_answers_on_the_page() {
     );
     assert_eq!(screen.page.page.tested, Some(Err(TestError::WifiOff)));
     assert!(server.paths().is_empty(), "nothing was asked with Wi-Fi off");
+}
+
+/// A test in flight when the catalogue is saved (or the editor returns
+/// from a screen over it) is forgotten: its reply, asked of the old
+/// address and login, never lands on the editor.
+#[test]
+fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let gate = Arc::new(AtomicBool::new(false));
+    let server = Server::answering({
+        let gate = gate.clone();
+        move |_| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Http::Ok(feed())
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/opds");
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.page.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    assert!(screen.page.page.testing.is_some(), "the test is on its way");
+
+    // Save a field: the in-flight test is forgotten at once.
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: screen.page.page.env.store.l10n(),
+        now: std::time::Instant::now(),
+        toast: &mut None,
+        forced: &mut vec![],
+        needs_redraw: &mut false,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    screen.page.page.catalog.name = "Renamed".into();
+    assert!(screen.page.page.persist(&mut cx));
+    assert!(screen.page.page.testing.is_none() && screen.page.page.tested.is_none(), "the save forgot the test");
+
+    // Even when the old request eventually answers, nothing lands.
+    gate.store(true, Ordering::SeqCst);
+    let toast = settle(&mut screen, &t, SCREEN);
+    assert_eq!(toast, None, "no stale toast: {toast:?}");
+    assert_eq!(screen.page.page.tested, None, "no stale answer on the page");
+    assert_eq!(find_catalog(&screen.page.page.env.store, "home").unwrap().name, "Renamed");
+
+    // Returning likewise: a test asked, then Back from over the editor.
+    let gate2 = Arc::new(AtomicBool::new(false));
+    let server2 = Server::answering({
+        let gate2 = gate2.clone();
+        move |_| {
+            while !gate2.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Http::Ok(feed())
+        }
+    });
+    let mut catalog2 = sample("home2");
+    catalog2.url = server2.url("/opds");
+    let (mut screen2, _) = editor(&server2, &catalog2, true, false);
+    draw(&mut screen2, &t, SCREEN);
+    let test_rect2 = screen2.page.control("test");
+    tap(&mut screen2, &t, SCREEN, test_rect2);
+    assert!(screen2.page.page.testing.is_some());
+    let mut cx2 = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: screen2.page.page.env.store.l10n(),
+        now: std::time::Instant::now(),
+        toast: &mut None,
+        forced: &mut vec![],
+        needs_redraw: &mut false,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    screen2.page.page.on_return(&mut cx2);
+    assert!(screen2.page.page.testing.is_none(), "the return forgot the test");
+    gate2.store(true, Ordering::SeqCst);
+    assert_eq!(settle(&mut screen2, &t, SCREEN), None);
+    assert_eq!(screen2.page.page.tested, None);
+}
+
+/// A preset's scheme-only pattern (`http://`) is not an address: *Test
+/// connection* stays disabled until something of the reader's own is
+/// typed, and a save stores the field empty.
+#[test]
+fn a_scheme_only_address_cannot_be_tested_and_saves_empty() {
+    let server = Server::answering(|_| Http::Ok(feed()));
+    let mut catalog = sample("home");
+    catalog.url = "http://".into();
+    catalog.preset = "calibre".into();
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    draw(&mut screen, &t, SCREEN);
+    assert!(!screen.page.page.can_test(), "a scheme alone tests nothing");
+    assert_eq!(screen.page.page.catalog.url, "http://", "the field holds only the pattern");
+    assert_eq!(screen.page.page.draft().url, "http://", "the pattern, not an address");
+    let mut toast = None;
+    let mut redraw = false;
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: std::time::Instant::now(),
+        toast: &mut toast,
+        forced: &mut vec![],
+        needs_redraw: &mut redraw,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    screen.page.page.catalog.name = "Named".into();
+    assert!(screen.page.page.persist(&mut cx));
+    assert_eq!(find_catalog(&screen.page.page.env.store, "home").unwrap().url, "", "saved empty, not the pattern");
+    assert!(server.paths().is_empty(), "nothing was asked");
+}
+
+/// Add then an actual edit: the catalogue is saved on that first save,
+/// and only then (the editor's `persist` upserts a record that does
+/// not exist yet, so one field typed is enough).
+#[test]
+fn an_added_catalogue_is_saved_on_its_first_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    let t = Theme::for_dpi(300);
+    let mut page = SettingsPage::new(&t, SCREEN, store.clone(), CatalogsPage::new(env(&store)));
+    draw(&mut page, &t, SCREEN);
+    let add = page.control("add");
+    let (Action::Push(mut editor), _) = tap(&mut page, &t, SCREEN, add) else { panic!("Add") };
+    assert!(store.catalogs().is_empty(), "Add alone saves nothing");
+    draw(editor.as_mut(), &t, SCREEN);
+    // The editor over the unsaved id: typing a name and saving saves it.
+    let mut editor_page = CatalogPage::new(&t, SCREEN, env(&store), page.page.pending_new.clone().unwrap());
+    let mut toast = None;
+    let mut redraw = false;
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: std::time::Instant::now(),
+        toast: &mut toast,
+        forced: &mut vec![],
+        needs_redraw: &mut redraw,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    editor_page.edit(Field::Name, &t, store.l10n());
+    editor_page.apply_input(&TextInput::Insert("Home".into()), &mut cx);
+    assert!(store.catalogs().is_empty(), "typing alone saves nothing");
+    editor_page.save_field(&mut cx);
+    assert_eq!(store.catalogs().len(), 1, "the first saved field creates the catalogue");
+    assert_eq!(store.catalogs()[0].name, "Home");
+    drop(editor);
 }
 
 /// *Remove* deletes the catalogue after its confirmation: Cancel keeps
@@ -281,7 +518,8 @@ fn save_books_to_lists_only_library_folders() {
 }
 
 /// The list page: catalogues link to their editor, Add opens a fresh
-/// one already saved, and the *Save books to* row opens the choice.
+/// one (unsaved until its editor saves a field), and the *Save books
+/// to* row opens the choice.
 #[test]
 fn the_list_links_to_each_catalogue_and_adds_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -299,12 +537,15 @@ fn the_list_links_to_each_catalogue_and_adds_one() {
     draw(editor.as_mut(), &t, SCREEN);
     assert!(matches!(tap(editor.as_mut(), &t, SCREEN, back(&t)).0, Action::Pop));
 
-    // Add catalogue: a new empty one, saved, opened.
+    // Add catalogue: a new empty one, opened unsaved — Back without
+    // editing creates no shortcut and no record.
     let add = page.control("add");
-    let (Action::Push(editor), _) = tap(&mut page, &t, SCREEN, add) else { panic!("Add opens a new catalogue") };
+    let (Action::Push(mut editor), _) = tap(&mut page, &t, SCREEN, add) else { panic!("Add opens a new catalogue") };
     assert_eq!(editor.name(), "Catalogue");
-    assert_eq!(store.catalogs().len(), 2, "the new catalogue is saved");
-    assert!(store.catalogs().iter().any(|c| c.url.is_empty() && c.name.is_empty()));
+    assert_eq!(store.catalogs().len(), 1, "nothing is saved until the editor saves a field");
+    draw(editor.as_mut(), &t, SCREEN);
+    assert!(matches!(tap(editor.as_mut(), &t, SCREEN, back(&t)).0, Action::Pop));
+    assert_eq!(store.catalogs().len(), 1, "Add then Back leaves no catalogue behind");
 
     // Save books to opens the choice page.
     let save_to = page.control("save_to");
@@ -345,4 +586,66 @@ fn the_editor_fits_every_screen() {
     };
     assert!(warned("x"), "a password over plain HTTP warns");
     assert!(!warned(""), "no password, no warning");
+}
+
+/// Fifty catalogues in both orientations: the list pages (every row
+/// reachable, *Save books to* and Add on the last page), the editor
+/// fits, and search still finds the list.
+#[test]
+fn fifty_catalogues_page_in_both_orientations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    let many: Vec<Catalog> = (0..50)
+        .map(|i| {
+            let mut c = sample(&format!("cat-{i}"));
+            c.name = format!("Catalogue {i}");
+            c
+        })
+        .collect();
+    store.update_catalogs(|catalogs| *catalogs = many).unwrap();
+    // Small: the 6" profile both ways (600x800 at 167 dpi).
+    for (w, h) in [(600, 800), (800, 600)] {
+        let t = Theme::for_dpi(167);
+        let screen = Rect::new(0, 0, w, h);
+        let content = screen.split_top(t.top_bar).1.inset(t.margin);
+        let mut page = CatalogsPage::new(env(&store));
+        let window = page.window(&t, content).expect("fifty catalogues page");
+        assert!(window.pages > 1, "{w}x{h}: {} pages", window.pages);
+        // Every catalogue is shown on exactly one page, and the last
+        // page carries Add (disabled at fifty) and *Save books to*.
+        let mut seen: Vec<String> = Vec::new();
+        for p in 0..window.pages {
+            page.page = p;
+            let shown = page.shown(&t, content, screen);
+            for row in shown.iter().flat_map(|s| &s.rows) {
+                if row.id.starts_with("catalog-") {
+                    seen.push(row.label.clone());
+                }
+            }
+            if p + 1 == window.pages {
+                let ids: Vec<_> = shown.iter().flat_map(|s| &s.rows).map(|r| r.id).collect();
+                assert!(ids.contains(&"add"), "{w}x{h}: Add on the last page");
+                assert!(ids.contains(&"save_to"), "{w}x{h}: Save books to shown");
+            } else {
+                assert!(
+                    !page.shown(&t, content, screen).iter().flat_map(|s| &s.rows).any(|r| r.id == "add"),
+                    "{w}x{h}: Add only on the last page"
+                );
+            }
+        }
+        assert_eq!(seen.len(), 50, "{w}x{h}: every catalogue reachable");
+        assert_eq!(seen.first().unwrap(), "Catalogue 0");
+        assert_eq!(seen.last().unwrap(), "Catalogue 49");
+        // Drawn: rows stay inside the content, clear of the pager strip.
+        page.page = 0;
+        let mut wrapped = SettingsPage::new(&t, screen, store.clone(), page);
+        draw(&mut wrapped, &t, screen);
+        let errors = wrapped.fit_errors(&t, screen);
+        assert!(errors.is_empty(), "{w}x{h}: {}", errors.join("\n"));
+    }
+    // Search finds the Catalogs page (and its rows) with fifty saved.
+    let t = Theme::for_dpi(300);
+    let index = super::super::search::index(&t, SCREEN, &env(&store));
+    let found = super::super::search::find(&index, "catalogs");
+    assert!(found.iter().any(|&i| index[i].page == PageId::Catalogs), "the Catalogs list stays searchable at fifty");
 }

@@ -35,7 +35,7 @@ use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, ButtonKind, List, ListEvent, Pager, PagerEvent, TextField, TopBar, list};
 
 use super::input_panel::{InputPanel, PanelEvent};
-use super::model::{Page, Row, RowEvent, RowId, Section};
+use super::model::{Page, Row, RowEvent, RowId, Section, Window};
 use super::{Env, PageId, SettingsScreen, save};
 
 #[cfg(test)]
@@ -398,36 +398,103 @@ impl Drop for TestWorker {
 
 pub(super) struct CatalogsPage {
     env: Env,
+    /// A catalogue added but not yet edited (nothing typed, no preset
+    /// picked): it is not saved until its editor saves a field, and
+    /// leaving it unsaved discards it.
+    pending_new: Option<String>,
+    /// The catalogue page shown (0-based) when the list pages.
+    page: usize,
 }
 
 impl CatalogsPage {
     pub(super) fn new(env: Env) -> Self {
-        Self { env }
+        Self { env, pending_new: None, page: 0 }
     }
 
-    /// A new, empty catalogue, saved so the editor opens on a record
-    /// that exists. None when it couldn't be saved (the toast says so).
-    fn add(&self, cx: &mut EventCx) -> Option<String> {
-        let catalog = Catalog {
-            id: new_catalog_id(),
-            name: String::new(),
-            url: String::new(),
-            username: String::new(),
-            password: String::new(),
-            preset: String::new(),
-        };
-        if upsert(&self.env.store, &catalog) {
-            Some(catalog.id)
-        } else {
-            cx.toast(cx.l10n.t("catalog-save-failed"), None);
-            None
+    /// How many catalogue rows fit one page of `content`, with the
+    /// pager strip reserved under them and *Save books to* always shown.
+    /// Landscape lays the sections in two columns but never splits one,
+    /// so a page's slice is measured for one column: the catalogue
+    /// section alone must fit, with *Save books to* in the other column.
+    fn per_page(t: &Theme, content: Rect, _two_columns: bool) -> usize {
+        let strip_h = t.button_h + t.margin;
+        let rows_h = (content.h - strip_h).max(t.row);
+        (rows_h / t.row).max(1) as usize
+    }
+
+    /// The catalogue list's paging for `content`: (page shown, pages).
+    fn paging(&self, t: &Theme, content: Rect, screen: Rect) -> (usize, usize) {
+        let count = self.env.store.catalogs().len();
+        if count == 0 {
+            return (0, 1);
         }
+        let per = Self::per_page(t, content, screen.w > screen.h).max(1);
+        let pages = count.div_ceil(per);
+        (self.page.min(pages - 1), pages)
+    }
+
+    /// A new catalogue's id, unsaved until the editor first saves it.
+    /// None when the list is full (the Add row is disabled then, too).
+    fn add(&mut self) -> Option<String> {
+        if self.env.store.catalogs().len() + usize::from(self.pending_new.is_some()) >= MAX_CATALOGS {
+            return None;
+        }
+        let id = new_catalog_id();
+        self.pending_new = Some(id.clone());
+        Some(id)
     }
 }
 
 impl Page for CatalogsPage {
     fn id(&self) -> PageId {
         PageId::Catalogs
+    }
+
+    fn window(&self, t: &Theme, content: Rect) -> Option<Window> {
+        // The screen's orientation decides one column or two; the
+        // content's shape says the same here.
+        let (page, pages) = self.paging(t, content, Rect { w: content.w, h: content.h, ..content });
+        (pages > 1).then_some(Window { page, pages })
+    }
+
+    fn shown(&self, t: &Theme, content: Rect, screen: Rect) -> Vec<Section> {
+        let store = &self.env.store;
+        let l10n = store.l10n();
+        let catalogs = store.catalogs();
+        let (page, _) = self.paging(t, content, screen);
+        let per = Self::per_page(t, content, screen.w > screen.h).max(1);
+        let from = page * per;
+        let to = (from + per).min(catalogs.len());
+        let last_page = to >= catalogs.len();
+        let mut rows: Vec<Row> = catalogs[from..to]
+            .iter()
+            .enumerate()
+            .map(|(k, catalog)| {
+                let i = from + k;
+                Row::link(
+                    CATALOG_ROW_IDS[i],
+                    if catalog.name.trim().is_empty() { catalog_value(catalog, l10n) } else { catalog.name.clone() },
+                )
+                .value(catalog_value(catalog, l10n))
+                .keywords(l10n.keywords("catalog-kw-open"))
+            })
+            .collect();
+        if last_page {
+            rows.push(
+                Row::button("add", l10n.t("catalog-add"), ButtonKind::Secondary)
+                    .enabled(catalogs.len() + usize::from(self.pending_new.is_some()) < MAX_CATALOGS)
+                    .keywords(l10n.keywords("catalog-kw-add")),
+            );
+        }
+        let save_to = Row::link("save_to", l10n.t("catalog-save-to"))
+            .value(catalog_folder_summary(store))
+            .keywords(l10n.keywords("catalog-kw-save-to"))
+            .opens(PageId::CatalogFolder);
+        let mut sections = vec![Section::new(rows), Section::new(vec![save_to])];
+        if catalogs.is_empty() {
+            sections.push(Section::new(vec![Row::text("empty", l10n.t("catalog-empty-note"))]));
+        }
+        sections
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -448,7 +515,7 @@ impl Page for CatalogsPage {
             .collect();
         rows.push(
             Row::button("add", l10n.t("catalog-add"), ButtonKind::Secondary)
-                .enabled(catalogs.len() < MAX_CATALOGS)
+                .enabled(catalogs.len() + usize::from(self.pending_new.is_some()) < MAX_CATALOGS)
                 .keywords(l10n.keywords("catalog-kw-add")),
         );
         let save_to = Row::link("save_to", l10n.t("catalog-save-to"))
@@ -465,7 +532,7 @@ impl Page for CatalogsPage {
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
         match (id, event) {
             ("add", RowEvent::Tap) => {
-                if let Some(new_id) = self.add(cx) {
+                if let Some(new_id) = self.add() {
                     return Action::Push(Box::new(CatalogScreen::new(cx.theme, cx.screen, self.env.clone(), new_id)));
                 }
             }
@@ -489,6 +556,15 @@ impl Page for CatalogsPage {
     }
 
     fn on_return(&mut self, cx: &mut EventCx) {
+        // The editor either saved the pending catalogue (it is in the
+        // store now) or left it unedited (nothing was ever written):
+        // either way it is no longer pending here.
+        self.pending_new = None;
+        // A catalogue saved or removed elsewhere may have moved the
+        // list's last page: clamp to what fits now.
+        let content = cx.screen.split_top(cx.theme.top_bar).1.inset(cx.theme.margin);
+        let (page, _) = self.paging(cx.theme, content, cx.screen);
+        self.page = page;
         cx.redraw();
     }
 }
@@ -537,6 +613,10 @@ impl CatalogPage {
 
     fn with_service(t: &Theme, screen: Rect, env: Env, id: String, service: Option<Arc<TestService>>) -> Self {
         let l10n = env.store.l10n();
+        // A blank id (the simulator's `settings/catalogue`) opens the
+        // first catalogue, as opening by page id used to.
+        let id =
+            if id.is_empty() { env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default() } else { id };
         let mut catalog = find_catalog(&env.store, &id).unwrap_or_default();
         if catalog.id.is_empty() {
             catalog.id = id;
@@ -590,7 +670,7 @@ impl CatalogPage {
             Ok(_) => {
                 self.catalog = catalog;
                 self.saves_seen = self.env.store.catalog_saves();
-                self.tested = None;
+                self.forget_test();
                 true
             }
             Err(e) => {
@@ -629,6 +709,9 @@ impl CatalogPage {
             }
         };
         let mut panel = InputPanel::new(t, self.screen, &s.keyboard_layouts, heading, placeholder, l10n);
+        if field == Field::Password {
+            panel = panel.masked();
+        }
         panel.open(t, &value, limit);
         self.editing = Some((field, panel));
     }
@@ -703,10 +786,25 @@ impl CatalogPage {
         if self.catalog.url.is_empty() { preset.pattern.to_owned() } else { self.catalog.url.clone() }
     }
 
-    /// Whether a test can go out: an address is set and none is on
+    /// Whether a test can go out: an address of the reader's own is set
+    /// (a preset's scheme alone, `http://`, is not one) and none is on
     /// its way.
     fn can_test(&self) -> bool {
-        !self.draft().url.trim().is_empty() && self.testing.is_none()
+        let url = self.draft().url;
+        let preset = &PRESETS[preset_index(&self.catalog.preset)];
+        let scheme_only = url.trim() == preset.pattern && preset.pattern.ends_with("://");
+        !url.trim().is_empty() && !scheme_only && self.testing.is_none()
+    }
+
+    /// Forgets any in-flight test and its answer: a save, an external
+    /// edit or a return makes its reply stale, since it tested the
+    /// catalogue as it was, not as it is.
+    fn forget_test(&mut self) {
+        if let Some(worker) = &self.test {
+            worker.cancel();
+        }
+        self.testing = None;
+        self.tested = None;
     }
 
     fn ask_test(&mut self, cx: &mut EventCx) {
@@ -760,7 +858,9 @@ fn halves(rect: Rect, t: &Theme) -> (Rect, Rect) {
 
 impl Page for CatalogPage {
     fn id(&self) -> PageId {
-        PageId::CatalogOne
+        // The editor is a screen of its own (`CatalogScreen`), noted by
+        // its catalogue's id; its page id only names it for the top bar.
+        PageId::Catalogs
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -769,8 +869,7 @@ impl Page for CatalogPage {
         let mut rows = vec![
             Row::link("preset", l10n.t("catalog-preset"))
                 .value(preset_name(&self.catalog.preset, l10n))
-                .keywords(l10n.keywords("catalog-kw-preset"))
-                .opens(PageId::CatalogPreset),
+                .keywords(l10n.keywords("catalog-kw-preset")),
             Row::link("name", l10n.t("catalog-name"))
                 .value(if self.catalog.name.is_empty() {
                     l10n.t("catalog-not-set").into_owned()
@@ -941,13 +1040,15 @@ impl Page for CatalogPage {
     }
 
     fn on_return(&mut self, cx: &mut EventCx) {
+        // Back from a screen over the editor (the preset picker, which
+        // saves): a test asked before it tested the catalogue as it was.
+        self.forget_test();
         // The web app may have edited or removed it meanwhile.
         if self.env.store.catalog_saves() != self.saves_seen {
             self.saves_seen = self.env.store.catalog_saves();
             match find_catalog(&self.env.store, &self.catalog.id) {
                 Some(catalog) => {
                     self.catalog = catalog;
-                    self.tested = None;
                 }
                 None => {
                     cx.toast(cx.l10n.t("catalog-removed-elsewhere"), None);
@@ -978,14 +1079,18 @@ impl CatalogScreen {
     pub(super) fn new(t: &Theme, screen: Rect, env: Env, id: String) -> Self {
         let store = env.store.clone();
         let page = CatalogPage::new(t, screen, env, id);
-        Self { page: super::screen::SettingsPage::new(t, screen, store, page) }
+        let mut wrapped = super::screen::SettingsPage::new(t, screen, store.clone(), page);
+        wrapped.title = Some(store.l10n().t("settings-page-catalog-one"));
+        Self { page: wrapped }
     }
 
     #[cfg(test)]
     fn with_service(t: &Theme, screen: Rect, env: Env, id: String, service: Option<Arc<TestService>>) -> Self {
         let store = env.store.clone();
         let page = CatalogPage::with_service(t, screen, env, id, service);
-        Self { page: super::screen::SettingsPage::new(t, screen, store, page) }
+        let mut wrapped = super::screen::SettingsPage::new(t, screen, store.clone(), page);
+        wrapped.title = Some(store.l10n().t("settings-page-catalog-one"));
+        Self { page: wrapped }
     }
 }
 
@@ -1082,7 +1187,11 @@ pub(super) struct CatalogPresetScreen {
 impl CatalogPresetScreen {
     pub(super) fn new(t: &Theme, screen: Rect, env: Env, id: String) -> Self {
         let l10n = env.store.l10n();
-        let mut top = TopBar::new(PageId::CatalogPreset.title(l10n), true);
+        // A blank id (the simulator's `settings/catalog-preset`) picks
+        // for the first catalogue, as the editor does.
+        let id =
+            if id.is_empty() { env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default() } else { id };
+        let mut top = TopBar::new(l10n.t("settings-page-catalog-preset"), true);
         top.show_battery = true;
         top.place(screen, t);
         let mut this = Self { top, env, screen, id, list: List::new(Vec::new()), pager: Pager::new(1) };
@@ -1115,10 +1224,19 @@ impl CatalogPresetScreen {
     }
 
     /// Saves preset `index` for this catalogue and pops, filling an
-    /// untouched address with the new pattern.
+    /// untouched address with the new pattern. On a catalogue added
+    /// but not yet saved, choosing is its first edit: a blank record
+    /// is created with the preset, as a saved field would.
     fn choose(&mut self, index: usize, cx: &mut EventCx) -> Action {
-        let Some(mut catalog) = find_catalog(&self.env.store, &self.id) else { return Action::Pop };
         let preset = &PRESETS[index];
+        let mut catalog = find_catalog(&self.env.store, &self.id).unwrap_or_else(|| Catalog {
+            id: self.id.clone(),
+            name: String::new(),
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            preset: String::new(),
+        });
         catalog.preset = preset.key.to_owned();
         if catalog.url.is_empty() || PRESETS.iter().any(|p| p.pattern == catalog.url) {
             catalog.url = preset.pattern.to_owned();
@@ -1133,7 +1251,7 @@ impl CatalogPresetScreen {
 
 impl Screen for CatalogPresetScreen {
     fn name(&self) -> &'static str {
-        PageId::CatalogPreset.log_name()
+        "Catalogue preset"
     }
 
     fn fills_canvas(&self) -> bool {
@@ -1245,28 +1363,28 @@ impl CatalogFolderScreen {
     }
 
     /// The library folders to offer, from Books' index snapshot: the
-    /// saved library folders that exist, then their subfolders that
-    /// hold books (from the snapshot's Collections), each with its
-    /// label. With no snapshot (no Books under Settings), the library
-    /// folders alone are offered. A folder outside every library root
-    /// is never offered.
-    fn offered(&self) -> Vec<PathBuf> {
-        let store = &self.store;
-        let roots = store.library_folders();
+    /// configured library roots (read once, by the caller), then their
+    /// subfolders that hold books (from the snapshot's Collections).
+    /// No folder's existence is probed here: the snapshot's folders are
+    /// ones a scan found, and a root that has vanished since is still
+    /// offered — choosing it is checked at save, like any folder.
+    /// With no snapshot (no Books under Settings), the roots alone are
+    /// offered. A folder outside every library root is never offered.
+    fn offered(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
         let tree =
-            self.library.as_deref().map(|index| crate::library::collections::Collections::from_index(index, &roots));
+            self.library.as_deref().map(|index| crate::library::collections::Collections::from_index(index, roots));
         let mut existing: Vec<PathBuf> = Vec::new();
-        for root in &roots {
-            if root.is_dir() && !existing.contains(root) {
+        for root in roots {
+            if !existing.contains(root) {
                 existing.push(root.clone());
             }
         }
-        let mut subs: Vec<PathBuf> = tree.as_ref().map_or_else(Vec::new, |tree| {
-            tree.folders.keys().filter(|p| !existing.contains(*p) && p.is_dir()).cloned().collect()
-        });
+        let mut subs: Vec<PathBuf> = tree
+            .as_ref()
+            .map_or_else(Vec::new, |tree| tree.folders.keys().filter(|p| !existing.contains(*p)).cloned().collect());
         subs.sort_by_cached_key(|p| {
             let root_pos = roots.iter().position(|r| p.starts_with(r)).unwrap_or(usize::MAX);
-            (root_pos, folder_label(p, &roots).to_lowercase(), p.clone())
+            (root_pos, folder_label(p, roots).to_lowercase(), p.clone())
         });
         let mut out = Vec::new();
         for root in &existing {
@@ -1280,8 +1398,13 @@ impl CatalogFolderScreen {
 
     fn reload(&mut self, t: &Theme) {
         let l10n = self.store.l10n();
-        let chosen = self.store.settings().catalog_folder;
-        self.folders = self.offered();
+        // One settings read: it holds both the choice and the roots
+        // (`library_folders()` would read settings again per folder list,
+        // and once per row before).
+        let settings = self.store.settings();
+        let roots = crate::store::folder_paths(&settings);
+        let chosen = settings.catalog_folder;
+        self.folders = self.offered(&roots);
         let mut rows = vec![{
             let mut row = list::Row::new(l10n.t("catalog-folder-default-row"));
             if chosen.is_none() {
@@ -1290,7 +1413,7 @@ impl CatalogFolderScreen {
             row.sub(l10n.t("catalog-folder-auto").into_owned())
         }];
         for folder in &self.folders {
-            let mut row = list::Row::new(folder_label(folder, &self.store.library_folders()));
+            let mut row = list::Row::new(folder_label(folder, &roots));
             if chosen.as_deref() == Some(folder.as_path()) {
                 row = row.check();
             }

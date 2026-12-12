@@ -105,14 +105,14 @@ fn scans_end_selection_only_when_they_move_the_folder() -> anyhow::Result<()> {
         // A scan that drops one selected book keeps the rest selected.
         let mut index = store.library();
         index.books.retain(|b| b.id != "0");
-        books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some("/books/Fiction/Nested".into()));
         assert_eq!(books.selection.as_ref().unwrap().items.len(), 1);
         // A scan that removes the folder moves to the nearest shown ancestor
         // (the emptied Fiction root is hidden too) and ends selection.
         index.books.retain(|b| !b.path.starts_with("/books/Fiction/Nested"));
-        books.pending = Some(Snapshot { index, ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some("/books".into()));
         assert!(books.selection.is_none());
@@ -290,7 +290,7 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         assert_eq!(store.book("1").progress, 0);
         assert!(books.index.empty_folders.contains(&library));
         let stale = store.library();
-        books.pending = Some(Snapshot { index: stale, ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(stale), ..Default::default() });
         books.apply_pending(cx);
         assert!(books.index.books.is_empty(), "older snapshots cannot restore a batch delete");
         let blocked = library.join("blocked.epub");

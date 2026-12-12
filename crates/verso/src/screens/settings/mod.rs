@@ -93,9 +93,7 @@ pub enum PageId {
     About,
     Refresh,
     Catalogs,
-    CatalogOne,
     CatalogFolder,
-    CatalogPreset,
 }
 
 impl PageId {
@@ -111,8 +109,12 @@ impl PageId {
         Self::Advanced,
     ];
 
-    /// The categories, then the deeper pages.
-    pub const ALL: [PageId; 37] = [
+    /// The categories, then the deeper pages. One catalogue's editor and
+    /// its preset picker stay out: they need the catalogue's id, which
+    /// `PageId` cannot carry (`SettingsScreen::Catalog` /
+    /// `CatalogPreset`), so generic walks (search, the turn sweep) never
+    /// meet them; the Catalogs list stays searchable instead.
+    pub const ALL: [PageId; 35] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -147,9 +149,7 @@ impl PageId {
         Self::About,
         Self::Refresh,
         Self::Catalogs,
-        Self::CatalogOne,
         Self::CatalogFolder,
-        Self::CatalogPreset,
     ];
 
     /// Fixed English page name for logs, screen stacks, and diagnostics.
@@ -193,9 +193,7 @@ impl PageId {
             Self::ProgressSyncOptions => "Sync options",
             Self::Refresh => "Full refresh",
             Self::Catalogs => "Catalogs",
-            Self::CatalogOne => "Catalogue",
             Self::CatalogFolder => "Save books to",
-            Self::CatalogPreset => "Catalogue preset",
         }
     }
 
@@ -239,9 +237,7 @@ impl PageId {
             Self::ProgressSyncOptions => "settings-page-sync-options",
             Self::Refresh => "settings-page-refresh",
             Self::Catalogs => "settings-page-catalogs",
-            Self::CatalogOne => "settings-page-catalog-one",
             Self::CatalogFolder => "settings-page-catalog-folder",
-            Self::CatalogPreset => "settings-page-catalog-preset",
         };
         l10n.t(key)
     }
@@ -272,7 +268,7 @@ impl PageId {
             | Self::ProgressBars
             | Self::TextFiles
             | Self::CatalogFolder => Icon::Folder,
-            Self::Catalogs | Self::CatalogOne | Self::CatalogPreset => Icon::Globe,
+            Self::Catalogs => Icon::Globe,
             Self::Home => Icon::Home,
             Self::Lookup => Icon::TextSize,
             Self::Wifi => Icon::Wifi,
@@ -304,8 +300,6 @@ impl PageId {
                 Some(Self::Library)
             }
             Self::Catalogs | Self::CatalogFolder => Some(Self::Library),
-            Self::CatalogOne => Some(Self::Catalogs),
-            Self::CatalogPreset => Some(Self::CatalogOne),
             Self::SyncServer | Self::ProgressSyncOptions => Some(Self::ProgressSync),
             Self::Text | Self::PageLayout | Self::Pages | Self::TapZones | Self::Highlights | Self::ProgressSync => {
                 Some(Self::Reading)
@@ -368,9 +362,7 @@ impl PageId {
             Self::About => "settings-kw-about",
             Self::Refresh => "settings-kw-refresh",
             Self::Catalogs => "settings-kw-catalogs",
-            Self::CatalogOne => "settings-kw-catalog-one",
             Self::CatalogFolder => "settings-kw-catalog-folder",
-            Self::CatalogPreset => "settings-kw-catalog-preset",
             Self::Reading | Self::Advanced => return Vec::new(),
         };
         l10n.keywords(key)
@@ -413,9 +405,7 @@ impl PageId {
             Self::About => "about",
             Self::Refresh => "refresh",
             Self::Catalogs => "catalogs",
-            Self::CatalogOne => "catalogue",
             Self::CatalogFolder => "catalog-folder",
-            Self::CatalogPreset => "catalog-preset",
         }
     }
 
@@ -462,9 +452,7 @@ impl PageId {
             Self::ProgressSyncOptions => progress_sync::options_summary(&s, l10n),
             Self::Refresh => refresh::summary(&s, l10n),
             Self::Catalogs => catalogs::catalogs_summary(store),
-            Self::CatalogOne => l10n.t("settings-page-catalog-one").into_owned(),
             Self::CatalogFolder => catalogs::catalog_folder_summary(store),
-            Self::CatalogPreset => l10n.t("settings-page-catalog-preset").into_owned(),
         }
     }
 
@@ -520,23 +508,7 @@ impl PageId {
             Self::ProgressSyncOptions => page!(progress_sync::SyncOptionsPage::new(store)),
             Self::Refresh => page!(refresh::RefreshPage::new(store)),
             Self::Catalogs => page!(catalogs::CatalogsPage::new(env.clone())),
-            // One catalogue's editor needs its id, which `PageId` cannot
-            // carry: opened by id it is the first catalogue's (a blank
-            // one when there is none, so the page still notes itself),
-            // and the list pushes its own by id. `rebuild` restores it
-            // by `SettingsScreen::Catalog`.
-            Self::CatalogOne => {
-                let id = env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default();
-                Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id))
-            }
             Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store, env.library.clone())),
-            // The preset picker for the first catalogue when opened by
-            // id (a blank one when there is none); the editor pushes
-            // its own by id (see `CatalogScreen`).
-            Self::CatalogPreset => {
-                let id = env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default();
-                Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id))
-            }
         }
     }
 
@@ -573,15 +545,8 @@ impl PageId {
             Self::ProgressSyncOptions => progress_sync::SyncOptionsPage::new(store).sections(),
             Self::Refresh => refresh::RefreshPage::new(store).sections(),
             Self::Catalogs => catalogs::CatalogsPage::new(env.clone()).sections(),
-            // The editor's rows depend on its catalogue; search indexes
-            // the list page's rows and the first catalogue's editor.
-            Self::CatalogOne => match env.store.catalogs().first() {
-                Some(catalog) => catalogs::CatalogPage::new(t, screen, env.clone(), catalog.id.clone()).sections(),
-                None => Vec::new(),
-            },
             Self::LibraryFolders
             | Self::CatalogFolder
-            | Self::CatalogPreset
             | Self::TopDrawer
             | Self::Text
             | Self::PageLayout
@@ -619,7 +584,7 @@ pub enum SettingsScreen {
     List,
     Page(PageId),
     /// One catalogue's editor, by the catalogue's id: the editor is a
-    /// screen of its own (`PageId::CatalogOne` cannot carry the id).
+    /// screen of its own (a `PageId` cannot carry the id).
     Catalog(String),
     /// The preset picker for one catalogue, by its id.
     CatalogPreset(String),
@@ -649,13 +614,17 @@ pub fn rebuild(stack: &[SettingsScreen], t: &Theme, screen: Rect, env: &Env) -> 
 }
 
 /// The simulator's `--screen settings` (the list), `settings/<page>` (the
-/// page over the list and its parent pages) or `settings/search` (search
-/// over the list, with the keyboard up); None for another name.
+/// page over the list and its parent pages), `settings/search` (search
+/// over the list, with the keyboard up), or the id-keyed catalogue
+/// editor (`settings/catalogue`, its first catalogue) and preset picker
+/// (`settings/catalog-preset`) over the list; None for another name.
 pub fn simulator_stack(name: &str) -> Option<Vec<SettingsScreen>> {
     let mut stack = vec![SettingsScreen::List];
     match name.strip_prefix("settings") {
         Some("") => {}
         Some("/search") => stack.push(SettingsScreen::Search(String::new())),
+        Some("/catalogue") => stack.push(SettingsScreen::Catalog(String::new())),
+        Some("/catalog-preset") => stack.push(SettingsScreen::CatalogPreset(String::new())),
         Some(slug) => {
             let slug = slug.strip_prefix('/')?;
             let id = PageId::ALL.into_iter().find(|id| id.slug() == slug)?;
@@ -669,7 +638,7 @@ pub fn simulator_stack(name: &str) -> Option<Vec<SettingsScreen>> {
 /// The names `simulator_stack` knows, for its error.
 pub fn simulator_names() -> String {
     let pages: Vec<_> = PageId::ALL.iter().map(|id| id.slug()).collect();
-    format!("settings, settings/{{{},search}}", pages.join(","))
+    format!("settings, settings/{{{},search,catalogue,catalog-preset}}", pages.join(","))
 }
 
 /// Saves a change to the settings. A failure is logged and shown in a

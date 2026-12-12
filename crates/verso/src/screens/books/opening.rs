@@ -258,7 +258,7 @@ impl Books {
         if self.browsing_ready {
             Some(&self.index)
         } else {
-            self.pending.as_ref().filter(|s| !s.partial).map(|s| &s.index)
+            self.pending.as_ref().filter(|s| !s.partial).map(|s| s.index.as_ref())
         }
     }
     pub(super) fn fill_reader_next_book(&mut self) {

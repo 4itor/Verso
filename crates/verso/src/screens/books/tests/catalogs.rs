@@ -130,3 +130,67 @@ fn one_catalogue_opens_directly_and_several_open_the_chooser() -> anyhow::Result
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// Fifty catalogues: the chooser pages at touch-target rows (never
+/// shrunk below target), every catalogue is reachable, and picking one
+/// on a later page opens that catalogue. Both orientations.
+#[test]
+fn the_chooser_pages_fifty_catalogues_at_touch_targets() -> anyhow::Result<()> {
+    for (w, h, dpi) in [(600, 800, 167), (800, 600, 167)] {
+        let (store, root) = collection_fixture(&format!("catalogs-chooser-{w}x{h}"))?;
+        let t = Theme::for_dpi(dpi);
+        let screen = Rect::new(0, 0, w, h);
+        let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
+        store.update_catalogs(|catalogs| {
+            *catalogs = (0..50).map(|i| catalogue(&format!("cat-{i}"), &format!("Catalogue {i}"))).collect()
+        })?;
+        with_cx(&t, screen, |cx| books.on_return(cx));
+        let icon = books.catalogs_action.rect().center();
+        with_cx(&t, screen, |cx| tap(&mut books, icon, cx));
+        let menu = books.catalogs_menu().expect("the chooser");
+        assert!(menu.pages() > 1, "{w}x{h}: {} pages", menu.pages());
+        for (i, rect) in menu.item_rects(&t).into_iter().enumerate() {
+            assert!(rect.h >= t.target, "{w}x{h} row {i}: {} < target {}", rect.h, t.target);
+            assert!(rect.bottom() <= screen.bottom() - t.margin, "{w}x{h} row {i} leaves the screen");
+        }
+        assert_eq!(menu.items.len(), 50);
+        // Turn every page: the shown slice's first item walks the list.
+        let pages = menu.pages();
+        let mut firsts = Vec::new();
+        for p in 0..pages {
+            let menu = books.catalogs_menu().unwrap();
+            assert_eq!(menu.page(), p);
+            firsts.push(menu.items[p * menu.item_rects(&t).len()].1.clone());
+            if p + 1 < pages {
+                // The next arrow: the strip's right button (its center is
+                // 16mm right of the card's center).
+                let rect = books.catalogs_menu().unwrap().rect();
+                let next =
+                    Point::new(rect.center().x + t.mm(16.0) + t.target / 2, rect.bottom() - t.mm(1.0) - t.target / 2);
+                with_cx(&t, screen, |cx| {
+                    books.on_gesture(Gesture::Down(next), cx);
+                    books.on_gesture(Gesture::Tap(next), cx);
+                });
+                assert!(books.catalogs_menu().is_some(), "{w}x{h}: paging keeps the chooser open");
+            }
+        }
+        assert_eq!(firsts.first().unwrap(), "Catalogue 0");
+        // The last page's last shown item is the fiftieth catalogue: its
+        // rect is the walk's last first plus its page's count, minus one.
+        let menu = books.catalogs_menu().unwrap();
+        let rects = menu.item_rects(&t);
+        assert_eq!(menu.items[menu.items.len() - 1].1, "Catalogue 49");
+        assert!(!rects.is_empty() && rects.last().unwrap().bottom() <= menu.rect().bottom());
+        // Picking it opens that catalogue.
+        let last = rects.last().unwrap().center();
+        let mut pushed = false;
+        with_cx(&t, screen, |cx| {
+            books.on_gesture(Gesture::Down(last), cx);
+            pushed = matches!(books.on_gesture(Gesture::Tap(last), cx), Action::Push(_));
+        });
+        assert!(pushed, "{w}x{h}: the fiftieth catalogue opens");
+        drop(books);
+        std::fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}

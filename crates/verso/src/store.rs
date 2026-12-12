@@ -1169,7 +1169,7 @@ impl Store {
         self.wordforms.clone()
     }
     pub fn library_folders(&self) -> Vec<PathBuf> {
-        folder_paths(self.settings(), std::env::var_os("VERSO_BOOKS"))
+        folder_paths_with(self.settings(), std::env::var_os("VERSO_BOOKS"))
     }
     /// `VERSO_BOOKS` replaces the saved folder list (for development).
     pub fn library_folders_overridden() -> bool {
@@ -1386,7 +1386,13 @@ pub fn narrowed_to(folders: &[PathBuf], folder: &Path) -> Option<Vec<PathBuf>> {
     Some(result)
 }
 
-fn folder_paths(settings: Settings, override_folders: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+/// The library roots a settings snapshot names, `VERSO_BOOKS` included,
+/// for a caller already holding the settings (so it is read once).
+pub fn folder_paths(settings: &Settings) -> Vec<PathBuf> {
+    folder_paths_with(settings.clone(), std::env::var_os("VERSO_BOOKS"))
+}
+
+fn folder_paths_with(settings: Settings, override_folders: Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let folders = override_folders
         .map(|value| std::env::split_paths(&value).collect())
         .or(settings.library_folders)
@@ -1746,15 +1752,15 @@ mod tests {
     #[test]
     fn folder_lists_preserve_spaces_and_override_legacy_settings() {
         let mut settings = Settings { library_folder: Some("/old".into()), ..Default::default() };
-        assert_eq!(folder_paths(settings.clone(), None), vec![PathBuf::from("/old")]);
+        assert_eq!(folder_paths_with(settings.clone(), None), vec![PathBuf::from("/old")]);
         settings.library_folders =
             Some(vec!["/mnt/us/documents".into(), "/mnt/us/My Library".into(), "/mnt/us/My Library".into()]);
         assert_eq!(
-            folder_paths(settings.clone(), None),
+            folder_paths_with(settings.clone(), None),
             vec![PathBuf::from("/mnt/us/documents"), PathBuf::from("/mnt/us/My Library")]
         );
         assert_eq!(
-            folder_paths(settings, Some("/override one:/override two".into())),
+            folder_paths_with(settings, Some("/override one:/override two".into())),
             vec![PathBuf::from("/override one"), PathBuf::from("/override two")]
         );
     }

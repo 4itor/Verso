@@ -1144,13 +1144,14 @@ fn complete_snapshot_fills_open_reader_next_book_and_relayout_keeps_it() -> anyh
 
     // A partial scan checkpoint does not fill next_book.
     with_cx(&t, portrait, |cx| {
-        books.receive(Snapshot { index: index.clone(), partial: true, revision: 1, ..Default::default() }, cx);
+        books
+            .receive(Snapshot { index: Arc::new(index.clone()), partial: true, revision: 1, ..Default::default() }, cx);
     });
     assert_eq!(books.reader.as_ref().unwrap().cached_next_book(), None);
 
     // A complete snapshot fills next_book even while the reader is open.
     with_cx(&t, portrait, |cx| {
-        books.receive(Snapshot { index, partial: false, revision: 2, ..Default::default() }, cx);
+        books.receive(Snapshot { index: Arc::new(index), partial: false, revision: 2, ..Default::default() }, cx);
     });
     assert_eq!(books.reader.as_ref().unwrap().cached_next_book(), Some(&expected_next));
 

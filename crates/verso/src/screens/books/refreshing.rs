@@ -16,19 +16,21 @@ impl Books {
         // hierarchy by now; reading and building them here is the fallback.
         let snapshot = self.pending.take();
         let complete = snapshot.as_ref().is_none_or(|s| !s.partial);
-        let (mut index, revision, built, groups) = snapshot
-            .map_or_else(|| (self.store.library(), 0, None, None), |s| (s.index, s.revision, s.collections, s.groups));
+        let (mut index, revision, built, groups) = snapshot.map_or_else(
+            || (Arc::new(self.store.library()), 0, None, None),
+            |s| (s.index, s.revision, s.collections, s.groups),
+        );
         // Before browsing, only Home deletions can be queued. Their removals
         // are idempotent, so replaying them over the saved index is safe even
         // when the worker already saved them.
         let mut replayed = false;
         for (r, change) in &self.changes {
             if *r > revision {
-                change.apply(&mut index);
+                change.apply(Arc::make_mut(&mut index));
                 replayed = true;
             }
         }
-        self.index = Arc::new(index);
+        self.index = index;
         self.index_revision = revision;
         self.sort_keys.clear();
         let started = std::time::Instant::now();

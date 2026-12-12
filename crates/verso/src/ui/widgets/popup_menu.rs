@@ -15,6 +15,8 @@ pub enum MenuEvent {
     Chosen(usize),
     /// Another segment of the choice under the items was tapped.
     Switched(usize),
+    /// The page under the items changed: the caller redraws the menu.
+    Paged,
     Dismissed,
 }
 
@@ -41,6 +43,16 @@ pub struct PopupMenu {
     /// The current choice, marked with a check at the right.
     checked: Option<usize>,
     choice: Option<Choice>,
+    /// A paging menu's page: items slice by it, indices staying global.
+    /// `None` is unpaged (every menu but the catalogue chooser).
+    page: Option<usize>,
+    /// How many items fit one page, when paged.
+    per_page: usize,
+    /// The pager's strip under the items, when paged.
+    pager_rect: Rect,
+    /// The pager's ‹ and › buttons' rects, when paged.
+    prev_rect: Rect,
+    next_rect: Rect,
 }
 
 impl PopupMenu {
@@ -112,7 +124,79 @@ impl PopupMenu {
             enabled,
             checked: None,
             choice,
+            page: None,
+            per_page: 0,
+            pager_rect: Rect::default(),
+            prev_rect: Rect::default(),
+            next_rect: Rect::default(),
         }
+    }
+
+    /// Pages this menu: at most `per_page` items show at once, with a
+    /// ‹ › strip under them. Rows keep at least `theme.target` height.
+    /// The menu's height is re-derived from its page's slice.
+    pub fn paged(mut self, per_page: usize, theme: &Theme, row: i32) -> Self {
+        self.page = Some(0);
+        self.per_page = per_page.max(1);
+        self.row_h = row.max(theme.target);
+        self.relayout(theme);
+        self
+    }
+
+    /// How many pages this menu has (1 when unpaged).
+    pub fn pages(&self) -> usize {
+        match self.page {
+            None => 1,
+            Some(_) => self.items.len().div_ceil(self.per_page.max(1)).max(1),
+        }
+    }
+
+    /// The page shown now.
+    pub fn page(&self) -> usize {
+        self.page.unwrap_or(0)
+    }
+
+    /// The global indices shown on the current page.
+    fn shown(&self) -> Vec<usize> {
+        match self.page {
+            None => (0..self.items.len()).collect(),
+            Some(page) => {
+                let from = page * self.per_page;
+                let to = (from + self.per_page).min(self.items.len());
+                (from..to).collect()
+            }
+        }
+    }
+
+    /// Re-derives the card's height from the current page's slice: rows
+    /// at `row_h`, plus the pager strip when paged over one page.
+    fn relayout(&mut self, theme: &Theme) {
+        let shown = self.shown();
+        let rows = shown.len().max(1);
+        let choice_h = if self.choice.is_some() { theme.target } else { 0 };
+        let pager_h = if self.pages() > 1 { theme.target } else { 0 };
+        let h = self.row_h * rows as i32 + 2 * theme.mm(1.0) + choice_h + pager_h;
+        self.rect.h = h;
+        let y = self.rect.y;
+        let items_bottom = y + theme.mm(1.0) + self.row_h * rows as i32;
+        self.pager_rect = Rect::new(self.rect.x, items_bottom, self.rect.w, pager_h);
+        let (counter_w, btn_w) = (theme.mm(32.0), theme.target);
+        let cx = self.rect.center().x;
+        self.prev_rect = Rect::new(cx - counter_w / 2 - btn_w, items_bottom, btn_w, pager_h);
+        self.next_rect = Rect::new(cx + counter_w / 2, items_bottom, btn_w, pager_h);
+        self.pressed = None;
+    }
+
+    /// Turns to `page`, clamped; the caller redraws. True when it moved.
+    pub fn set_page(&mut self, page: usize, theme: &Theme) -> bool {
+        let Some(current) = self.page else { return false };
+        let target = page.min(self.pages() - 1);
+        if target == current {
+            return false;
+        }
+        self.page = Some(target);
+        self.relayout(theme);
+        true
     }
 
     /// Marks `item` as the current choice.
@@ -145,28 +229,36 @@ impl PopupMenu {
     }
 
     fn columns(&self) -> usize {
-        self.items.len().max(1).div_ceil(self.rows)
+        if self.page.is_some() { 1 } else { self.items.len().max(1).div_ceil(self.rows) }
     }
     /// Which of item `k`'s corners (top-left, top-right, bottom-left,
-    /// bottom-right) lie in a corner of the card. Items fill column by column.
+    /// bottom-right) lie in a corner of the card. Items fill column by
+    /// column, by their slot among the shown ones.
     fn card_corners(&self, k: usize) -> [bool; 4] {
-        let (row, column) = (k % self.rows, k / self.rows);
+        let shown = self.shown();
+        let slot = shown.iter().position(|&i| i == k).unwrap_or(0);
+        let rows = if self.page.is_some() { shown.len().max(1) } else { self.rows };
+        let (row, column) = (slot % rows, slot / rows);
         let (first, last) = (column == 0, column + 1 == self.columns());
-        let (top, bottom) = (row == 0, row + 1 == self.rows);
+        let (top, bottom) = (row == 0, row + 1 == rows);
         [top && first, top && last, bottom && first, bottom && last]
     }
 
-    /// Where each item is, for routing taps (and tests).
+    /// Where each shown item is, for routing taps (and tests), in global
+    /// item order. A paging menu's are its page's slice only.
     pub fn item_rects(&self, theme: &Theme) -> Vec<Rect> {
-        (0..self.items.len()).map(|k| self.item_rect(k, theme)).collect()
+        self.shown().into_iter().map(|k| self.item_rect(k, theme)).collect()
     }
 
-    /// Where item `k` is.
+    /// Where item `k` is: its slot among the shown items.
     fn item_rect(&self, k: usize, theme: &Theme) -> Rect {
+        let shown = self.shown();
+        let slot = shown.iter().position(|&i| i == k).unwrap_or(usize::MAX);
         let width = (self.rect.w - 2 * theme.border) / self.columns() as i32;
+        let rows = if self.page.is_some() { shown.len().max(1) } else { self.rows };
         Rect::new(
-            self.rect.x + theme.border + (k / self.rows) as i32 * width,
-            self.rect.y + theme.mm(1.0) + (k % self.rows) as i32 * self.row_h,
+            self.rect.x + theme.border + (slot / rows) as i32 * width,
+            self.rect.y + theme.mm(1.0) + (slot % rows) as i32 * self.row_h,
             width,
             self.row_h,
         )
@@ -191,10 +283,30 @@ impl PopupMenu {
         self.choice.as_ref().map(|c| c.control.rect())
     }
 
+    /// A tap starting in the pager strip, turned as a page change.
+    fn pager_tap(&mut self, g: &Gesture, theme: &Theme) -> Option<MenuEvent> {
+        if self.page.is_none() || self.pages() <= 1 {
+            return None;
+        }
+        let (Gesture::Down(p) | Gesture::Tap(p)) = *g else { return None };
+        let delta = if self.prev_rect.contains(p) {
+            -1isize
+        } else if self.next_rect.contains(p) {
+            1
+        } else {
+            return None;
+        };
+        if !g.ends_touch() {
+            return None;
+        }
+        let page = (self.page() as isize + delta).clamp(0, self.pages() as isize - 1) as usize;
+        self.set_page(page, theme).then_some(MenuEvent::Paged)
+    }
+
     pub fn on_gesture(&mut self, g: &Gesture, theme: &Theme) -> Option<MenuEvent> {
         if let Gesture::Down(p) = *g {
             self.outside = !self.rect.contains(p);
-            self.pressed = (0..self.items.len()).find(|&k| self.item_rect(k, theme).contains(p));
+            self.pressed = self.shown().into_iter().find(|&k| self.item_rect(k, theme).contains(p));
             if let Some(choice) = &mut self.choice {
                 choice.touched = choice.rect.contains(p);
             }
@@ -202,6 +314,9 @@ impl PopupMenu {
         if self.outside {
             // Any touch that starts outside closes the menu when it ends.
             return g.ends_touch().then_some(MenuEvent::Dismissed);
+        }
+        if let Some(event) = self.pager_tap(g, theme) {
+            return Some(event);
         }
         if let Some(choice) = self.choice.as_mut().filter(|c| c.touched) {
             choice.touched = !g.ends_touch();
@@ -230,7 +345,8 @@ impl PopupMenu {
         cx.canvas.fill_rounded_rect(r.moved(t.mm(1.0), t.mm(1.0)), t.radius_sheet, cx.shadow_gray());
         cx.canvas.fill_rounded_rect(r, t.radius_sheet, PAPER);
         cx.canvas.stroke_rounded_rect(r, t.radius_sheet, t.border as f32, INK);
-        for (k, item) in self.items.iter().enumerate() {
+        for k in self.shown() {
+            let item = &self.items[k];
             let ir = self.item_rect(k, t);
             let fg = if !self.enabled[k] {
                 crate::ui::theme::INK3
@@ -271,6 +387,22 @@ impl PopupMenu {
             let label = Rect::new(c.x + t.mm(4.0) - t.border, c.y, choice.control.rect().x - c.x, c.h);
             cx.line(&choice.label, t.body, label, HAlign::Left);
             choice.control.draw(cx);
+        }
+        if self.pages() > 1 {
+            let p = self.pager_rect;
+            cx.hline(p.y, p.x, p.right(), t.hairline, crate::ui::theme::LINE);
+            for (rect, enabled) in [(self.prev_rect, self.page() > 0), (self.next_rect, self.page() + 1 < self.pages())]
+            {
+                let fg = if enabled { INK } else { crate::ui::theme::INK3 };
+                cx.icon(
+                    if rect.x < p.center().x { Icon::ChevronLeft } else { Icon::ChevronRight },
+                    rect,
+                    t.icon_small,
+                    fg,
+                );
+            }
+            let label = format!("{} / {}", self.page() + 1, self.pages());
+            cx.line(&label, t.body, Rect::new(p.center().x - t.mm(16.0), p.y, t.mm(32.0), p.h), HAlign::Center);
         }
     }
 }

@@ -8,6 +8,7 @@
 //! (no overlay, nothing pending), and notes its page for the rebuild.
 //! Opened from a search result, it marks the row found with a bar in the
 //! margin until the next touch.
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -16,14 +17,14 @@ use crate::gfx::{HAlign, TextRenderer};
 use crate::platform::TextInput;
 use crate::screens::{Action, EventCx, RelayoutState, Screen};
 use crate::store::Store;
-use crate::ui::gesture::Gesture;
+use crate::ui::gesture::{Direction, Gesture};
 use crate::ui::theme::{INK, INK2, Theme};
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{Button, List, ListEvent, Segment, Segmented, Toggle, TopBar, list};
+use crate::ui::widgets::{Button, List, ListEvent, Pager, PagerEvent, Segment, Segmented, Toggle, TopBar, list};
 
 use super::SettingsScreen;
 use super::layout::{self, PageLayout, Placed};
-use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section};
+use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section, Window};
 
 pub(super) struct SettingsPage<P: Page> {
     top: TopBar,
@@ -40,11 +41,20 @@ pub(super) struct SettingsPage<P: Page> {
     /// The row a search result opened the page at, marked until the next
     /// touch.
     pub(super) mark: Option<RowId>,
+    /// A title other than the page's (one catalogue's editor, whose
+    /// `PageId` cannot carry its id).
+    pub(super) title: Option<Cow<'static, str>>,
     /// The rows as last built and laid out.
     laid: Option<Laid>,
     /// Something reached the page (a touch, a key, a worker's news) since
     /// `laid` was built, so its own state may have changed.
     stale: bool,
+    /// The whole screen, for a paging page's orientation.
+    screen: Rect,
+    /// A paged page's pager, shown under the rows (see `Page::window`).
+    pager: Pager,
+    /// The pager strip reserved under the rows, while the page is paged.
+    pager_rect: Rect,
 }
 
 /// A page's rows and their layout, kept between draws so that a press,
@@ -92,17 +102,37 @@ impl<P: Page> SettingsPage<P> {
             widgets: HashMap::new(),
             placed: Vec::new(),
             mark: None,
+            title: None,
             laid: None,
             stale: true,
+            screen,
+            pager: Pager::new(1),
+            pager_rect: Rect::default(),
         }
+    }
+
+    /// The page's window, if it pages: its pager strip is reserved under
+    /// the rows, so the rows are laid out in what is left.
+    fn paged(&self, t: &Theme) -> Option<(Window, Rect)> {
+        let window = self.page.window(t, self.content)?;
+        if window.pages <= 1 {
+            return None;
+        }
+        let strip_h = t.button_h + t.margin;
+        let strip = Rect::new(self.content.x, self.content.bottom() - strip_h, self.content.w, t.button_h);
+        Some((window, strip))
     }
 
     /// The page's rows as they are now, and where they go.
     fn layout(&self, t: &Theme, text: &mut TextRenderer) -> (Vec<Section>, PageLayout) {
-        let sections = self.page.sections();
+        let sections = self.page.shown(t, self.content, self.screen);
+        let rows_area = match self.paged(t) {
+            Some((_, strip)) => Rect { h: (strip.y - self.content.y).max(0), ..self.content },
+            None => self.content,
+        };
         let page = &self.page;
         let mut custom = |id, w, text: &mut TextRenderer| page.custom_height(id, w, t, text);
-        let layout = layout::page(t, text, &sections, self.content, self.two_columns, &mut custom);
+        let layout = layout::page(t, text, &sections, rows_area, self.two_columns, &mut custom);
         (sections, layout)
     }
 
@@ -254,7 +284,7 @@ impl<P: Page> Screen for SettingsPage<P> {
         // beside the battery.
         let id = self.page.id();
         let l10n = cx.l10n;
-        let title = id.title(l10n);
+        let title = self.title.clone().unwrap_or_else(|| id.title(l10n));
         let room = self.top.rect().w - 2 * t.margin - t.target + t.mm(1.0) - t.mm(32.0);
         let fits = cx.text.width(&title, t.title) <= room as f32;
         self.top.title = if fits { title } else { id.short_title(l10n) }.into();
@@ -267,6 +297,14 @@ impl<P: Page> Screen for SettingsPage<P> {
             locale: l10n.code(),
         };
         if self.stale || self.laid.as_ref().is_none_or(|laid| laid.key != key) {
+            match self.paged(t) {
+                Some((window, strip)) => {
+                    self.pager_rect = strip;
+                    self.pager.place(strip, t);
+                    self.pager.set(window.page, window.pages);
+                }
+                None => self.pager_rect = Rect::default(),
+            }
             let (sections, layout) = self.layout(t, cx.text);
             self.placed.clear();
             for (row, placed) in sections.iter().flat_map(|s| &s.rows).zip(&layout.rows) {
@@ -307,16 +345,23 @@ impl<P: Page> Screen for SettingsPage<P> {
         if let Some((_, placed)) = self.placed.iter().find(|(id, _)| Some(*id) == self.mark) {
             cx.fill(mark_bar(t, placed.rect), INK);
         }
+        if self.pager.visible() {
+            self.pager.draw(cx);
+        }
         if self.page.has_overlay() {
             self.page.draw_overlay(cx);
         }
     }
 
-    /// Pages have no pages of their own; an overlay may.
+    /// Pages have no pages of their own; an overlay may. A paged page's
+    /// pager turns with the page-turn keys.
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
         if self.page.has_overlay() {
             self.page.overlay_key(key, cx);
             self.stale = true;
+        } else if self.pager.visible() && self.pager.on_key(key).is_some() {
+            self.stale = true;
+            cx.redraw();
         }
         Action::None
     }
@@ -331,13 +376,32 @@ impl<P: Page> Screen for SettingsPage<P> {
             cx.redraw();
             return self.page.overlay_gesture(&g, cx);
         }
+        // A paged page's pager: its arrows, and a swipe across the rows.
+        if self.pager.visible() {
+            let paged = match &g {
+                Gesture::Swipe { dir, from, .. }
+                    if matches!(dir, Direction::Left | Direction::Right) && self.content.contains(*from) =>
+                {
+                    self.pager.on_swipe(*dir).is_some()
+                }
+                _ => matches!(self.pager.on_gesture(&g), Some(PagerEvent::Changed(_))),
+            };
+            if paged {
+                self.stale = true;
+                cx.redraw();
+                return Action::None;
+            }
+        }
         let before = self.pressed();
+        let before_pager = self.pager.visual_state();
         let (action, reached) = self.route(&g, cx);
         let after = self.pressed();
-        // A custom row's press may start work its rows show (Sync now).
+        // A custom row's press may start work its rows show (Sync now),
+        // and a pager's arrow press shows without a page change.
         let page_changed = reached
             || after.2 != before.2
             || self.page.has_overlay()
+            || self.pager.visual_state() != before_pager
             || self.store.settings_saves() != self.settings_seen;
         self.stale |= page_changed;
         if page_changed || marked || after != before || !matches!(action, Action::None) {

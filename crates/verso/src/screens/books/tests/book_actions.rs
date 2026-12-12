@@ -141,7 +141,7 @@ fn delete_asks_first_then_removes_file_state_index_and_cover() -> anyhow::Result
         assert!(!books.books.iter().any(|b| b.id == "0"));
         assert!(!books.index.books.iter().any(|b| b.id == "0"));
         // An index published before the worker dropped the book doesn't bring it back.
-        books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
         assert!(!books.books.iter().any(|b| b.id == "0"));
     });
@@ -218,13 +218,13 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         let new = library.join("New");
         assert!(new.exists() && !old.exists());
         assert_eq!(books.navigation.folder, Some(new.clone()));
-        books.pending = Some(Snapshot { index: before, ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(before), ..Default::default() });
         books.apply_pending(cx);
         assert!(books.index.empty_folders.contains(&new));
         assert!(!books.index.empty_folders.contains(&old));
         let revision = books.changes.last().unwrap().0;
         let acknowledged = (*books.index).clone();
-        books.pending = Some(Snapshot { index: acknowledged, revision, ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(acknowledged), revision, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some(new.clone()));
         // Submitting the unchanged name closes the sheet and queues nothing.
@@ -237,7 +237,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         books.on_text_input(&TextInput::Insert("Old".into()), cx);
         books.on_text_input(&TextInput::Submit, cx);
         let revision = books.changes.last().unwrap().0;
-        books.pending = Some(Snapshot { index: (*books.index).clone(), revision, ..Default::default() });
+        books.pending = Some(Snapshot { index: books.index.clone(), revision, ..Default::default() });
         books.apply_pending(cx);
         assert!(books.index.empty_folders.contains(&old));
         books.ask_delete_folder(new.clone(), cx);
@@ -269,7 +269,7 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         // Once the index and a worker Home both carry the edits, drop them.
         let latest = books.changes.last().unwrap().0;
         books.worker_home_revision = latest - 1;
-        books.pending = Some(Snapshot { index: (*books.index).clone(), revision: latest, ..Default::default() });
+        books.pending = Some(Snapshot { index: books.index.clone(), revision: latest, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.changes.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [latest]);
         books.worker_home_revision = latest;

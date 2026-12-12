@@ -59,7 +59,10 @@ impl Books {
                 let area = Rect { y: self.screen.y + t.top_bar, h: self.screen.h - t.top_bar, ..self.screen };
                 let rect = self.catalogs_action.rect();
                 let anchor = Point::new(rect.center().x, rect.bottom());
-                let menu = PopupMenu::open(items, anchor, area, t);
+                // 50 catalogues at touch-target rows: the chooser pages
+                // rather than shrinking its rows below target.
+                let per_page = ((area.h - 2 * t.margin - 2 * t.mm(1.0) - t.target) / t.row).max(1) as usize;
+                let menu = PopupMenu::open(items, anchor, area, t).paged(per_page, t, t.row);
                 self.overlay = Some(Overlay::Catalogs(catalogs, menu));
                 Action::None
             }
@@ -481,7 +484,10 @@ impl Books {
         } else if let Some(Overlay::Catalogs(_displayed, menu)) = &mut self.overlay {
             let before = menu.is_pressed();
             let event = menu.on_gesture(&g, cx.theme);
-            if let Some(event) = event {
+            if matches!(event, Some(MenuEvent::Paged)) {
+                // The chooser turned a page: it stays open.
+                cx.redraw();
+            } else if let Some(event) = event {
                 let Some(Overlay::Catalogs(saved, _)) = self.overlay.take() else { unreachable!() };
                 let chosen = match event {
                     MenuEvent::Chosen(i) => saved.get(i).cloned(),
@@ -506,7 +512,7 @@ impl Books {
                 match event {
                     MenuEvent::Chosen(i) => self.set_sort(Sort::ALL[i], cx),
                     MenuEvent::Switched(i) => self.set_view(LibraryView::ALL[i], cx),
-                    MenuEvent::Dismissed => {}
+                    MenuEvent::Dismissed | MenuEvent::Paged => {}
                 }
                 cx.redraw();
             } else if menu.is_pressed() != before {

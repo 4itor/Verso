@@ -262,7 +262,7 @@ impl Background {
                     let collections = hierarchy(built, checkpoint, roots);
                     let groups = groups(grouped, checkpoint, roots, &collections);
                     channel.content(Snapshot {
-                        index: checkpoint.clone(),
+                        index: Arc::new(checkpoint.clone()),
                         partial: true,
                         revision: self.revision,
                         collections: Some((roots.clone(), collections)),
@@ -532,7 +532,7 @@ impl Background {
             let collections = hierarchy(&mut self.collections, &self.index, &self.roots);
             let groups = groups(&mut self.groups, &self.index, &self.roots, &collections);
             self.channel.content(Snapshot {
-                index: self.index.clone(),
+                index: Arc::new(self.index.clone()),
                 partial: false,
                 revision: self.revision,
                 collections: Some((self.roots.clone(), collections)),

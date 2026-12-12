@@ -31,7 +31,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         let point = books.home_view.continue_rect.center();
         books.on_gesture(Gesture::Down(point), cx);
         books.pending_home = Some(Summary::default());
-        books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.home_view.continue_id.as_deref(), Some("5"));
         books.on_gesture(Gesture::LongPress(point), cx);
