@@ -530,6 +530,11 @@ fn loggable(e: &SyncError) -> String {
     }
 }
 
+/// A Sync now or Test connection answer for the log.
+fn result_label(result: &Result<(), SyncError>) -> String {
+    result.as_ref().map_or_else(loggable, |()| "ok".into())
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -799,6 +804,7 @@ impl Worker {
                         })
                     }
                 };
+                log::info!("sync: sync now: {}", result_label(&result));
                 self.reply(Reply::Answered { id, result });
             }
             Job::Check { id } => {
@@ -809,6 +815,9 @@ impl Worker {
                         self.server(&config).check()
                     }
                 };
+                // Every answer is logged, success and 401 too: a report must
+                // tell a refused login from a working one.
+                log::info!("sync: check: {}", result_label(&result));
                 // The answer says whether this login works: a 401 stops
                 // automatic sync as any request's would, and a success lifts
                 // the stop and the back-off (the server is reachable again).
@@ -818,7 +827,7 @@ impl Worker {
                         self.backoff.succeed();
                     }
                     Err(SyncError::Unauthorized) => self.stopped = Some(config.login()),
-                    Err(e) => log::info!("sync: check: {}", loggable(e)),
+                    Err(_) => {}
                 }
                 lock(&self.shared).status.stopped = self.stopped.clone();
                 self.reply(Reply::Answered { id, result });
