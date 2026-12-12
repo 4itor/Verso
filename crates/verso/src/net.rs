@@ -112,6 +112,18 @@ pub struct Answer {
     pub status: u16,
     /// `Retry-After` in seconds; an HTTP date reads as None.
     pub retry_after: Option<u64>,
+    /// The `Content-Type` header, when the server sent one.
+    pub content_type: Option<String>,
+    /// The `Content-Disposition` header, raw (a `filename*` in it is not
+    /// decoded here; see `opds::client::content_disposition_filename`).
+    pub content_disposition: Option<String>,
+    /// The `WWW-Authenticate` header, when the server challenged.
+    pub www_authenticate: Option<String>,
+    /// The `Location` header. Set only on answers that did not follow
+    /// redirects (see `Client::get_no_redirect`).
+    pub location: Option<String>,
+    /// The final URL after redirects, as the server saw it last.
+    pub final_url: String,
     pub body: Vec<u8>,
 }
 
@@ -311,6 +323,91 @@ impl Client {
         }
         answer(request.header("Content-Type", "application/json").send(json), limit)
     }
+
+    /// GETs `url` with extra request headers without following redirects,
+    /// returning the answer whatever its status (a 3xx carries its
+    /// `Location`). Bodies longer than `limit` are refused. Callers that
+    /// must hold a credential to one origin follow redirects themselves:
+    /// ureq's `SameHost` compares hosts only, never ports.
+    pub fn get_no_redirect(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
+        let response = call_get_with_retry(|| {
+            let mut request = self.configure(self.agent.get(url), false);
+            request = request.config().max_redirects(0).build();
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.call()
+        });
+        answer(response, limit)
+    }
+
+    /// Saves `url` like [`Client::save`] but for a file of unknown size:
+    /// the body is streamed to `path` (truncated first) up to `cap` bytes,
+    /// and a non-200 answer (such as a `401`) comes back with its headers
+    /// instead of the file. `progress` hears the byte count after every
+    /// chunk. A body longer than `cap` stops with `TooLarge`.
+    // ponytail: no Range resume — the size is unknown, and a download that
+    // fails starts over, as the plan says.
+    pub fn save_capped_headers(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        path: &Path,
+        cap: u64,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Answer, SaveError> {
+        let call = || {
+            // Redirects are the caller's to follow, one hop at a time, so a
+            // credential can be held to the origin it belongs to (see
+            // `get_no_redirect`).
+            let mut request = self.configure(self.agent.get(url), false).header("Accept-Encoding", "identity");
+            request = request.config().max_redirects(0).build();
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.call()
+        };
+        let result = call_get_with_retry(call);
+        let mut response = match result {
+            Ok(r) => r,
+            Err(e) => return Err(SaveError::Fetch(classify(e, cap))),
+        };
+        let status = response.status().as_u16();
+        if status != 200 {
+            // A 401 (or any other status) answers with its headers; the file
+            // is left alone. The body is not read.
+            return Ok(answer_head(&response, status));
+        }
+        // A stated length over the cap stops before the file is touched;
+        // without one, the body's limit stops it mid-stream.
+        if let Some(len) = header(response.headers(), "content-length").and_then(|v| v.parse::<u64>().ok())
+            && len > cap
+        {
+            return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
+        }
+        let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(path).map_err(SaveError::Io)?;
+        let mut body = response.body_mut().with_config().limit(cap).reader();
+        let mut buf = vec![0; 64 * 1024];
+        let mut length: u64 = 0;
+        loop {
+            let n = match body.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => return Err(SaveError::Fetch(classify(ureq::Error::from(e), cap))),
+            };
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(SaveError::Io)?;
+            length += n as u64;
+            if !progress(length) {
+                return Err(SaveError::Cancelled);
+            }
+        }
+        file.sync_all().map_err(SaveError::Io)?;
+        let mut saved = answer_head(&response, status);
+        saved.body = Vec::new();
+        Ok(saved)
+    }
 }
 
 /// Retries a GET once when the connection fails before any response arrives
@@ -340,12 +437,38 @@ fn is_retryable_connection_error(error: &ureq::Error) -> bool {
     }
 }
 
+fn header(headers: &ureq::http::HeaderMap, name: &str) -> Option<String> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_owned())
+}
+
+/// The head of an `Answer` (everything but the body).
+fn answer_head(response: &ureq::http::Response<ureq::Body>, status: u16) -> Answer {
+    use ureq::ResponseExt;
+    let headers = response.headers();
+    Answer {
+        status,
+        retry_after: header(headers, "retry-after").and_then(|v| v.parse().ok()),
+        content_type: header(headers, "content-type"),
+        content_disposition: header(headers, "content-disposition"),
+        www_authenticate: {
+            // Several challenges may arrive as separate headers; RFC 9110
+            // lets them be read as one comma-joined value.
+            let values: Vec<&str> =
+                headers.get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).collect();
+            (!values.is_empty()).then(|| values.join(", "))
+        },
+        location: header(headers, "location"),
+        final_url: response.get_uri().to_string(),
+        body: Vec::new(),
+    }
+}
+
 fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>, limit: u64) -> Result<Answer, FetchError> {
     let mut response = response.map_err(|e| classify(e, limit))?;
     let status = response.status().as_u16();
-    let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse().ok());
-    let body = response.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| classify(e, limit))?;
-    Ok(Answer { status, retry_after, body })
+    let mut head = answer_head(&response, status);
+    head.body = response.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| classify(e, limit))?;
+    Ok(head)
 }
 
 fn read(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>, limit: u64) -> Result<Vec<u8>, FetchError> {
