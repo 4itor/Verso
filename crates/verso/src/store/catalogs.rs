@@ -119,18 +119,42 @@ impl Store {
     /// write through here.
     pub fn update_catalogs(&self, edit: impl FnOnce(&mut Vec<Catalog>)) -> Result<(u64, u64)> {
         let _guard = self.catalogs_write.lock_unpoisoned();
-        let mut catalogs = self.catalogs_to_edit()?;
+        let mut catalogs = self.catalogs_to_edit_locked()?;
         edit(&mut catalogs);
         validate(&catalogs)?;
         let record = Record { version: VERSION, catalogs: catalogs.clone() };
-        atomic_bytes(&self.catalogs_path(), &serde_json::to_vec(&record)?)?;
+        let bytes = serde_json::to_vec(&record)?;
+        // The read cap is on the escaped file, not the field lengths:
+        // quotes, backslashes and control characters expand in JSON, so
+        // in-limit fields can still serialize past it. Refuse here rather
+        // than write a file the next read treats as oversized and leaves
+        // alone, which would lose the update.
+        ensure!((bytes.len() as u64) <= MAX_BYTES, "catalogues are over {MAX_BYTES} bytes as saved");
+        atomic_bytes(&self.catalogs_path(), &bytes)?;
         *self.catalogs_cache.lock_unpoisoned() = Some(catalogs);
         let before = self.catalog_saves.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok((before, before + 1))
     }
     /// The list to change and save again: cached like the settings, or read
     /// (see `load`). A damaged file is set aside as `.bad` and reads empty.
+    ///
+    /// The cold load (read, set-aside, cache fill) runs under
+    /// `catalogs_write`, serialized with the writers: without it a reader
+    /// that missed the empty cache can snapshot the pre-write file (or
+    /// set aside the file a writer just wrote) and then cache its stale
+    /// list over the writer's. The cache is rechecked after locking, since
+    /// another thread may have filled it while this one waited; a warm hit
+    /// never takes the write lock.
     fn catalogs_to_edit(&self) -> Result<Vec<Catalog>> {
+        if let Some(cached) = self.catalogs_cache.lock_unpoisoned().as_ref() {
+            return Ok(cached.clone());
+        }
+        let _guard = self.catalogs_write.lock_unpoisoned();
+        self.catalogs_to_edit_locked()
+    }
+    /// [`Self::catalogs_to_edit`] with `catalogs_write` already held: cold
+    /// load and cache fill, rechecked under the lock.
+    fn catalogs_to_edit_locked(&self) -> Result<Vec<Catalog>> {
         if let Some(cached) = self.catalogs_cache.lock_unpoisoned().as_ref() {
             return Ok(cached.clone());
         }
@@ -355,6 +379,140 @@ mod tests {
             }
         }
         assert_eq!(Store::at(dir.path().to_path_buf()).catalogs().len(), 3 * rounds, "and on disk");
+        Ok(())
+    }
+
+    #[test]
+    fn cold_loads_and_set_aside_are_serialized_with_writers() -> Result<()> {
+        // Threads race the first read (cold cache) against writers, and a
+        // damaged file against a writer replacing it: no thread may cache
+        // a stale snapshot over a writer's, set aside the writer's file,
+        // or resurrect the damaged one.
+        let dir = tempfile::tempdir()?;
+        let store = Store::at(dir.path().to_path_buf());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(5));
+        let mut threads = Vec::new();
+        for t in 0..4 {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..10 {
+                    store.update_catalogs(|catalogs| catalogs.push(sample(&format!("w{t}-{i}")))).unwrap();
+                    // A cold-cache reader's path: catalogs()/has_catalogs()
+                    // go through catalogs_to_edit, which must not snapshot
+                    // the file mid-write or cache a stale list.
+                    let seen = store.catalogs();
+                    assert!(
+                        seen.iter().all(|c| c.id.starts_with('w')),
+                        "stale or torn list cached: {:?}",
+                        seen.iter().map(|c| &c.id).collect::<Vec<_>>()
+                    );
+                    assert_eq!(store.has_catalogs(), !seen.is_empty());
+                }
+            }));
+        }
+        barrier.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(store.catalogs().len(), 40);
+        assert_eq!(Store::at(dir.path().to_path_buf()).catalogs().len(), 40, "and on disk");
+
+        // A damaged file raced against a writer: the writer's catalogue
+        // must survive in the cache and on disk, never set aside.
+        let dir = tempfile::tempdir()?;
+        std::fs::write(path(dir.path()), "{not json")?;
+        let store = Store::at(dir.path().to_path_buf());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..20 {
+                    let _ = store.catalogs();
+                }
+            }));
+        }
+        barrier.wait();
+        store.update_catalogs(|catalogs| catalogs.push(sample("home")))?;
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(store.catalogs(), [sample("home")], "the writer's catalogue kept");
+        assert_eq!(Store::at(dir.path().to_path_buf()).catalogs(), [sample("home")], "and on disk, not set aside");
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_that_serializes_over_the_read_cap_is_refused() -> Result<()> {
+        // Every field is within its byte limit, but JSON escaping expands
+        // them (\" twofold, \u00XX sixfold), so the file can pass 256 KiB
+        // and reload as oversized (left alone, update lost). The write
+        // must refuse instead.
+        let dir = tempfile::tempdir()?;
+        let store = Store::at(dir.path().to_path_buf());
+        // Fields at the limit with plain characters serialize well under
+        // the cap; the same fields as quotes do not.
+        let plain: Vec<Catalog> = (0..MAX_CATALOGS)
+            .map(|i| {
+                let mut c = sample(&format!("c{i}"));
+                c.name = "x".repeat(MAX_CATALOG_FIELD_BYTES);
+                c.password = "x".repeat(MAX_CATALOG_FIELD_BYTES);
+                c
+            })
+            .collect();
+        store.update_catalogs(|catalogs| catalogs.extend(plain))?;
+        store.update_catalogs(|catalogs| catalogs.clear())?;
+        // Quotes expand twofold in JSON; even every field at its limit
+        // as quotes (50 catalogues, url at 1,024) stays under the cap.
+        let field = "\"".repeat(MAX_CATALOG_FIELD_BYTES);
+        store.update_catalogs(|catalogs| {
+            catalogs.extend((0..MAX_CATALOGS).map(|i| {
+                let mut c = sample(&format!("c{i}"));
+                c.name = field.clone();
+                c.password = field.clone();
+                c.url = "\"".repeat(MAX_CATALOG_URL_BYTES);
+                c
+            }))
+        })?;
+        store.update_catalogs(|catalogs| catalogs.clear())?;
+        // Control characters expand sixfold (\u00XX): a password of
+        // control characters at the field limit, across the catalogue
+        // count, serializes well past the cap while every field stays
+        // within its own limit. That write is refused, writes nothing,
+        // and leaves the previous (empty) list alone.
+        assert!(
+            store
+                .update_catalogs(|catalogs| {
+                    catalogs.extend((0..MAX_CATALOGS).map(|i| {
+                        let mut c = sample(&format!("k{i}"));
+                        c.name = "\u{1}".repeat(MAX_CATALOG_FIELD_BYTES);
+                        c.password = "\u{1}".repeat(MAX_CATALOG_FIELD_BYTES);
+                        c.url = "\u{1}".repeat(MAX_CATALOG_URL_BYTES);
+                        c
+                    }))
+                })
+                .is_err(),
+            "a control-expanded file over the read cap is refused"
+        );
+        assert!(store.catalogs().is_empty(), "a refused write left the list alone");
+        assert!((std::fs::metadata(path(dir.path()))?.len() as u64) <= MAX_BYTES, "and nothing oversized reached disk");
+        // A single catalogue's worth of the same fields is refused too
+        // once the expansion crosses the cap on its own: name, password
+        // and url all controls at their limits serialize past 256 KiB
+        // only in aggregate, so check the boundary by count instead --
+        // 50 refuse, a handful save.
+        store.update_catalogs(|catalogs| {
+            catalogs.extend((0..5).map(|i| {
+                let mut c = sample(&format!("k{i}"));
+                c.password = "\u{1}".repeat(MAX_CATALOG_FIELD_BYTES);
+                c
+            }))
+        })?;
+        assert_eq!(store.catalogs().len(), 5);
         Ok(())
     }
 }

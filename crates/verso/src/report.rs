@@ -224,11 +224,22 @@ mod tests {
         // A catalogue with a Kavita-style key in its address, a username and
         // password, and one whose address is short. catalogs.json is never
         // copied into the report; its secrets are scrubbed from the logs.
+        // The extra catalogues are the regression cases for the secret
+        // scrubber: credentials holding quotes and backslashes (in the
+        // decoded, JSON-escaped and Debug-escaped spellings a log can
+        // take), a password that contains another secret (the longest
+        // match at a position must win), and a password holding a "}" that
+        // would break a regex-only scrubber out of its JSON value. The
+        // shortest credentials get their own test below, so their
+        // characters cannot rewrite this fixture's expected lines.
         fs::write(
             data.join("catalogs.json"),
             r#"{"version":1,"catalogs":[
                 {"id":"home","name":"Home Shelf","url":"http://server.lan:8080/api/opds/SECRETKEY123","username":"shelf-keeper","password":"correct horse battery staple","preset":"kavita"},
-                {"id":"short","name":"Short","url":"http://h/opds","username":"ab","password":"xq7k","preset":""}
+                {"id":"short","name":"Short","url":"http://h/opds","username":"ab","password":"xq7k","preset":""},
+                {"id":"special","name":"Special","url":"http://s/opds","username":"quo\"te","password":"back\\slash\"and\"quote","preset":""},
+                {"id":"nested","name":"Nested","url":"http://n/opds","username":"outer-user","password":"outer-user-secret","preset":""},
+                {"id":"bracey","name":"Bracey","url":"http://b/opds","username":"brace-user","password":"close}brace","preset":""}
             ]}"#,
         )
         .unwrap();
@@ -368,15 +379,48 @@ mod tests {
                 "sync: <redacted> at <redacted> key <redacted>",
             ),
             // So do catalogue addresses (with a Kavita key), usernames and
-            // passwords -- addresses and passwords at any length, since a
-            // short address still holds a key. The second catalogue's
-            // 2-character username is left, like the sync login's short
-            // values, or ordinary log words would be blanked everywhere.
+            // passwords, at any length: a short address still holds a key,
+            // and a short username or password is still a credential. The
+            // second catalogue's 2-character username and 4-character
+            // password are scrubbed too.
             (
                 "opds: shelf-keeper at http://server.lan:8080/api/opds/SECRETKEY123 pw correct horse battery staple",
                 "opds: <redacted> at <redacted> pw <redacted>",
             ),
-            ("opds2: ab at http://h/opds xq7k", "opds2: ab at <redacted> <redacted>"),
+            ("opds2: ab at http://h/opds xq7k", "opds2: <redacted> at <redacted> <redacted>"),
+            // Credentials holding quotes and backslashes, in every spelling
+            // a log line can take: decoded (raw bytes), JSON-escaped (as in
+            // a JSON fragment) and Rust-Debug-escaped (as in {:?}), plus the
+            // structural pass blanking a JSON value whatever it holds. The
+            // JSON form is the file's own text: "back\\slash\"and\"quote".
+            (r#"opds3: quo"te pw back\slash"and"quote raw"#, "opds3: <redacted> pw <redacted> raw"),
+            (
+                r#"opds4: {"username":"quo\"te","password":"back\\slash\"and\"quote"}"#,
+                r#"opds4: {"username":"<redacted>","password":"<redacted>"}"#,
+            ),
+            (
+                // Rust Debug of the same strings: the quote is \" too, the
+                // backslash is \\, and the whole thing sits inside quotes.
+                r#"opds5: "quo\"te" "back\\slash\"and\"quote""#,
+                r#"opds5: "<redacted>" "<redacted>""#,
+            ),
+            // A secret inside a longer secret: the longest match at the
+            // position wins, so "outer-user-secret" blanks as one.
+            ("opds6: login outer-user-secret done", "opds6: login <redacted> done"),
+            // A password holding "}": the structural scan respects the
+            // string boundary, so the value blanks whole and the JSON
+            // after it stays readable.
+            (r#"opds7: {"password":"close}brace","name":"kept"}"#, r#"opds7: {"password":"<redacted>","name":"kept"}"#),
+            // Malformed JSON: an unterminated value ends the structural
+            // scan instead of looping, the rest of the line passes
+            // through the structural pass untouched (the plain scan finds
+            // no stored secret in it), and a later well-formed value on
+            // its own line still blanks.
+            (
+                r#"opds8: {"password":"unterminated tail with no stored secret in it"#,
+                r#"opds8: {"password":"unterminated tail with no stored secret in it"#,
+            ),
+            (r#"opds9: {"password":"xq7k"} tail"#, r#"opds9: {"password":"<redacted>"} tail"#),
             // Markdown (.md and .markdown) book paths and cache files.
             ("opened /mnt/us/documents/Field Notes.md: parse 3 ms", "opened <book 22>: parse 3 ms"),
             ("opened /mnt/us/documents/Long Essay.markdown: parse 5 ms", "opened <book 23>: parse 5 ms"),
@@ -539,6 +583,98 @@ mod tests {
         let raw_log = fs::read_to_string(app.join("verso.log")).unwrap();
         assert!(raw_log.contains("The Hobbit.epub"));
         assert!(raw_log.contains("Война и мир.epub"));
+    }
+
+    #[test]
+    fn short_credentials_neither_loop_nor_break_storage_paths() {
+        // Regression: a 1-character password ("a") looped forever in the
+        // old per-secret loop -- its replacement "<redacted>" contains an
+        // "a", which matched again and again. A username of "us" scrubbed
+        // first broke every /mnt/us path into /mnt/<redacted>. Both must
+        // now terminate promptly and scrub where they stand. The plain
+        // scan is deliberately indiscriminate about a 1-2 character
+        // match: with the password "a" it blanks that letter inside
+        // ordinary words too ("parse" loses its "a"). That is the
+        // documented cost of keeping every credential at any length, and
+        // it is contained: the structural pass runs first (a JSON value
+        // blanks whole), generated placeholders are never matched, and
+        // paths are recognised before the plain scan, so a book path
+        // stays exactly one <book N> token and a bare folder stays the
+        // folder, its "us" blanked in place rather than promoted into a
+        // different path. Separate fixture, so these characters cannot
+        // rewrite the main test's expected lines.
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let app = root.join("verso");
+        let data = app.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
+        fs::write(data.join("settings.json"), r#"{"library_folders":["/mnt/us/documents"]}"#).unwrap();
+        fs::write(
+            data.join("catalogs.json"),
+            r#"{"version":1,"catalogs":[{"id":"tiny","name":"Tiny","url":"http://t/opds","username":"us","password":"a","preset":""}]}"#,
+        )
+        .unwrap();
+        let log = [
+            // The 1-character password and the 2-character username in
+            // prose: each occurrence blanks where it stands.
+            "tiny creds user us pw a end",
+            // A book path: recognised (and numbered) before the plain
+            // scan, so it is one token whatever its name holds -- the
+            // "a" in "Name" and the "us" in the path never split it.
+            "deleted /mnt/us/documents/Name With a Cat.epub",
+            // A bare library folder: kept as the folder, its "us" blanked
+            // in place by the plain scan (the documented cost of keeping
+            // every credential at any length) -- never broken into a
+            // different path.
+            "Couldn't read /mnt/us/documents: Denied (os error 13)",
+            "opened /mnt/us/documents/Plain.epub: parse 1 ms",
+            // A JSON fragment: structured values blank whole.
+            r#"{"username":"us","password":"a"}"#,
+            "auth us for /mnt/us/documents/Plain.epub pw a",
+        ]
+        .join("\n");
+        fs::write(app.join("verso.log"), format!("{log}\n")).unwrap();
+
+        let out_file = root.join("out-report.txt");
+        let rep = Command::new("sh")
+            .arg(script_path())
+            .args(["report", "--output", out_file.to_str().unwrap()])
+            .env("VERSO_STORAGE_ROOT", root)
+            .env("VERSO_DATA", &data)
+            .env("VERSO_COLLECTOR", write_fake_collector(root))
+            .output()
+            .unwrap();
+        // Reaching here at all (promptly, with a success status) is half
+        // the regression: the old loop never finished.
+        assert!(rep.status.success(), "{}", String::from_utf8_lossy(&rep.stderr));
+        let text = fs::read_to_string(&out_file).unwrap();
+        // No credential survives in its own right: every "a" and "us" the
+        // scan could reach is blanked, and paths ran before it, so a book
+        // path is still exactly one <book N> token.
+        assert!(text.contains("deleted <book 1>"), "one book, un-split:\n{text}");
+        assert!(text.contains("opened <book 2>"), "{text}");
+        // The JSON keys themselves lose their "a"s to the plain scan, so
+        // assert on the values: blanked whole by the structural pass, no
+        // credential text survives between the quotes.
+        assert!(
+            text.contains(r#"":"<redacted>",""#) && text.contains(r#"":"<redacted>""#),
+            "structural values blank whole:\n{text}"
+        );
+        assert!(text.contains("pw <redacted> end"), "{text}");
+        assert!(!text.contains("user us pw a"), "prose credentials scrubbed:\n{text}");
+        // A bare folder keeps its shape ("/mnt/.../documents"), only its
+        // "us" blanked in place.
+        assert!(text.contains("/mnt/<redacted>/documents: Denied"), "{text}");
+        assert!(!text.contains("/mnt/us/documents"), "{text}");
+        // The loop regression, pinned exactly: with password "a" the old
+        // loop spun on the "a" inside its own "<redacted>". Here every
+        // generated placeholder survives whole -- had the scan rescanned
+        // one, its "a" would have been eaten and the text would not
+        // contain "<redacted>" intact next to the book tokens.
+        assert!(text.contains("<book 1>"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+        assert!(!text.contains("<redacted>dacted>"), "a placeholder was rescanned:\n{text}");
     }
 
     #[test]
