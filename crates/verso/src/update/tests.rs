@@ -1861,3 +1861,157 @@ fn hints_offer_nothing_from_the_kept_manifest_and_removal_works_offline_but_not_
     assert_eq!(z.b.run_job(Job::RemoveModule("fonts".into()), None), DownloadState::Ready(v("0.4.0")));
     assert!(z.b.server.paths().is_empty(), "no network");
 }
+
+// Modules from part files (`files.rs`, `jobs.rs`).
+
+impl Zips {
+    /// 0.3.0 installed without the fonts, its kept release in place, and a scan.
+    fn modules_bench(&self) {
+        self.b.install("0.3.0", false, &[("app", &component_hash("app"))]);
+        self.keep("0.3.0", "0.3.0");
+        drop(self.b.updates.lock_read());
+        self.scan();
+    }
+
+    /// What Downloads' Install does for the fonts row.
+    fn module_job(&self) -> Option<Job> {
+        let modules = self.b.updates.modules();
+        let (module, _) = modules.iter().find(|(m, _)| m.id == "fonts")?;
+        self.b.updates.module_file(module).map(Job::InstallModuleFromFile)
+    }
+}
+
+#[test]
+fn a_module_installs_from_its_part_file_without_wifi_and_stages_what_online_does() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.modules_bench();
+    assert!(z.module_job().is_none(), "no file yet");
+    z.fonts_file();
+    z.scan();
+    z.b.link.store(0, Ordering::Relaxed);
+    let job = z.module_job().expect("a row from the file");
+    // A row of a module other than the kept release's has no file.
+    let (mut other, _) = z.b.updates.modules().remove(0);
+    other.hash.push('x');
+    assert!(z.b.updates.module_file(&other).is_none());
+    // The battery rule holds, as for a file update.
+    let percent = download::MIN_BATTERY - 1;
+    assert_eq!(
+        z.b.run_job(job.clone(), Some(Battery { percent, charging: false })),
+        DownloadState::Failed(DownloadError::LowBattery(percent))
+    );
+    assert_eq!(z.b.run_job(job.clone(), CHARGED), DownloadState::Ready(v("0.3.0")));
+    assert!(z.b.server.paths().is_empty(), "no request");
+    assert_eq!(z.b.awake_changes(), [true, false]);
+    assert!(z.b.staged_dir().join("fonts/A.ttf").exists());
+    let staged = z.b.staged().unwrap();
+    // The online install of the same module.
+    let mut online = bench(serve_release());
+    Arc::get_mut(&mut online.updates).unwrap().app = v("0.3.0");
+    online.install("0.3.0", false, &[("app", &component_hash("app"))]);
+    assert_eq!(online.run_job(Job::InstallModule("fonts".into()), CHARGED), DownloadState::Ready(v("0.3.0")));
+    assert_eq!(staged, online.staged().unwrap());
+    // The record names that file alone, and the release slot is untouched.
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(z.path(FROM_FILES_PATH)).unwrap()).unwrap();
+    assert_eq!(record["components"].as_array().unwrap().len(), 1);
+    assert_eq!(record["components"][0], serde_json::json!({"id": "fonts", "hash": component_hash("fonts")}));
+    assert_eq!(record["files"].as_array().unwrap().len(), 1);
+    assert_eq!(record["files"][0]["name"], "fonts-0.3.0.tar.gz");
+    assert_eq!(std::fs::read_dir(z.path("verso/update/release")).unwrap().count(), 1);
+
+    // Once installed, only that file goes: a zip of the installed version stays.
+    z.zip("0.3.0");
+    z.install(&staged);
+    z.scan();
+    assert!(!z.path("fonts-0.3.0.tar.gz").exists() && !z.recorded());
+    assert!(z.path("verso-0.3.0.zip").exists());
+    // An installed part has no file row, and a job started before is refused.
+    assert!(z.module_job().is_none());
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Failed(DownloadError::Module(ModuleRefusal::Installed)));
+}
+
+#[test]
+fn a_module_job_first_deletes_the_files_of_an_update_that_is_installed() {
+    // Not while that update is on trial: the launcher may still roll it back.
+    for trial in [false, true] {
+        let z = zips(serve(MANIFEST, SIG));
+        z.modules_bench();
+        z.fonts_file();
+        z.scan();
+        let job = z.module_job().unwrap();
+        // An earlier update from files, installed already: its record is still there.
+        let zip = z.zip("0.3.0");
+        let m = std::fs::metadata(&zip).unwrap();
+        let mtime = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let record = serde_json::json!({"format": 1, "version": "0.3.0",
+            "components": [{"id": "app", "hash": component_hash("app")}],
+            "files": [{"folder": "top", "name": "verso-0.3.0.zip", "size": m.len(), "mtime": mtime}]});
+        write(&z.path(FROM_FILES_PATH), &record.to_string());
+        if trial {
+            write(&z.path(launcher::TRIAL_PATH), "1");
+        }
+        assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.3.0")), "trial {trial}");
+        assert_eq!(!zip.exists(), !trial, "settled before the new record replaces it: trial {trial}");
+    }
+}
+
+#[test]
+fn a_part_file_matching_no_kept_release_is_ignored_and_an_installed_part_has_no_file_row() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.fonts_file();
+    // Another version's slot only: nothing is kept for the installed 0.3.0.
+    z.b.install("0.3.0", false, &[("app", &component_hash("app"))]);
+    z.keep("0.4.0", "0.4.0");
+    drop(z.b.updates.lock_read());
+    z.scan();
+    assert!(z.module_job().is_none() && z.b.updates.status().file.is_none_or(|f| f.found.module_parts.is_empty()));
+    // The right slot appears, the files and installed.json as they were: not the cached scan.
+    z.keep("0.3.0", "0.3.0");
+    z.scan();
+    assert!(z.module_job().is_some());
+    // A file of another size or name.
+    std::fs::write(z.path("fonts-0.3.0.tar.gz"), &FONTS_ARCHIVE[1..]).unwrap();
+    std::fs::write(z.path("fonts-0.2.0.tar.gz"), FONTS_ARCHIVE).unwrap();
+    z.scan();
+    assert!(z.module_job().is_none());
+    // The right file: a row from it, and Remove-side rows get none once installed.
+    z.fonts_file();
+    z.scan();
+    assert!(z.module_job().is_some());
+    z.b.install("0.3.0", false, &[("app", &component_hash("app")), ("fonts", &component_hash("fonts"))]);
+    z.b.updates.forget();
+    z.scan();
+    assert_eq!(rows(&z.b.updates), [("fonts".to_owned(), ModuleState::Installed)]);
+    assert!(z.module_job().is_none());
+    assert!(z.b.updates.status().file.is_none_or(|f| f.found.module_parts.is_empty()));
+}
+
+#[test]
+fn a_damaged_or_changed_module_file_fails_before_the_staged_update_is_touched() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.modules_bench();
+    let fonts = z.fonts_file();
+    z.scan();
+    let job = z.module_job().unwrap();
+    assert_eq!(z.b.run_job(job.clone(), CHARGED), DownloadState::Ready(v("0.3.0")));
+    let staged = z.b.staged().unwrap();
+    // Damaged, the size the same: named, kept, and the staged update stays.
+    let mut bytes = FONTS_ARCHIVE.to_vec();
+    bytes[10] ^= 1;
+    std::fs::write(&fonts, &bytes).unwrap();
+    z.scan();
+    let damaged = z.module_job().expect("the size matches");
+    assert_eq!(
+        z.b.run_job(damaged.clone(), CHARGED),
+        DownloadState::Failed(DownloadError::PartDamaged("fonts-0.3.0.tar.gz".into()))
+    );
+    assert_eq!(std::fs::read(&fonts).unwrap(), bytes, "kept");
+    assert_eq!(z.b.staged().unwrap(), staged);
+    assert!(z.b.staged_dir().join("fonts/A.ttf").exists() && z.recorded());
+    // Changed since the scan: the same.
+    std::fs::write(&fonts, &bytes[1..]).unwrap();
+    assert_eq!(z.b.run_job(damaged, CHARGED), DownloadState::Failed(DownloadError::FilesChanged));
+    assert_eq!(z.b.staged().unwrap(), staged);
+    assert!(z.b.staged_dir().join("fonts/A.ttf").exists() && z.recorded());
+    assert!(z.b.server.paths().is_empty(), "no request");
+}

@@ -34,7 +34,11 @@ COMPONENTS = [
     {'id': 'app', 'install': 'verso', 'required': True, 'description': 'Verso'},
     {'id': 'fonts-serif', 'install': 'verso/fonts/serif', 'required': False,
      'name': 'Serif fonts', 'description': 'Charis, Source Serif 4, EB Garamond and Libron'},
+    # Never installed on the old version: the Downloads scene installs it from its file.
+    {'id': 'fonts-sans', 'install': 'verso/fonts/sans', 'required': False,
+     'name': 'Sans-serif font', 'description': 'Atkinson Hyperlegible'},
 ]
+OLD_COMPONENTS = [c for c in COMPONENTS if c['id'] != 'fonts-sans']
 KINDLE, KOBO = 'pw6', 'clara-bw'
 PART = 'fonts-serif-{}.tar.gz'
 FAILED = []
@@ -56,14 +60,16 @@ def make_key(folder):
     return folder / 'test.pub', folder / 'test.key'
 
 
-def stage(folder, app_build, fonts_seed):
+def stage(folder, app_build, fonts_seed, components=COMPONENTS):
     """A fake stage: the app is a text file, the fonts random bytes."""
     root = folder / 'stage'
-    for c in COMPONENTS:
+    for c in components:
         (root / c['id']).mkdir(parents=True)
     (root / 'app/verso').write_text(f'app build {app_build}\n')
     (root / 'fonts-serif/serif.bin').write_bytes(random.Random(fonts_seed).randbytes(4_800_000))
-    sim.write_json(folder / 'components.json', COMPONENTS)
+    if components is COMPONENTS:
+        (root / 'fonts-sans/sans.bin').write_bytes(random.Random(fonts_seed + 100).randbytes(1_500_000))
+    sim.write_json(folder / 'components.json', components)
     (folder / 'notes.txt').write_text('Updating from a file works without Wi-Fi.\n')
     return root
 
@@ -95,8 +101,7 @@ def device(name, kobo, key, other_key):
     root = folder / 'drive/.adds' if kobo else folder / 'drive'
     drive = root.parent if kobo else root
     (root / 'verso').mkdir(parents=True)
-    old = stage(folder / 'old', 1, 1)
-    sim.write_json(folder / 'old/components.json', COMPONENTS)
+    old = stage(folder / 'old', 1, 1, OLD_COMPONENTS)
     subprocess.run([RELEASE, 'installed', '--components', folder / 'old/components.json', '--stage', old,
                     '--version', APP_VERSION, '--out', root / 'verso/installed.json'],
                    check=True, stdout=subprocess.DEVNULL)
@@ -216,11 +221,77 @@ def launcher_then_settings(name, kobo, play, shots):
           f'{label}: the other files on the drive are untouched ({sorted(kept)})')
 
 
+def install_button(row):
+    """The Install button of Downloads' list row `row` (portrait; row 0 is Get dictionaries)."""
+    s = sim.Screen(*sim.DEVICES[KINDLE])
+    return s.tap(s.w - s.mm(5) - s.mm(26) / 2, s.mm(13) + s.mm(5) + row * s.mm(15) + s.mm(15) / 2)
+
+
+def downloads_row():
+    """The Downloads row of Settings → Updates & downloads after the install
+    (no offer card, two refused lines), measured on kindle-after-install.png.
+    Going through Settings, after the start-up scan, is how a reader gets
+    there: opened cold, Downloads runs its online check before the scan has
+    found the kept release, and shows a Wi-Fi line no reader would see."""
+    s = sim.Screen(*sim.DEVICES[KINDLE])
+    return ['--settle', *s.tap(s.w / 2, 978), '--settle']
+
+
+def sheet_install(s):
+    """The module sheet's confirm button: right half of the bottom row."""
+    return s.tap(s.w - s.mm(5) - (s.w - s.mm(10) - s.mm(3)) / 4, s.h - s.mm(10))
+
+
+def downloads_from_file(play):
+    """After the install (the kept release of the installed version is in
+    place): a part file of a component that isn't installed makes its Downloads
+    row install from the file. Install exits with 85 and stages only that
+    module, keeping the version; then the launcher plays and the file goes."""
+    data, root, drive, new, e, dev, s, books, *_ = play
+    sans = PART.format(NEW).replace('fonts-serif', 'fonts-sans')
+    shutil.copy2(new / sans, drive / sans)
+    stat = (drive / sans).stat()
+    before = read(root / 'verso/update/state.json')
+    others = {p.name: p.read_bytes() for p in drive.iterdir() if p.is_file() and p.name != sans}
+    row = install_button(2)
+    sim.run(OUT / 'kindle-downloads-from-file.png', downloads_row(), data, books, device=dev,
+            screen='settings/updates', env=e, quiet=False)
+    sim.run(OUT / 'kindle-downloads-from-file-sheet.png', [*downloads_row(), *row, '--settle'], data, books, device=dev,
+            screen='settings/updates', env=e, quiet=False)
+    sim.run(OUT / 'kindle-downloads-from-file-install.png',
+            [*downloads_row(), *row, '--settle', *sheet_install(s), '--settle'],
+            data, books, device=dev, screen='settings/updates', env=e, codes=(85,), quiet=False)
+    check(True, 'Kindle: Install on the Downloads row from a file exits with 85')
+    staged = sim.read_json(root / 'verso/update/staged/staged.json')
+    ids = [c['id'] for c in staged['components']]
+    installed = [c['id'] for c in staged['installed']['components']]
+    check(ids == ['fonts-sans'] and staged['version'] == NEW and staged.get('from') == NEW
+          and sorted(installed) == ['app', 'fonts-sans', 'fonts-serif'],
+          f'Kindle: staged.json installs fonts-sans alone, version kept at {NEW} (got {ids}, {staged["version"]}, '
+          f'from {staged.get("from")}, installed {installed})')
+    record = sim.read_json(root / 'verso/update/from-files.json')
+    got = [(f['name'], f['folder'], f['size'], f['mtime']) for f in record['files']]
+    check([c['id'] for c in record['components']] == ['fonts-sans'] and got == [(sans, 'top', stat.st_size, int(stat.st_mtime))],
+          f'Kindle: from-files.json names only the part file (got {record["components"]}, {got})')
+    check((drive / sans).exists() and read(root / 'verso/update/state.json') == before,
+          'Kindle: the file is kept while staged, and no check touched state.json')
+    sim.write_json(root / 'verso/installed.json', staged['installed'])
+    shutil.rmtree(root / 'verso/update/staged')
+    shutil.rmtree(root / 'verso/update/trial', ignore_errors=True)
+    sim.run(OUT / 'kindle-downloads-after-install.png', downloads_row(), data, books, device=dev,
+            screen='settings/updates', env=e, quiet=False)
+    check(not (drive / sans).exists(), 'Kindle: the part file is deleted on the next start')
+    check(not (root / 'verso/update/from-files.json').exists(), 'Kindle: from-files.json is gone')
+    check(others == {p.name: p.read_bytes() for p in drive.iterdir() if p.is_file()},
+          'Kindle: the other files on the drive are untouched')
+
+
 def main():
     keys = OUT / 'state/keys'
     key, other_key = make_key(keys / 'main'), make_key(keys / 'other')
     play = staged_update('kindle', False, key, other_key, shots=True)
     launcher_then_settings('kindle', False, play, True)
+    downloads_from_file(play)
     play = staged_update('kobo', True, key, other_key, shots=False)
     launcher_then_settings('kobo', True, play, False)
     print(OUT)

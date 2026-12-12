@@ -11,7 +11,9 @@
 //! manifest decides the version and the platform. Refusals are codes, not
 //! English: the app words them.
 use crate::check::{self, Offer, Outcome, Refusal};
-use crate::{Error, Installed, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, Manifest, Platform, Version, verify_manifest};
+use crate::{
+    Component, Error, Installed, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, Manifest, Platform, Version, verify_manifest,
+};
 use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -102,6 +104,9 @@ pub struct Found {
     /// Files for the update's optional components that are to be installed.
     pub parts: Vec<Part>,
     pub missing: Vec<MissingPart>,
+    /// Files for optional components of the installed version's own kept
+    /// release that aren't installed (Downloads installs them without Wi-Fi).
+    pub module_parts: Vec<Part>,
     /// Verified zips with nothing to install: the installed version, or a
     /// further copy of the offered release.
     pub quiet: Vec<FileInfo>,
@@ -133,13 +138,16 @@ pub fn prefix(platform: Platform) -> &'static str {
 
 /// Looks in `folders` (key, path) for update files, for a device of
 /// `platform` trusting `keys`, with `installed` (`installed.json`) and the
-/// running `app` version.
+/// running `app` version. `kept` is the installed version's own verified
+/// release manifest, if there is one: its parts that aren't installed are
+/// matched to files too (`Found::module_parts`).
 pub fn scan(
     folders: &[(&str, &Path)],
     platform: Platform,
     keys: &[&str],
     installed: Option<&Installed>,
     app: &Version,
+    kept: Option<&Manifest>,
 ) -> Found {
     let (mut zips, mut tars) = (Vec::new(), Vec::new());
     for (key, dir) in folders {
@@ -152,6 +160,13 @@ pub fn scan(
 
     let current = installed.map_or(app, |i| &i.version);
     let mut found = Found::default();
+    for c in kept.iter().flat_map(|m| &m.components).filter(|c| !c.required) {
+        if installed.is_some_and(|i| i.component(&c.id).is_none())
+            && let (_, Some(file)) = find_part(c, &tars)
+        {
+            found.module_parts.push(Part { id: c.id.clone(), file: file.clone() });
+        }
+    }
     // Offers, newest release first, ties newest file first (zips are sorted).
     let mut offers: Vec<Candidate> = Vec::new();
     for file in zips {
@@ -353,36 +368,40 @@ fn rest_ok(rest: &str) -> bool {
     rest == ".tar.gz" || rest.chars().next().is_some_and(|c| !c.is_ascii_digit() && c != '.')
 }
 
-/// Matches `tars` to the optional components the update changes or adds:
-/// by the start of the archive's name (a browser's renamed copy still
-/// matches) and its exact size. A changed, installed component without a
-/// file goes to `missing`.
+/// The file for the optional component `c` among `tars`, and the archive's
+/// file name: by the start of the archive's name (a browser's renamed copy
+/// still matches) and its exact size. No file for a name nothing can be
+/// matched by.
+fn find_part<'a>(c: &Component, tars: &'a [FileInfo]) -> (String, Option<&'a FileInfo>) {
+    let name = archive_name(&c.archive.url);
+    let stem = name.strip_suffix(".tar.gz").unwrap_or(name).to_ascii_lowercase();
+    if stem.is_empty() || stem.len() == name.len() {
+        return (name.to_owned(), None);
+    }
+    let file = tars.iter().find(|f| {
+        f.size == c.archive.size
+            && f.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.to_ascii_lowercase().strip_prefix(&stem).map(rest_ok))
+                == Some(true)
+    });
+    (name.to_owned(), file)
+}
+
+/// Matches `tars` to the optional components the update changes or adds
+/// ([`find_part`]). A changed, installed component without a file goes to
+/// `missing`.
 fn match_parts(best: &Candidate, installed: Option<&Installed>, tars: &[FileInfo], found: &mut Found) {
     for c in best.manifest.components.iter().filter(|c| !c.required) {
         let had = installed.and_then(|i| i.component(&c.id));
         if had.is_some_and(|h| h.hash == c.hash) {
             continue;
         }
-        let name = archive_name(&c.archive.url);
-        let stem = name.strip_suffix(".tar.gz").unwrap_or(name).to_ascii_lowercase();
-        if stem.is_empty() || stem.len() == name.len() {
-            // Not a name a file can be matched by: an installed part can't be had.
-            if had.is_some() {
-                found.missing.push(MissingPart { id: c.id.clone(), name: name.to_owned() });
-            }
-            continue;
-        }
-        let file = tars.iter().find(|f| {
-            f.size == c.archive.size
-                && f.path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|n| n.to_ascii_lowercase().strip_prefix(&stem).map(rest_ok))
-                    == Some(true)
-        });
+        let (name, file) = find_part(c, tars);
         match (file, had) {
             (Some(f), _) => found.parts.push(Part { id: c.id.clone(), file: f.clone() }),
-            (None, Some(_)) => found.missing.push(MissingPart { id: c.id.clone(), name: name.to_owned() }),
+            (None, Some(_)) => found.missing.push(MissingPart { id: c.id.clone(), name }),
             (None, None) => {}
         }
     }

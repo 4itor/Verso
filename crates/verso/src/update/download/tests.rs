@@ -190,7 +190,7 @@ fn stage_from_files(
         manifest: &release.manifest,
         record: &record,
         free_space: &free_space,
-        source: Source::Files(Files { zip: &zip, prefix, parts }),
+        source: Source::Files(Files { zip: Some(&zip), prefix, parts }),
     };
     run(&job, report).map(|()| record)
 }
@@ -663,7 +663,7 @@ fn a_part_file_is_checked_and_a_damaged_one_is_kept_and_named() {
     stage_from_files(root.path(), &rel, &["app", "fonts"], "", std::slice::from_ref(&good), PLENTY, &mut all).unwrap();
     assert_eq!(fs::read(staged(root.path()).join("fonts/Literata.ttf")).unwrap(), b"font 0.3.0");
 
-    // The same size, one byte off: kept where it is, named, nothing staged.
+    // The same size, one byte off: kept where it is, named, the staged update untouched.
     let mut bytes = rel.archive("fonts");
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
@@ -672,7 +672,7 @@ fn a_part_file_is_checked_and_a_damaged_one_is_kept_and_named() {
     let err = stage_from_files(root.path(), &rel, &["app", "fonts"], "", &[bad], PLENTY, &mut all).unwrap_err();
     assert_eq!(err, DownloadError::PartDamaged(name.into()));
     assert_eq!(fs::read(&good.file.path).unwrap(), bytes, "the file stays");
-    assert!(!staged(root.path()).exists());
+    assert_eq!(fs::read(staged(root.path()).join("fonts/Literata.ttf")).unwrap(), b"font 0.3.0", "checked first");
     assert_eq!(installed_files(root.path()), before);
 }
 

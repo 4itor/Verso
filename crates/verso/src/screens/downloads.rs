@@ -24,19 +24,23 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK, INK_FILL, INK2, LINE, PAPER, Theme};
 use crate::ui::widget::{DrawCx, Press, PressEvent};
 use crate::ui::widgets::{Button, ButtonKind, Pager, PagerEvent, Sheet, TopBar};
-use crate::update::{self, CheckFailure, Job, Status, Updates};
+use crate::update::{self, CheckFailure, Job, ModuleFile, Status, Updates};
 
 /// The line under a module's name. Its description is in the sheet: it
 /// would fit in some rows and not others.
-fn row_note(module: &Module, state: ModuleState, l10n: L10n) -> String {
-    match state {
-        ModuleState::Installed => {
+fn row_note(module: &Module, state: ModuleState, file: Option<&ModuleFile>, l10n: L10n) -> String {
+    match (state, file) {
+        (ModuleState::Available, Some(file)) => l10n.fmt(
+            "downloads-row-from-file",
+            &[("size", file_size(file.part.file.size, l10n).into()), ("device", crate::platform::device_name().into())],
+        ),
+        (ModuleState::Installed, _) => {
             l10n.fmt("downloads-row-installed", &[("size", file_size(module.unpacked, l10n).into())])
         }
-        ModuleState::Available => {
+        (ModuleState::Available, None) => {
             l10n.fmt("downloads-row-available", &[("size", file_size(module.download, l10n).into())])
         }
-        ModuleState::UpdateFirst => {
+        (ModuleState::UpdateFirst, _) => {
             l10n.fmt("downloads-row-update-first", &[("size", file_size(module.download, l10n).into())])
         }
     }
@@ -60,6 +64,8 @@ pub struct DownloadsScreen {
     dict_row: Rect,
     dict_press: Press,
     rows: Vec<(Module, ModuleState)>,
+    /// Per row: the part file on the device that installs it without Wi-Fi.
+    files: Vec<Option<Arc<ModuleFile>>>,
     /// Install or Remove, one per row (not drawn for `ModuleState::UpdateFirst`).
     buttons: Vec<Button>,
     row_h: i32,
@@ -101,6 +107,7 @@ impl DownloadsScreen {
             dict_row: Rect::default(),
             dict_press: Press::default(),
             rows: Vec::new(),
+            files: Vec::new(),
             buttons: Vec::new(),
             row_h: t.row2,
             behind: Rect::default(),
@@ -118,6 +125,15 @@ impl DownloadsScreen {
         self.status = self.updates.status();
         self.rows = self.updates.modules();
         let l10n = self.l10n;
+        self.files = self
+            .rows
+            .iter()
+            .map(
+                |(module, state)| {
+                    if *state == ModuleState::Available { self.updates.module_file(module) } else { None }
+                },
+            )
+            .collect();
         self.buttons = self
             .rows
             .iter()
@@ -216,7 +232,12 @@ impl DownloadsScreen {
             let text = Rect { w: self.buttons[row].rect().x - r.x - t.mm(3.0), ..r };
             let (top, bottom) = text.split_top(r.h / 2 + t.mm(0.4));
             cx.line(module_name(module), t.body.gray(INK), top.moved(0, t.mm(1.2)), HAlign::Left);
-            cx.line(&row_note(module, *state, cx.l10n), t.small.gray(INK2), bottom.moved(0, -t.mm(1.0)), HAlign::Left);
+            cx.line(
+                &row_note(module, *state, self.files[row].as_deref(), cx.l10n),
+                t.small.gray(INK2),
+                bottom.moved(0, -t.mm(1.0)),
+                HAlign::Left,
+            );
             if *state != ModuleState::UpdateFirst {
                 self.buttons[row].draw(cx);
             }
@@ -314,6 +335,7 @@ impl Screen for DownloadsScreen {
                 self.screen,
                 module.clone(),
                 *state == ModuleState::Installed,
+                self.files[row].clone(),
                 cx.l10n,
             ));
         }
@@ -322,6 +344,8 @@ impl Screen for DownloadsScreen {
 
     /// The update screen closed (cancelled or failed): the list may differ.
     fn on_return(&mut self, cx: &mut EventCx) {
+        // A file the job found changed or damaged may be gone or replaced.
+        self.updates.scan_files(&self.waker);
         self.reload(cx.theme);
         cx.redraw();
     }
@@ -346,6 +370,8 @@ pub struct ModuleSheet {
     sheet: Sheet,
     module: Module,
     remove: bool,
+    /// Install from this part file, not a download.
+    file: Option<Arc<ModuleFile>>,
     message: String,
     text: Rect,
     /// Why the button is off: Verso wasn't started by a launcher that installs.
@@ -356,7 +382,14 @@ pub struct ModuleSheet {
 }
 
 impl ModuleSheet {
-    pub fn new(t: &Theme, screen: Rect, module: Module, remove: bool, l10n: L10n) -> Self {
+    pub fn new(
+        t: &Theme,
+        screen: Rect,
+        module: Module,
+        remove: bool,
+        file: Option<Arc<ModuleFile>>,
+        l10n: L10n,
+    ) -> Self {
         let name = module_name(&module).to_owned();
         // The description, unless it is the title already.
         let about = if module.name.is_empty() || module.description.is_empty() {
@@ -368,6 +401,19 @@ impl ModuleSheet {
             (
                 l10n.fmt("module-remove-title", &[("name", name.into())]),
                 l10n.fmt("module-remove-message", &[("size", file_size(module.unpacked, l10n).into())]),
+            )
+        } else if let Some(file) = &file {
+            (
+                name,
+                l10n.fmt(
+                    "module-install-from-file-message",
+                    &[
+                        ("about", about.into()),
+                        ("size", file_size(file.part.file.size, l10n).into()),
+                        ("unpacked", file_size(module.unpacked, l10n).into()),
+                        ("device", crate::platform::device_name().into()),
+                    ],
+                ),
             )
         } else {
             (
@@ -401,7 +447,7 @@ impl ModuleSheet {
         let blocked_rect = Rect::new(c.x, buttons_y - t.mm(9.0), c.w, t.mm(7.0));
         let bottom = if blocked.is_some() { blocked_rect.y } else { buttons_y } - t.mm(3.0);
         let text = Rect { h: bottom - c.y, ..c };
-        Self { sheet, module, remove, message, text, blocked, blocked_rect, cancel, confirm }
+        Self { sheet, module, remove, file, message, text, blocked, blocked_rect, cancel, confirm }
     }
 
     pub fn draw(&self, cx: &mut DrawCx) {
@@ -419,7 +465,11 @@ impl ModuleSheet {
     /// What confirming starts.
     pub fn job(&self) -> Job {
         let id = self.module.id.clone();
-        if self.remove { Job::RemoveModule(id) } else { Job::InstallModule(id) }
+        match (&self.file, self.remove) {
+            (_, true) => Job::RemoveModule(id),
+            (Some(file), false) => Job::InstallModuleFromFile(file.clone()),
+            (None, false) => Job::InstallModule(id),
+        }
     }
 
     /// Some(true) to go ahead, Some(false) to close.
@@ -429,6 +479,36 @@ impl ModuleSheet {
         }
         self.confirm.on_gesture(g).then_some(true)
     }
+}
+
+/// A font pack and the part file that would install it, for the sheets' tests.
+#[cfg(test)]
+fn sample_module_file() -> (Module, Arc<ModuleFile>) {
+    let module = Module {
+        id: "fonts-serif".into(),
+        name: "Serif fonts".into(),
+        description: "Charis, Source Serif 4 and EB Garamond".into(),
+        download: 4_200_000,
+        unpacked: 9_800_000,
+        min_app: None,
+        hash: String::new(),
+        install: "verso/fonts/serif".into(),
+    };
+    let file = Arc::new(ModuleFile {
+        manifest: Arc::new(
+            verso_update::Manifest::parse(include_bytes!("../../../verso-update/testdata/latest.json")).unwrap(),
+        ),
+        part: verso_update::files::Part {
+            id: module.id.clone(),
+            file: verso_update::files::FileInfo {
+                folder: "top".into(),
+                path: "fonts-serif-0.6.1.tar.gz".into(),
+                size: 4_200_000,
+                mtime: 0,
+            },
+        },
+    });
+    (module, file)
 }
 
 /// The install sheet for a font pack and the remove sheet, for
@@ -442,30 +522,25 @@ pub(super) fn fit_samples(
     l10n: L10n,
 ) -> Vec<crate::ui::fit::Parts> {
     use crate::ui::fit::{Parts, text_h};
-    let module = Module {
-        id: "fonts-serif".into(),
-        name: "Serif fonts".into(),
-        description: "Charis, Source Serif 4 and EB Garamond".into(),
-        download: 4_200_000,
-        unpacked: 9_800_000,
-        min_app: None,
-        hash: String::new(),
-        install: "verso/fonts/serif".into(),
-    };
-    [("ModuleSheet install", false), ("ModuleSheet remove", true)]
-        .into_iter()
-        .map(|(name, remove)| {
-            let s = ModuleSheet::new(t, screen, module.clone(), remove, l10n);
-            let title = s.sheet.title_rect(t).unwrap_or_default();
-            let mut parts = Parts::new(name, s.sheet.rect(), [s.cancel.rect(), s.confirm.rect()])
-                .title(title, text.width(&s.sheet.title, t.heading).ceil() as i32)
-                .body(s.text, text_h(text, &s.message, t.body, s.text.w));
-            if let Some(why) = &s.blocked {
-                parts = parts.body(s.blocked_rect, text_h(text, why, t.small, s.blocked_rect.w));
-            }
-            parts
-        })
-        .collect()
+    let (module, file) = sample_module_file();
+    [
+        ("ModuleSheet install", false, None),
+        ("ModuleSheet install from a file", false, Some(file)),
+        ("ModuleSheet remove", true, None),
+    ]
+    .into_iter()
+    .map(|(name, remove, file)| {
+        let s = ModuleSheet::new(t, screen, module.clone(), remove, file.clone(), l10n);
+        let title = s.sheet.title_rect(t).unwrap_or_default();
+        let mut parts = Parts::new(name, s.sheet.rect(), [s.cancel.rect(), s.confirm.rect()])
+            .title(title, text.width(&s.sheet.title, t.heading).ceil() as i32)
+            .body(s.text, text_h(text, &s.message, t.body, s.text.w));
+        if let Some(why) = &s.blocked {
+            parts = parts.body(s.blocked_rect, text_h(text, why, t.small, s.blocked_rect.w));
+        }
+        parts
+    })
+    .collect()
 }
 
 /// Whether opening Downloads asks for a check: always with Wi-Fi on, and
@@ -506,6 +581,19 @@ mod tests {
             Action::Push(next) => assert_eq!(next.name(), "Get dictionaries"),
             _ => panic!("tapping the Get dictionaries row should push GetDictionaries"),
         }
+    }
+
+    #[test]
+    fn install_starts_the_file_job_for_a_row_with_a_file_and_the_online_one_otherwise() {
+        let (t, rect, l10n) = (Theme::for_dpi(300), Rect::new(0, 0, 1072, 1448), L10n::default());
+        let (module, file) = sample_module_file();
+        let sheet = |file| ModuleSheet::new(&t, rect, module.clone(), false, file, l10n).job();
+        assert!(matches!(sheet(Some(file.clone())), Job::InstallModuleFromFile(f) if Arc::ptr_eq(&f, &file)));
+        assert_eq!(sheet(None), Job::InstallModule("fonts-serif".into()));
+        assert_eq!(
+            ModuleSheet::new(&t, rect, module.clone(), true, Some(file), l10n).job(),
+            Job::RemoveModule("fonts-serif".into())
+        );
     }
 
     #[test]

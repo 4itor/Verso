@@ -156,10 +156,10 @@ pub(crate) enum Source<'a> {
     Files(Files<'a>),
 }
 
-/// An update found on the device: the release zip, and a part file for each
-/// optional component in the record.
+/// An update found on the device: the release zip (none for a module alone),
+/// and a part file for each optional component in the record.
 pub(crate) struct Files<'a> {
-    pub zip: &'a FileInfo,
+    pub zip: Option<&'a FileInfo>,
     /// The zip's entry prefix on this platform.
     pub prefix: &'a str,
     pub parts: &'a [Part],
@@ -307,14 +307,24 @@ fn stage_files(
     };
     let name = |file: &FileInfo| file.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     // Read-only checks first: a staged update that was waiting survives
-    // files that changed or went, and too little space.
-    if !unchanged(files.zip) {
-        return Err(DownloadError::FilesChanged);
-    }
-    let mut zip = verso_update::files::open_zip(&files.zip.path).map_err(|_| DownloadError::FilesChanged)?;
+    // files that changed, went or are damaged, and too little space.
+    let mut zip = match files.zip {
+        Some(file) if unchanged(file) => {
+            Some(verso_update::files::open_zip(&file.path).map_err(|_| DownloadError::FilesChanged)?)
+        }
+        Some(_) => return Err(DownloadError::FilesChanged),
+        None => None,
+    };
     for c in components.iter().filter(|c| !c.required) {
         match files.parts.iter().find(|p| p.id == c.id) {
-            Some(part) if unchanged(&part.file) => {}
+            Some(part) if unchanged(&part.file) => {
+                // A part that can't be read any more went or changed.
+                check_archive(&part.file.path, c).map_err(|e| match e {
+                    DownloadError::Damaged(_) => DownloadError::PartDamaged(name(&part.file)),
+                    DownloadError::Storage(_) => DownloadError::FilesChanged,
+                    other => other,
+                })?;
+            }
             _ => return Err(DownloadError::FilesChanged),
         }
     }
@@ -325,6 +335,7 @@ fn stage_files(
         return Err(DownloadError::NotEnoughSpace { needed, free });
     }
     // From here the staging folder is ours: removed again on failure.
+    let mut wrote = false;
     let mut replace = || -> Result<(), DownloadError> {
         // A staged update from before is replaced, even if it was complete.
         match fs::remove_dir_all(staged) {
@@ -336,17 +347,12 @@ fn stage_files(
             step(report, Step::Unpacking { done: i, total: components.len() })?;
             let mut cancelled = || !report(Step::Unpacking { done: i, total: components.len() });
             let result = if c.required {
-                stage::unpack_zip(&mut zip, files.prefix, c, &staged.join(&c.id), &mut cancelled)
+                let zip = zip.as_mut().ok_or(DownloadError::FilesChanged)?;
+                stage::unpack_zip(zip, files.prefix, c, &staged.join(&c.id), &mut cancelled)
             } else {
                 let part = files.parts.iter().find(|p| p.id == c.id).ok_or(DownloadError::FilesChanged)?;
-                // A part that can't be read any more went or changed.
-                check_archive(&part.file.path, c).map_err(|e| match e {
-                    DownloadError::Damaged(_) => DownloadError::PartDamaged(name(&part.file)),
-                    DownloadError::Storage(_) => DownloadError::FilesChanged,
-                    other => other,
-                })?;
                 let file = fs::File::open(&part.file.path).map_err(|_| DownloadError::FilesChanged)?;
-                // Hash and size matched: a part that doesn't unpack is a broken release.
+                // Hash and size matched above: a part that doesn't unpack is a broken release.
                 match stage::unpack(BufReader::new(file), c, &staged.join(&c.id), &mut cancelled) {
                     Err(StageError::Damaged(why)) => return Err(DownloadError::Damaged(why)),
                     other => other,
@@ -358,8 +364,9 @@ fn stage_files(
                 // A required file the signed manifest lists is missing from the
                 // zip or doesn't match: the zip is what the reader can fix.
                 Err(StageError::Damaged(why)) => {
-                    log::warn!("{}: {why}", files.zip.path.display());
-                    return Err(DownloadError::PartDamaged(name(files.zip)));
+                    let zip = files.zip.map(name).unwrap_or_default();
+                    log::warn!("{zip}: {why}");
+                    return Err(DownloadError::PartDamaged(zip));
                 }
                 Err(StageError::Io(e)) => return Err(storage(e)),
             }
@@ -369,16 +376,20 @@ fn stage_files(
         step(report, Step::Finishing)?;
         // Before staged.json: a record without a staged update is harmless
         // (nothing installs, so it is dropped), the other way round isn't.
-        let used = std::iter::once(files.zip).chain(
+        let used = files.zip.into_iter().chain(
             job.record.components.iter().filter_map(|c| files.parts.iter().find(|p| p.id == c.id).map(|p| &p.file)),
         );
+        wrote = true;
         super::files::write_record(job.root, job.record, used).map_err(|e| DownloadError::Storage(format!("{e:#}")))?;
         job.record.write(staged).map_err(storage)
     };
     let result = replace();
     if result.is_err() {
         let _ = fs::remove_dir_all(staged);
-        super::files::forget_record(job.root);
+        // Only a record this job began: an earlier update's stays for its settling.
+        if wrote {
+            super::files::forget_record(job.root);
+        }
     }
     result
 }

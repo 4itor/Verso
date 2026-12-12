@@ -333,7 +333,8 @@ pictures are in `sleep/`; prepared copies and the last shown are in
   The `update-files` worker, with its own running flag, runs `files::scan` over
   `Paths::drops`, parsing only a budget-bounded zip directory before
   `verify_manifest`. File offers live in memory (`Status::file`), and
-  `Job::UpdateFromFiles` never uses Wi-Fi. Staging keeps the verified manifest
+  `Job::UpdateFromFiles` and `Job::InstallModuleFromFile` (a part file of a
+  module that isn't installed, against the kept release) never use Wi-Fi. Staging keeps the verified manifest
   in `release/<version>/` and records the files in `from-files.json`; they are
   deleted only once `installed.json` carries the staged hashes, while idle
   (`Inner.settling` makes `start` refuse meanwhile). The settle never writes

@@ -324,6 +324,7 @@ impl Reader {
                                 self.screen,
                                 module,
                                 false,
+                                None,
                                 cx.l10n,
                             )));
                             self.selection.clear();

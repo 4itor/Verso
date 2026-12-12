@@ -139,7 +139,7 @@ impl Dictionaries {
             View::WordForms => {
                 let Some(forms) = self.word_forms.get(index) else { return Action::None };
                 if let Some(module) = self.offered(forms) {
-                    self.install = Some(ModuleSheet::new(cx.theme, self.screen, module.clone(), false, cx.l10n));
+                    self.install = Some(ModuleSheet::new(cx.theme, self.screen, module.clone(), false, None, cx.l10n));
                     return Action::None;
                 }
                 let text = word_forms_details(forms, cx.l10n);

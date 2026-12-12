@@ -73,6 +73,7 @@ impl Updates {
             Job::Update(version) => self.download_release(version, battery, &mut report),
             Job::UpdateFromFiles(offer) => self.install_from_files(offer, battery, &mut report),
             Job::InstallModule(id) => self.download_module(id, battery, &mut report),
+            Job::InstallModuleFromFile(file) => self.install_module_from_file(file, battery, &mut report),
             Job::RemoveModule(id) => self.stage_removal(id, &mut report),
         };
         match &result {
@@ -156,7 +157,11 @@ impl Updates {
             manifest: &candidate.manifest,
             record: &record,
             free_space: &*self.device.free_space,
-            source: download::Source::Files(download::Files { zip: &candidate.file, prefix, parts: &found.parts }),
+            source: download::Source::Files(download::Files {
+                zip: Some(&candidate.file),
+                prefix,
+                parts: &found.parts,
+            }),
         };
         download::run(&job, report)?;
         self.keep_release(&candidate.manifest.version, &candidate.manifest_bytes, &candidate.signature);
@@ -196,6 +201,46 @@ impl Updates {
         let installed = installed.ok_or(DownloadError::Module(ModuleRefusal::UpdateFirst))?;
         let record = Staged::install_module(&manifest, module, &installed);
         self.stage_download(&manifest, &record, report)?;
+        Ok(record)
+    }
+
+    /// Stages the module whose part file `file` is, as it was when it
+    /// started: never goes online, and records nothing in `state.json` beyond
+    /// what settling the earlier update's record does. It
+    /// must still be installable from the kept release
+    /// (`check::installable_module`); a file that changed, went or is damaged
+    /// fails before the staged update is touched.
+    fn install_module_from_file(
+        &self,
+        file: &ModuleFile,
+        battery: Option<Battery>,
+        report: &mut dyn FnMut(Step) -> bool,
+    ) -> Result<Staged, DownloadError> {
+        self.ensure_read()?;
+        let installed = self.lock().installed.clone().flatten();
+        let module = check::installable_module(&file.manifest, installed.as_ref(), &self.app, &file.part.id)
+            .map_err(DownloadError::Module)?;
+        // installable_module refuses a device without installed.json.
+        let installed = installed.ok_or(DownloadError::Module(ModuleRefusal::UpdateFirst))?;
+        let _awake = self.prepare(battery, false, report)?;
+        // As for an update from files: an earlier record's files go first,
+        // unless that update is staged or on trial.
+        if !self.staged_or_on_trial() {
+            self.settle_record(Some(&installed));
+        }
+        let record = Staged::install_module(&file.manifest, module, &installed);
+        let job = download::Job {
+            root: &self.paths.root,
+            manifest: &file.manifest,
+            record: &record,
+            free_space: &*self.device.free_space,
+            source: download::Source::Files(download::Files {
+                zip: None,
+                prefix: verso_update::files::prefix(self.paths.platform),
+                parts: std::slice::from_ref(&file.part),
+            }),
+        };
+        download::run(&job, report)?;
         Ok(record)
     }
 

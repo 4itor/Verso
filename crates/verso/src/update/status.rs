@@ -105,6 +105,19 @@ impl Updates {
         Self::kept(&self.lock()).is_some()
     }
 
+    /// The part file and kept release that install `module` without
+    /// Wi-Fi, when Downloads' row comes from the kept manifest and the
+    /// module isn't installed.
+    pub fn module_file(&self, module: &Module) -> Option<Arc<ModuleFile>> {
+        let inner = self.lock();
+        let kept = Self::kept(&inner)?;
+        if kept.component(&module.id).is_none_or(|c| c.hash != module.hash) {
+            return None;
+        }
+        let part = inner.file.as_ref()?.found.module_parts.iter().find(|p| p.id == module.id)?;
+        Some(Arc::new(ModuleFile { manifest: inner.kept.clone()?, part: part.clone() }))
+    }
+
     /// The modules a hint may offer: those Downloads shows as Install, when
     /// this launcher can install them. Reads the last check, no network.
     /// Every hint where a download helps (the font list, Dictionaries, a

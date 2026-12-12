@@ -345,6 +345,9 @@ impl UpdateScreen {
                 self.job.update_version().map_or_else(String::new, |version| format!("Verso {version}"))
             }
             Job::InstallModule(id) => l10n.fmt("update-installing-module", &[("name", self.module_name(id).into())]),
+            Job::InstallModuleFromFile(file) => {
+                l10n.fmt("update-installing-module", &[("name", self.module_name(&file.part.id).into())])
+            }
             Job::RemoveModule(id) => l10n.fmt("update-removing-module", &[("name", self.module_name(id).into())]),
         };
         if !self.started {
@@ -841,6 +844,7 @@ pub(crate) fn sample_file(
                 offer,
             }),
             parts: parts.iter().map(|(id, _)| Part { id: (*id).into(), file: info(&format!("{id}.tar.gz")) }).collect(),
+            module_parts: Vec::new(),
             missing: missing.iter().map(|(id, name)| MissingPart { id: (*id).into(), name: (*name).into() }).collect(),
             quiet: Vec::new(),
             refused: refused.iter().map(|(name, reason)| Refused { file: info(name), reason: *reason }).collect(),

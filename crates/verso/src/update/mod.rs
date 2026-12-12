@@ -43,7 +43,7 @@ use download::{DownloadError, Pacer, Step};
 use whats_new::{Due, WhatsNew};
 
 use checking::fetch_release;
-pub use files::{FileOffer, OfferSource};
+pub use files::{FileOffer, ModuleFile, OfferSource};
 pub use launch::{can_install, mark_started, mark_started_soon, rollback_details};
 #[cfg(test)]
 use status::offered;
@@ -383,6 +383,10 @@ pub enum Job {
     UpdateFromFiles(Arc<FileOffer>),
     /// A module of the newest release, by component id.
     InstallModule(String),
+    /// A module not installed, from its part file on the device and the kept
+    /// release of the installed version, as found when it was started. Never
+    /// goes online.
+    InstallModuleFromFile(Arc<ModuleFile>),
     /// An installed module: nothing to download.
     RemoveModule(String),
 }
@@ -393,7 +397,7 @@ impl Job {
         match self {
             Job::Update(version) => Some(version),
             Job::UpdateFromFiles(offer) => offer.offer().map(|o| &o.version),
-            Job::InstallModule(_) | Job::RemoveModule(_) => None,
+            Job::InstallModule(_) | Job::InstallModuleFromFile(_) | Job::RemoveModule(_) => None,
         }
     }
 }
@@ -405,6 +409,7 @@ impl std::fmt::Debug for Job {
             Job::Update(version) => f.debug_tuple("Update").field(version).finish(),
             Job::UpdateFromFiles(_) => f.debug_tuple("UpdateFromFiles").field(&self.update_version()).finish(),
             Job::InstallModule(id) => f.debug_tuple("InstallModule").field(id).finish(),
+            Job::InstallModuleFromFile(file) => f.debug_tuple("InstallModuleFromFile").field(&file.part.id).finish(),
             Job::RemoveModule(id) => f.debug_tuple("RemoveModule").field(id).finish(),
         }
     }

@@ -12,6 +12,9 @@
 //! another version's). Downloads' rows and `stage_removal` read it; hints
 //! (`Updates::offers`) never do, they stay on the last check.
 //!
+//! Part files of modules that aren't installed ride along in the scan too
+//! (`Found::module_parts`); `Job::InstallModuleFromFile` stages one.
+//!
 //! Before each scan the worker settles the files an update used. Staging
 //! from files writes `from-files.json` (the staged components' hashes and
 //! the files used, by folder key, bare name, size and time). Once
@@ -27,7 +30,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
-use verso_update::files::{self as scanning, FileInfo, Found, RELEASE_DIR};
+use verso_update::files::{self as scanning, FileInfo, Found, Part, RELEASE_DIR};
 use verso_update::stage::{STAGED_DIR, STAGED_FILE};
 
 /// What staging from files records, relative to the storage root.
@@ -96,7 +99,8 @@ pub(super) fn forget_record(root: &Path) {
 }
 
 /// The update files the last scan found. Published only when it found
-/// something to say (an update, a quiet file or a refusal).
+/// something to say (an update, a quiet file, a refusal or a module's part
+/// file).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileOffer {
     pub found: Found,
@@ -127,6 +131,15 @@ impl FileOffer {
     }
 }
 
+/// A part file for a module that isn't installed, with the kept release of
+/// the installed version it matches: what an install from the file starts
+/// from (a rescan can replace both meanwhile).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleFile {
+    pub manifest: Arc<Manifest>,
+    pub part: Part,
+}
+
 /// A file as it was seen: path, size, modification time.
 pub(super) type Stamp = (PathBuf, u64, u64);
 
@@ -149,6 +162,7 @@ pub(super) struct Worker {
 struct Cached {
     listing: Vec<Stamp>,
     installed: Option<Installed>,
+    kept: Option<Arc<Manifest>>,
     found: Found,
 }
 
@@ -217,30 +231,6 @@ impl Updates {
                 }
             }
         };
-        let listing = listing(&self.paths.drops);
-        let cached = {
-            let worker = self.files.lock_unpoisoned();
-            worker.cache.as_ref().filter(|c| c.listing == listing && c.installed == installed).map(|c| c.found.clone())
-        };
-        let found = cached.unwrap_or_else(|| {
-            let started = Instant::now();
-            let folders: Vec<(&str, &Path)> = self.paths.drops.iter().map(|(k, p)| (*k, p.as_path())).collect();
-            let keys: Vec<&str> = self.source.keys.iter().map(String::as_str).collect();
-            let found = scanning::scan(&folders, self.paths.platform, &keys, installed.as_ref(), &self.app);
-            log::info!(
-                "update files: scanned in {:?}: update {:?}, {} parts, {} missing, {} quiet, refused {:?}",
-                started.elapsed(),
-                found.update.as_ref().map(|c| (&c.offer.version, &c.file.path)),
-                found.parts.len(),
-                found.missing.len(),
-                found.quiet.len(),
-                found.refused,
-            );
-            self.files.lock_unpoisoned().cache =
-                Some(Cached { listing, installed: installed.clone(), found: found.clone() });
-            found
-        });
-        let offer = (found != Found::default()).then(|| Arc::new(FileOffer { found }));
         let kept = match self.read_release(&installed.as_ref().map_or_else(|| self.app.clone(), |i| i.version.clone()))
         {
             Ok(manifest) => Some(Arc::new(manifest)),
@@ -249,6 +239,36 @@ impl Updates {
                 None
             }
         };
+        let listing = listing(&self.paths.drops);
+        let cached = {
+            let worker = self.files.lock_unpoisoned();
+            worker
+                .cache
+                .as_ref()
+                .filter(|c| c.listing == listing && c.installed == installed && c.kept == kept)
+                .map(|c| c.found.clone())
+        };
+        let found = cached.unwrap_or_else(|| {
+            let started = Instant::now();
+            let folders: Vec<(&str, &Path)> = self.paths.drops.iter().map(|(k, p)| (*k, p.as_path())).collect();
+            let keys: Vec<&str> = self.source.keys.iter().map(String::as_str).collect();
+            let found =
+                scanning::scan(&folders, self.paths.platform, &keys, installed.as_ref(), &self.app, kept.as_deref());
+            log::info!(
+                "update files: scanned in {:?}: update {:?}, {} parts, {} missing, {} for modules, {} quiet, refused {:?}",
+                started.elapsed(),
+                found.update.as_ref().map(|c| (&c.offer.version, &c.file.path)),
+                found.parts.len(),
+                found.missing.len(),
+                found.module_parts.len(),
+                found.quiet.len(),
+                found.refused,
+            );
+            self.files.lock_unpoisoned().cache =
+                Some(Cached { listing, installed: installed.clone(), kept: kept.clone(), found: found.clone() });
+            found
+        });
+        let offer = (found != Found::default()).then(|| Arc::new(FileOffer { found }));
         // Only this worker writes them, so compare without holding the lock.
         let (old_kept, old_file) = {
             let inner = self.inner.lock_unpoisoned();

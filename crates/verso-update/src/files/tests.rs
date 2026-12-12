@@ -128,7 +128,7 @@ impl Drive {
     }
 
     fn scan(&self, platform: Platform, installed: Option<&Installed>, app: &str) -> Found {
-        scan(&[("top", self.dir.path())], platform, &[&self.keys.text], installed, &v(app))
+        scan(&[("top", self.dir.path())], platform, &[&self.keys.text], installed, &v(app), None)
     }
 
     fn kindle(&self, installed: Option<&Installed>) -> Found {
@@ -416,6 +416,7 @@ fn names_match_in_any_case_and_every_folder_is_read() {
         &[&a.keys.text],
         None,
         &v("0.5.0"),
+        None,
     );
     assert_eq!(found.update.unwrap().file.folder, "top");
     b.zip("verso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
@@ -426,6 +427,7 @@ fn names_match_in_any_case_and_every_folder_is_read() {
         &[&a.keys.text],
         None,
         &v("0.5.0"),
+        None,
     );
     assert_eq!(found.update.unwrap().offer.version, v("0.6.0"));
     assert_eq!(found.refused[0].file.folder, "documents");
@@ -513,6 +515,27 @@ fn parts_not_installed_are_added_and_unchanged_ones_left_alone() {
     fs::remove_file(d.path("fonts-0.6.0.tar.gz")).unwrap();
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
     assert!(found.parts.is_empty() && found.missing.is_empty());
+}
+
+#[test]
+fn module_parts_are_the_kept_manifests_parts_not_installed_with_a_file() {
+    let d = Drive::new();
+    let kept = release("0.5.0", "a");
+    let scan = |installed: &Installed, kept: &Manifest| {
+        scan(&[("top", d.dir.path())], Platform::Kindle, &[&d.keys.text], Some(installed), &v("0.5.0"), Some(kept))
+            .module_parts
+    };
+    let (none, with_fonts) = (installed(&kept, &["app"]), installed(&kept, &["app", "fonts"]));
+    // No zip needed. Another version's file (name or size) isn't this release's part.
+    part(&d, "fonts-0.6.0.tar.gz", 700);
+    part(&d, "fonts-0.5.0.tar.gz", 699);
+    assert!(scan(&none, &kept).is_empty());
+    part(&d, "Fonts-0.5.0 (1).tar.gz", 700);
+    let parts = scan(&none, &kept);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(names(&[parts[0].file.clone()]), ["Fonts-0.5.0 (1).tar.gz"]);
+    // An installed part never gets a file.
+    assert!(scan(&with_fonts, &kept).is_empty());
 }
 
 #[test]
