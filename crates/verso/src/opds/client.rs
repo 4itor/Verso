@@ -18,7 +18,16 @@
 //! server. Logs name the host and the status only: a Kavita address holds
 //! its API key and a search URL holds what the reader typed, so
 //! [`FetchError`]s (whose text can carry the URL) are mapped before
-//! logging ([`ClientError::kind`]).
+//! logging, and [`ClientError`]'s `Display` and `Debug` name only the kind
+//! of failure, never its text.
+//!
+//! [`CatalogueClient::run`] owns login for both GETs and downloads: it
+//! generates the `Authorization` header for each hop's exact target (so a
+//! redirect rebuilds Digest's `uri=` and takes the next nonce count), it
+//! answers a `401` only on the catalogue's origin (an off-origin `401`
+//! neither retries nor changes the remembered login), and it treats a
+//! second non-`stale` `401` as a wrong password even under a fresh nonce,
+//! while bounding `stale=true` retries.
 use super::url::resolve;
 use crate::lock::MutexExt;
 use crate::net::{Answer, Client, FetchError, SaveError};
@@ -26,12 +35,18 @@ use base64::Engine;
 use md5::{Digest, Md5};
 use percent_encoding::percent_decode_str;
 use std::fmt;
+use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How many redirects one request follows.
 const MAX_REDIRECTS: usize = 5;
+/// How many `stale=true` challenges one request answers before giving up
+/// as a login error (a server handing out a fresh nonce every time must
+/// not loop the request forever).
+const MAX_STALE_ANSWERS: usize = 2;
 /// The most bytes of one answer's headers, as text (a challenge longer
 /// than this is not parsed).
 const MAX_CHALLENGE: usize = 8 * 1024;
@@ -40,7 +55,11 @@ const NC_MAX: u64 = 1 << 24;
 
 /// Why a catalogue request failed, in words the UI can show as-is (the
 /// strings go through `en.ftl` in later phases; here they are the plan's).
-#[derive(Debug)]
+///
+/// `Display` and `Debug` never quote the wrapped [`FetchError`] or
+/// [`SaveError`]: their text can carry the full URL twice over (a Kavita
+/// API key, a search query), so both render the kind only ([`Self::kind`]),
+/// for the `Save` fetch as much as for a bare fetch.
 pub enum ClientError {
     /// A second `401`: the username or password is wrong.
     Login,
@@ -78,13 +97,28 @@ impl Clone for ClientError {
 impl PartialEq for ClientError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (ClientError::Login, ClientError::Login)
-            | (ClientError::Forbidden, ClientError::Forbidden)
-            | (ClientError::NotFound, ClientError::NotFound) => true,
+            (ClientError::Login, ClientError::Login) => true,
+            (ClientError::Forbidden, ClientError::Forbidden) => true,
+            (ClientError::NotFound, ClientError::NotFound) => true,
             (ClientError::Status(a), ClientError::Status(b)) => a == b,
             (ClientError::Fetch(a), ClientError::Fetch(b)) => a == b,
             (ClientError::Save(a), ClientError::Save(b)) => format!("{a:?}") == format!("{b:?}"),
             _ => false,
+        }
+    }
+}
+
+impl fmt::Debug for ClientError {
+    // The kind only, never the wrapped error's text (see the enum's comment):
+    // a `FetchError::Insecure(url)` Debug would otherwise print the URL with
+    // its key or query into any log that formats the error.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // The statuses keep their own words, as `Display` has them.
+            ClientError::Login | ClientError::Forbidden | ClientError::NotFound | ClientError::Status(_) => {
+                write!(f, "{self}")
+            }
+            other => write!(f, "ClientError({})", other.kind()),
         }
     }
 }
@@ -96,12 +130,9 @@ impl fmt::Display for ClientError {
             ClientError::Forbidden => write!(f, "The server refused this catalogue"),
             ClientError::NotFound => write!(f, "This address isn't an OPDS catalog"),
             ClientError::Status(code) => write!(f, "HTTP {code}"),
-            ClientError::Fetch(e) => write!(f, "{e}"),
-            ClientError::Save(e) => match e {
-                SaveError::Fetch(fe) => write!(f, "{fe}"),
-                SaveError::Io(e) => write!(f, "writing the file: {e}"),
-                SaveError::Cancelled => write!(f, "cancelled"),
-            },
+            // Never the wrapped text: it can carry the full URL. The kind's
+            // words are the same ones a log line would use.
+            ClientError::Fetch(_) | ClientError::Save(_) => write!(f, "{}", self.kind()),
         }
     }
 }
@@ -146,9 +177,6 @@ pub struct Auth {
     /// The catalogue's origin; credentials never leave it.
     origin: Origin,
     state: Mutex<Option<Scheme>>,
-    /// Digest nonce counts are per nonce: each request takes the next
-    /// number for the nonce it answers.
-    counts: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Auth {
@@ -166,7 +194,6 @@ impl Auth {
             password: password.into(),
             origin: Origin::parse(origin).unwrap_or_default(),
             state: Mutex::new(None),
-            counts: Mutex::new(Default::default()),
         }
     }
 
@@ -179,54 +206,49 @@ impl Auth {
         Origin::parse(url).is_some_and(|o| o == self.origin)
     }
 
-    /// The `Authorization` header for `url`, if login is remembered and
-    /// the URL is on the origin; `None` on the very first request.
-    fn header_for(&self, url: &str) -> Option<String> {
-        if !self.allows(url) {
-            return None;
-        }
-        let scheme = self.state.lock_unpoisoned().clone()?;
-        Some(self.answer(&scheme, url))
+    /// The remembered scheme, if login is remembered (the caller asks
+    /// [`Self::allows`] first).
+    fn scheme(&self) -> Option<Scheme> {
+        self.state.lock_unpoisoned().clone()
     }
 
-    /// The header a `401` asks for, remembering its scheme, so later
-    /// requests log in at once.
+    /// Remembers the scheme a `401` challenged with, so later requests
+    /// log in at once. A Digest challenge naming the nonce already active
+    /// keeps that nonce's counter (a repeated challenge, or a `stale` one
+    /// naming the same nonce), so counts never restart under a live nonce.
+    fn remember(&self, scheme: Scheme) {
+        let mut state = self.state.lock_unpoisoned();
+        match (&scheme, state.as_ref()) {
+            (Scheme::Digest(next), Some(Scheme::Digest(active))) if active.challenge.nonce == next.challenge.nonce => {
+                // Same nonce again: share the live counter itself, so
+                // threads already holding the state and this one draw from
+                // one series (copying its value would restart counts under
+                // the holders). The incoming challenge is the remembered
+                // one — its realm and opaque are the freshest — over the
+                // shared count.
+                let nc = active.nc.clone();
+                let mut challenge = next.clone();
+                challenge.nc = nc;
+                *state = Some(Scheme::Digest(challenge));
+            }
+            _ => *state = Some(scheme),
+        }
+    }
+
+    /// The header a `401` asks for, remembering its scheme. Kept for the
+    /// tests' nonce-count thread probe; the request loop answers through
+    /// [`Self::remember`] and [`Self::answer`] instead.
+    #[cfg(test)]
     fn answer_challenge(&self, challenge: &str, url: &str) -> Option<String> {
         let parsed = Challenge::parse(challenge)?;
         let scheme = match parsed.scheme {
             ChallengeScheme::Basic => Scheme::Basic,
-            ChallengeScheme::Digest(d) => Scheme::Digest(d),
+            ChallengeScheme::Digest(d) => Scheme::Digest(Box::new(DigestState::new(d))),
         };
-        *self.state.lock_unpoisoned() = Some(scheme.clone());
-        Some(self.answer(&scheme, url))
-    }
-
-    /// Whether the `401` challenged with the nonce already answered on
-    /// this request (so the password itself was refused).
-    fn is_retry(&self, challenge: &str, used_nonce: Option<&str>) -> bool {
-        let Some(parsed) = Challenge::parse(challenge) else { return false };
-        if parsed.stale {
-            return false;
-        }
-        match (&parsed.scheme, used_nonce) {
-            (ChallengeScheme::Digest(d), Some(nonce)) => d.nonce == nonce,
-            (ChallengeScheme::Basic, _) => true,
-            _ => false,
-        }
-    }
-
-    /// The next nonce count for `nonce`, starting at 1. A count that has
-    /// run out is answered again from its challenge (the caller gets a
-    /// second `401` with `stale=true` and re-answers).
-    fn next_nc(&self, nonce: &str) -> u64 {
-        let mut counts = self.counts.lock_unpoisoned();
-        let entry = counts.entry(nonce.to_owned()).or_insert(0);
-        *entry = entry.saturating_add(1);
-        let nc = *entry;
-        if nc >= NC_MAX {
-            counts.remove(nonce);
-        }
-        nc.min(NC_MAX)
+        self.remember(scheme);
+        // Answer from the remembered scheme, which for a repeated nonce is
+        // the shared-counter state, not this call's fresh box.
+        self.scheme().map(|s| self.answer(&s, url))
     }
 
     fn answer(&self, scheme: &Scheme, url: &str) -> String {
@@ -236,11 +258,7 @@ impl Auth {
                     base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", self.username, self.password));
                 format!("Basic {token}")
             }
-            Scheme::Digest(d) => {
-                let nc = self.next_nc(&d.nonce);
-                let cnonce = md5_hex(&format!("{}:{nc}", d.nonce))[..16].to_owned();
-                digest_header(&self.username, &self.password, d, url, nc, &cnonce)
-            }
+            Scheme::Digest(d) => digest_header(&self.username, &self.password, d, url),
         }
     }
 }
@@ -256,10 +274,44 @@ impl fmt::Debug for Auth {
 }
 
 /// The scheme a server challenged with, remembered for later requests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum Scheme {
     Basic,
-    Digest(DigestChallenge),
+    Digest(Box<DigestState>),
+}
+
+/// A Digest challenge with its live nonce count. The count is an
+/// [`Arc`] attached to this one active nonce: every thread answering it
+/// takes the next number from the same counter, so counts stay monotonic
+/// across threads without retaining a map of every historical nonce (a
+/// `stale=true` challenge with a new nonce replaces the state, and the old
+/// count goes with the old nonce; one naming the same nonce shares it).
+#[derive(Debug)]
+struct DigestState {
+    challenge: DigestChallenge,
+    nc: Arc<AtomicU64>,
+}
+
+impl Clone for DigestState {
+    // Cloning the state (a remembered scheme handed to one request) shares
+    // the nonce's counter, so counts stay monotonic across threads.
+    fn clone(&self) -> Self {
+        Self { challenge: self.challenge.clone(), nc: self.nc.clone() }
+    }
+}
+
+impl DigestState {
+    fn new(challenge: DigestChallenge) -> Self {
+        Self { challenge, nc: Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// The next nonce count for this nonce, starting at 1. A count that
+    /// has run out is answered again from its challenge (the caller gets
+    /// a `401` with `stale=true` and re-answers under the new nonce).
+    fn next_nc(&self) -> u64 {
+        let nc = self.nc.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        nc.min(NC_MAX)
+    }
 }
 
 /// A parsed Digest challenge.
@@ -292,40 +344,137 @@ struct Challenge {
 impl Challenge {
     /// Parses one `WWW-Authenticate` value into the scheme this client
     /// answers. Unknown schemes and malformed challenges are `None`.
+    ///
+    /// Several challenges may share one value (one header, or several
+    /// headers read as one): a challenge starts at its scheme token and
+    /// runs to the next challenge or the end, carrying commas only inside
+    /// quoted values. Each challenge's `stale` is read from its own
+    /// parameters, so one scheme's `stale=true` never blesses another's.
+    /// An unsupported Digest (SHA-256, `qop=auth-int`, a missing nonce)
+    /// is skipped when a supported challenge follows it.
     fn parse(value: &str) -> Option<Self> {
         if value.len() > MAX_CHALLENGE {
             return None;
         }
-        // Several challenges may be comma-joined; find the first scheme
-        // this client answers (Basic or Digest).
-        for (at, _) in value.match_indices(|c: char| c.is_ascii_alphabetic()) {
-            let rest = &value[at..];
-            let scheme = rest.split([' ', '\t', ',']).next()?;
-            let params = rest[scheme.len()..].trim_start();
+        for (scheme, params) in challenges(value) {
             match scheme.to_ascii_lowercase().as_str() {
-                "basic" => return Some(Self { scheme: ChallengeScheme::Basic, stale: parse_stale(params) }),
-                "digest" => {
-                    let digest = DigestChallenge::parse_params(params)?;
-                    return Some(Self { scheme: ChallengeScheme::Digest(digest), stale: parse_stale(params) });
+                "basic" => {
+                    return Some(Self { scheme: ChallengeScheme::Basic, stale: param_bool(params, "stale") });
                 }
-                _ => continue,
+                "digest" => {
+                    if let Some(digest) = DigestChallenge::parse_params(params) {
+                        return Some(Self {
+                            scheme: ChallengeScheme::Digest(digest),
+                            stale: param_bool(params, "stale"),
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         None
     }
 }
 
-fn parse_stale(params: &str) -> bool {
-    // `stale=true` (quoted or bare). A nonce this old is new, not wrong.
-    let lower = params.to_ascii_lowercase();
-    for (at, _) in lower.match_indices("stale") {
-        let after = lower[at + 5..].trim_start_matches([' ', '\t']);
-        if let Some(after) = after.strip_prefix('=') {
-            let after = after.trim_start_matches([' ', '\t']).trim_start_matches('"');
-            if after.starts_with("true") {
-                return true;
+/// Splits a `WWW-Authenticate` value into `(scheme, params)` per
+/// challenge, honouring quoted strings (a comma inside quotes, or a
+/// scheme-shaped word inside a quoted realm, starts no challenge). A
+/// scheme token is a `token` (RFC 9110 §5.6.2) at the start or right
+/// after an unquoted comma; its parameters run to the next challenge.
+fn challenges(value: &str) -> Vec<(&str, &str)> {
+    let bytes = value.as_bytes();
+    let mut starts: Vec<(usize, usize)> = Vec::new(); // (scheme start, scheme end)
+    let mut i = 0;
+    let mut boundary = true; // at the start, or just past an unquoted comma
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                // A quoted string is parameter data, never a boundary.
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    } else if bytes[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                boundary = false;
+            }
+            b',' => {
+                i += 1;
+                boundary = true;
+            }
+            b' ' | b'\t' => i += 1,
+            c if boundary && is_token_char(c) => {
+                let start = i;
+                while i < bytes.len() && is_token_char(bytes[i]) {
+                    i += 1;
+                }
+                // A token directly followed by `=` is a parameter name
+                // (the previous challenge's params), not a scheme.
+                if bytes.get(i) != Some(&b'=') {
+                    starts.push((start, i));
+                }
+                boundary = false;
+            }
+            _ => {
+                i += 1;
+                boundary = false;
             }
         }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, &(start, end))| {
+            let params_end = starts.get(n + 1).map_or(value.len(), |&(next, _)| next);
+            (&value[start..end], value[end..params_end].trim_end_matches([',', ' ', '\t']))
+        })
+        .collect()
+}
+
+/// RFC 9110 `tchar`: the characters a scheme token may hold.
+fn is_token_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+}
+
+/// Whether challenge parameters carry `name=true` (quoted or bare). Only
+/// this challenge's own slice is searched, and quoted values are skipped,
+/// so a realm that mentions `stale=true` cannot set it.
+fn param_bool(params: &str, name: &str) -> bool {
+    let lower = params.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                } else if bytes[i] == b'"' {
+                    break;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if lower[i..].starts_with(name) {
+            let after = lower[i + name.len()..].trim_start_matches([' ', '\t']);
+            if let Some(after) = after.strip_prefix('=') {
+                let after = after.trim_start_matches([' ', '\t']).trim_start_matches('"');
+                if after.starts_with("true") {
+                    return true;
+                }
+            }
+        }
+        i += 1;
     }
     false
 }
@@ -442,18 +591,30 @@ fn request_target(url: &str) -> String {
     }
 }
 
-/// Builds the `Authorization: Digest …` header for `url`. Only `qop=auth`
-/// (or no `qop`) is answered. `nc` is the count for this nonce and
-/// `cnonce` the client nonce chosen for it.
-fn digest_header(
+/// Builds the `Authorization: Digest …` header for `url` from the live
+/// challenge state: each call takes the next nonce count for the state's
+/// nonce and a fresh random `cnonce`, so a header built for one hop is
+/// never reused for another target. Only `qop=auth` (or no `qop`) is
+/// answered; a session (`MD5-sess`) challenge always sends its `cnonce`
+/// and names its algorithm, qop or not.
+fn digest_header(username: &str, password: &str, state: &DigestState, url: &str) -> String {
+    let challenge = &state.challenge;
+    let uri = request_target(url);
+    let nc = state.next_nc();
+    let cnonce = random_cnonce();
+    digest_response(username, password, challenge, &uri, nc, &cnonce)
+}
+
+/// The Digest response for one header, with the count and client nonce
+/// already chosen. Split out so a test can fix both, as RFC 2617 does.
+fn digest_response(
     username: &str,
     password: &str,
     challenge: &DigestChallenge,
-    url: &str,
+    uri: &str,
     nc: u64,
     cnonce: &str,
 ) -> String {
-    let uri = request_target(url);
     let mut ha1 = md5_hex(&format!("{username}:{}:{password}", challenge.realm));
     if challenge.algorithm == Algorithm::Md5Sess {
         ha1 = md5_hex(&format!("{ha1}:{}:{cnonce}", challenge.nonce));
@@ -470,17 +631,35 @@ fn digest_header(
         "Digest username=\"{}\", realm=\"{}\", uri=\"{}\", response=\"{}\"",
         escape_quoted(username),
         escape_quoted(&challenge.realm),
-        escape_quoted(&uri),
+        escape_quoted(uri),
         response
     );
     header.push_str(&format!(", nonce=\"{}\"", escape_quoted(&challenge.nonce)));
+    if challenge.algorithm == Algorithm::Md5Sess {
+        header.push_str(", algorithm=MD5-sess");
+    }
     if use_qop {
         header.push_str(&format!(", nc={nc_text}, cnonce=\"{cnonce}\", qop=auth"));
+    } else if challenge.algorithm == Algorithm::Md5Sess {
+        // MD5-sess without qop still keys HA1 by the cnonce, so it goes out.
+        header.push_str(&format!(", cnonce=\"{cnonce}\""));
     }
     if let Some(opaque) = &challenge.opaque {
         header.push_str(&format!(", opaque=\"{}\"", escape_quoted(opaque)));
     }
     header
+}
+
+/// A random client nonce: 8 bytes from `/dev/urandom`, hex. RNG failure is
+/// not fatal here (unlike a login code, a guessable `cnonce` weakens one
+/// header only): fall back to the time and the count, never panic.
+fn random_cnonce() -> String {
+    let mut bytes = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").is_ok_and(|mut f| f.read_exact(&mut bytes).is_ok()) {
+        return bytes.iter().map(|b| format!("{b:02x}")).collect();
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    md5_hex(&format!("{nanos}"))[..16].to_owned()
 }
 
 fn escape_quoted(text: &str) -> String {
@@ -662,9 +841,7 @@ impl CatalogueClient {
         let extra: Vec<(String, String)> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         self.run(url, &mut |current, auth| {
             let mut request_headers = extra.clone();
-            if self.auth.allows(current)
-                && let Some(header) = auth.or_else(|| self.auth.header_for(current))
-            {
+            if let Some(header) = auth {
                 request_headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
                 request_headers.push(("Authorization".into(), header));
             }
@@ -674,33 +851,57 @@ impl CatalogueClient {
     }
 
     /// One request, following redirects one hop at a time and answering
-    /// challenges. `send` performs a single hop; a `401`'s challenge is
-    /// answered once (twice only for `stale=true`, a new nonce). A second
-    /// `401` without `stale` is a login error.
+    /// challenges. `run` itself builds the `Authorization` header for each
+    /// hop's exact target — from the remembered scheme, or from a scheme
+    /// this request just answered — so Digest's `uri=` and nonce count are
+    /// regenerated per hop and both `get` and `save` share the accounting.
+    /// `send` performs a single hop.
+    ///
+    /// A `401` is answered only on the catalogue's origin: off-origin it is
+    /// a login error at once, with no retry and no change to the remembered
+    /// login. On the origin it is answered once; a second non-`stale` `401`
+    /// (even under a changed nonce) stops as a login error, while
+    /// `stale=true` answers are bounded by [`MAX_STALE_ANSWERS`]. Redirects
+    /// are followed only as far as the full origin allows credentials to
+    /// follow, and never from `https` down to `http`.
     fn run(&self, url: &str, send: &mut SendHop) -> Result<Answer, ClientError> {
         let mut current = url.to_owned();
-        let mut auth_header: Option<String> = None;
+        let mut pending: Option<Scheme> = None;
+        let mut sent = false;
+        let mut stale_answers = 0usize;
         let mut redirects = 0usize;
-        let mut answers = 0usize;
         loop {
-            let answer = send(&current, auth_header.clone())?;
+            // The plan, not a cached header: rebuild for this hop's target.
+            let scheme = if self.auth.allows(&current) { pending.clone().or_else(|| self.auth.scheme()) } else { None };
+            let header = scheme.as_ref().map(|s| self.auth.answer(s, &current));
+            let on_origin = self.auth.allows(&current);
+            let answer = send(&current, header)?;
             if answer.status == 401 {
+                // Off-origin or credential-less: never answer it, never let
+                // it rewrite the remembered login.
                 let challenge = answer.www_authenticate.clone().unwrap_or_default();
-                let used_nonce = auth_header.as_deref().and_then(nonce_of_header);
-                let stale = Challenge::parse(&challenge).is_some_and(|c| c.stale);
-                // A second refusal for the scheme/nonce already answered is
-                // a wrong password. `stale=true` is a new nonce, not one.
-                if auth_header.is_some() && !stale && self.auth.is_retry(&challenge, used_nonce.as_deref()) {
+                if !on_origin || !self.auth.has_credentials() {
                     return Err(ClientError::Login);
                 }
-                if answers >= 3 || !self.auth.has_credentials() {
+                let parsed = Challenge::parse(&challenge).ok_or(ClientError::Login)?;
+                if sent && !parsed.stale {
+                    // Already answered on this request and refused again:
+                    // the password is wrong, whatever nonce this names.
                     return Err(ClientError::Login);
                 }
-                let Some(reply) = self.auth.answer_challenge(&challenge, &current) else {
-                    return Err(ClientError::Login);
+                if parsed.stale {
+                    stale_answers += 1;
+                    if stale_answers > MAX_STALE_ANSWERS {
+                        return Err(ClientError::Login);
+                    }
+                }
+                let next = match parsed.scheme {
+                    ChallengeScheme::Basic => Scheme::Basic,
+                    ChallengeScheme::Digest(d) => Scheme::Digest(Box::new(DigestState::new(d))),
                 };
-                auth_header = Some(reply);
-                answers += 1;
+                self.auth.remember(next.clone());
+                pending = Some(next);
+                sent = true;
                 continue;
             }
             if answer.status == 200 {
@@ -712,8 +913,14 @@ impl CatalogueClient {
                     return Err(ClientError::Fetch(FetchError::Other("too many redirects".into())));
                 }
                 redirects += 1;
-                current = resolve(&current, location)
+                let next = resolve(&current, location)
                     .ok_or_else(|| ClientError::Fetch(FetchError::Other("bad redirect".into())))?;
+                // Never downgrade, even through a chain that came back up:
+                // an https catalogue (or an https hop) never falls to http.
+                if is_https(&current) && !is_https(&next) {
+                    return Err(ClientError::Fetch(FetchError::Insecure(next)));
+                }
+                current = next;
                 continue;
             }
             return Err(status_error(answer.status));
@@ -736,10 +943,9 @@ fn status_error(status: u16) -> ClientError {
     }
 }
 
-/// The nonce a Digest header answers, for `stale` handling.
-fn nonce_of_header(header: &str) -> Option<String> {
-    let params = parse_auth_params(header.strip_prefix("Digest").unwrap_or(header));
-    params.iter().find(|(k, _)| k.eq_ignore_ascii_case("nonce")).map(|(_, v)| v.clone())
+/// Whether `url` is an `https://` address (for the no-downgrade rule).
+fn is_https(url: &str) -> bool {
+    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
 }
 
 /// Saves `url` (a book file) to `path`, following redirects one hop at a
@@ -756,9 +962,7 @@ pub fn save_url(
 ) -> Result<Answer, ClientError> {
     client.run(url, &mut |current, auth| {
         let mut headers: Vec<(String, String)> = Vec::new();
-        if client.auth.allows(current)
-            && let Some(header) = auth.or_else(|| client.auth.header_for(current))
-        {
+        if let Some(header) = auth {
             headers.push(("Authorization".into(), header));
         }
         let borrowed: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();

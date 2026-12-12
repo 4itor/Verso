@@ -386,6 +386,9 @@ impl Client {
             return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
         }
         let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(path).map_err(SaveError::Io)?;
+        // The body's own limit stops an unstated (chunked) length at the cap
+        // mid-stream; the bytes past it are never read, and the part file the
+        // caller owns is left for its failure path to delete.
         let mut body = response.body_mut().with_config().limit(cap).reader();
         let mut buf = vec![0; 64 * 1024];
         let mut length: u64 = 0;
@@ -399,6 +402,9 @@ impl Client {
             }
             file.write_all(&buf[..n]).map_err(SaveError::Io)?;
             length += n as u64;
+            if length > cap {
+                return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
+            }
             if !progress(length) {
                 return Err(SaveError::Cancelled);
             }
@@ -537,6 +543,8 @@ pub(crate) mod tests {
         Cut(Vec<u8>, usize),
         /// A status with extra header lines (each ending in `\r\n`) and a body.
         Answer(u16, String, Vec<u8>),
+        /// Like `Ok`, but chunked: no `Content-Length` to stop on early.
+        Chunked(Vec<u8>),
     }
 
     /// A request as the test server got it.
@@ -668,6 +676,19 @@ pub(crate) mod tests {
             Reply::Ok(body) => {
                 stream.write_all(head("200 OK", "", body.len()).as_bytes()).and_then(|()| stream.write_all(&body))
             }
+            Reply::Chunked(body) => stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                .and_then(|()| {
+                    body.chunks(16 * 1024)
+                        .map(|chunk| {
+                            stream
+                                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                                .and_then(|()| stream.write_all(chunk))
+                                .and_then(|()| stream.write_all(b"\r\n"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .and_then(|_| stream.write_all(b"0\r\n\r\n"))
+                }),
             Reply::Gzip(body) => {
                 let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
                 encoder.write_all(&body).unwrap();

@@ -49,7 +49,9 @@ pub struct Catalog {
     pub name: String,
     pub url: String,
     pub username: String,
-    /// Stored plain (see the module comment) and never shown in a `Debug`.
+    /// Stored plain (see the module comment) and, with the address and the
+    /// username, never shown in a `Debug`: any of the three can hold a
+    /// secret (a Kavita key in the address, a credential pair in the rest).
     pub password: String,
     pub preset: String,
 }
@@ -59,8 +61,8 @@ impl fmt::Debug for Catalog {
         f.debug_struct("Catalog")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("url", &self.url)
-            .field("username", &self.username)
+            .field("url", &"<redacted>")
+            .field("username", &"<redacted>")
             .field("password", &"<redacted>")
             .field("preset", &self.preset)
             .finish()
@@ -444,6 +446,17 @@ mod tests {
         assert_eq!(store.catalogs(), [sample("home")], "the writer's catalogue kept");
         assert_eq!(Store::at(dir.path().to_path_buf()).catalogs(), [sample("home")], "and on disk, not set aside");
         Ok(())
+    }
+
+    #[test]
+    fn debug_redacts_the_address_username_and_password() {
+        let catalog = sample("home");
+        let shown = format!("{catalog:?}");
+        assert!(!shown.contains(&catalog.url), "{shown}");
+        assert!(!shown.contains(&catalog.username), "{shown}");
+        assert!(!shown.contains(&catalog.password), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        assert!(shown.contains("home") && shown.contains("Home"), "id and name stay: {shown}");
     }
 
     #[test]
