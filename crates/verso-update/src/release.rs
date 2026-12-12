@@ -6,7 +6,7 @@
 //! Used by `verso-release` (scripts/package.sh and scripts/deploy.sh).
 use crate::{
     Archive, Component, FORMAT, FileEntry, INSTALLED_PATH, Installed, InstalledComponent, MODE_EXEC, MODE_FILE,
-    Manifest, Platform, Version, component_hash, is_safe_path, sha256_hex, verify_manifest,
+    Manifest, Platform, Version, component_hash, files::RELEASE_DIR, is_safe_path, sha256_hex, verify_manifest,
 };
 use anyhow::{Context, Result, bail, ensure};
 use flate2::{Compression, GzBuilder, read::GzDecoder};
@@ -215,10 +215,8 @@ pub const KOBO_INSTALL_DIR: &str = ".adds";
 /// No component may own anything under [`RELEASE_DIR`]. By version, so a kept
 /// manifest never replaces another release's.
 pub fn manifest_entry(version: &Version) -> String {
-    format!("{RELEASE_DIR}{version}/latest.json")
+    format!("{RELEASE_DIR}/{version}/latest.json")
 }
-
-const RELEASE_DIR: &str = "verso/update/release/";
 
 /// `platform`'s zip name for `version`.
 fn platform_zip_name(version: &Version, platform: Platform) -> String {
@@ -280,8 +278,8 @@ pub fn pack(opts: &PackOptions) -> Result<Manifest> {
             let path = format!("{}/{}", c.install, f.path);
             let folded = path.to_lowercase();
             ensure!(
-                folded != RELEASE_DIR.trim_end_matches('/') && !folded.starts_with(RELEASE_DIR),
-                "component {} owns {path}, under {RELEASE_DIR}",
+                folded != RELEASE_DIR && !folded.starts_with(&format!("{RELEASE_DIR}/")),
+                "component {} owns {path}, under {RELEASE_DIR}/",
                 c.id
             );
         }

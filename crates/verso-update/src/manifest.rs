@@ -108,6 +108,15 @@ pub struct InstalledComponent {
 impl Manifest {
     /// Parses and validates a manifest.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        // A newer format may not fit this schema: read its number first.
+        #[derive(Deserialize)]
+        struct Probe {
+            format: u32,
+        }
+        let probe: Probe = serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
+        if probe.format != FORMAT {
+            return Err(Error::UnsupportedFormat(probe.format));
+        }
         let manifest: Manifest = serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
         manifest.validate()?;
         Ok(manifest)
