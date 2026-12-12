@@ -1207,7 +1207,7 @@ If your Kindle never goes online, you can update it from a file. This works from
 
 Home and **Settings → Updates & downloads** now offer the update as coming from a file, with its release notes. **Update** restarts Verso into the new version. It uses the same checks, 2-minute trial, automatic rollback and **Go back** as an online update, and it never turns Wi-Fi on. **Skip this version** works as it does for an online update. **Later** hides the offer until you start Verso again or copy a different file.
 
-Once the new version has started, Verso deletes the files the next time it starts or you open **Settings → Updates & downloads**. If the update is rolled back, it keeps them.
+Once the new version has started, Verso deletes the files the next time it starts, you open **Settings → Updates & downloads** or you install another update from a file. If the update is rolled back, it keeps them. Only the files the update used are deleted: other copies, such as an older zip or a second copy in another folder, stay until you delete them.
 
 Verso ignores a file it can't use. **Settings → Updates & downloads** names up to three of them, each with a reason:
 

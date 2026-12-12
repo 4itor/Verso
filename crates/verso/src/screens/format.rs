@@ -407,7 +407,8 @@ pub fn update_status_note(status: &Status, when: impl Fn(u64) -> String, l10n: L
     }
     if let Some((offer, OfferSource::File)) = status.update() {
         let args = [("version", offer.version.to_string().into()), ("device", crate::platform::device_name().into())];
-        return l10n.fmt("update-status-from-file", &args);
+        let blocked = status.file.as_deref().is_some_and(|f| f.blocked());
+        return l10n.fmt(if blocked { "update-status-from-file-blocked" } else { "update-status-from-file" }, &args);
     }
     if let Some(problem) = &status.problem {
         return check_error_plain(problem, l10n);

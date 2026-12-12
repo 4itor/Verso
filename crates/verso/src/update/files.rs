@@ -16,7 +16,9 @@
 //! rollback, a hand install of something else) the record goes and the files
 //! stay. Only while idle: `Inner::settling` keeps a download from starting
 //! while the disk work runs, which never holds `inner`. The same step prunes
-//! the kept releases to the installed version and Go back's.
+//! the kept releases to the installed version and Go back's. A file job
+//! settles the earlier record the same way before it stages, except while an
+//! update is staged or on trial.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -80,7 +82,7 @@ pub(super) fn write_record<'a>(
     crate::store::atomic_bytes(&root.join(FROM_FILES), &serde_json::to_vec_pretty(&record)?)
 }
 
-/// Removes the record: another staging replaces the update it described.
+/// Removes the record: a staging from files that failed, or one it can't read.
 pub(super) fn forget_record(root: &Path) {
     match std::fs::remove_file(root.join(FROM_FILES)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("removing {FROM_FILES}: {e}"),
@@ -278,7 +280,7 @@ impl Updates {
         if !root.join(FROM_FILES).exists() && self.prunable(installed.as_ref()).is_empty() {
             return false;
         }
-        if root.join(STAGED_DIR).join(STAGED_FILE).exists() || root.join(launcher::TRIAL_PATH).exists() {
+        if self.staged_or_on_trial() {
             log::info!("update files: not settled, an update is staged or on trial");
             return false;
         }
@@ -300,9 +302,15 @@ impl Updates {
         true
     }
 
+    /// Whether an update is staged or on trial: its files must stay.
+    pub(super) fn staged_or_on_trial(&self) -> bool {
+        let root = &self.paths.root;
+        root.join(STAGED_DIR).join(STAGED_FILE).exists() || root.join(launcher::TRIAL_PATH).exists()
+    }
+
     /// Deals with `from-files.json` once the install is known. `checked` is
     /// the last check's time when settling began.
-    fn settle_record(&self, installed: Option<&Installed>, checked: Option<u64>) {
+    pub(super) fn settle_record(&self, installed: Option<&Installed>, checked: Option<u64>) {
         let path = self.paths.root.join(FROM_FILES);
         let bytes = match read_capped(&path, RECORD_MAX) {
             Ok(bytes) => bytes,
@@ -328,12 +336,8 @@ impl Updates {
             log::info!("update files: {} isn't what is installed, keeping its files", record.version);
             return forget_record(&self.paths.root);
         }
-        // Before anything is deleted: a check running now has to be waited for,
-        // and the record kept for the next scan.
-        if let Some(installed) = installed
-            && !self.modules_from_release(&installed.version, checked)
-        {
-            return log::info!("update files: a check is running, settling {} later", record.version);
+        if let Some(installed) = installed {
+            self.modules_from_release(&installed.version, checked);
         }
         for file in &record.files {
             self.remove_recorded(file);
@@ -372,8 +376,10 @@ impl Updates {
     /// Sets `state.modules` from the kept release of `version`, verified
     /// again: the installed release's parts now come from it, as an online
     /// download's do. Nothing else of `state.json` changes.
-    /// False when a check is running, which may yet set them: try again later.
-    fn modules_from_release(&self, version: &Version, checked: Option<u64>) -> bool {
+    /// A check running meanwhile is no reason to wait: one that ends first
+    /// has fresher modules (`checked` changed), one that ends later
+    /// overwrites these.
+    fn modules_from_release(&self, version: &Version, checked: Option<u64>) {
         let dir = self.paths.root.join(RELEASE_DIR).join(version.to_string());
         let read =
             |name: &str, max: usize| read_capped(&dir.join(name), max).map_err(|e| format!("reading {name}: {e}"));
@@ -388,21 +394,16 @@ impl Updates {
         let manifest = match manifest {
             Ok(manifest) => manifest,
             Err(e) => {
-                log::warn!("update files: no modules from the release {version}: {e}");
-                return true;
+                return log::warn!("update files: no modules from the release {version}: {e}");
             }
         };
         let mut inner = self.lock();
-        if inner.running {
-            return false;
-        }
         // A check that ended meanwhile has newer modules of its own.
         if inner.state.checked == checked && !inner.unread() {
             inner.state.set_modules(&manifest);
             self.bump();
             self.save(inner);
         }
-        true
     }
 
     /// Removes the kept releases that neither the installed version nor

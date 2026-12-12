@@ -221,7 +221,7 @@ fn stage(
     step(report, Step::Preparing)?;
     let components = components(job)?;
     // A staged update from before is replaced, even if it was complete.
-    super::files::forget_record(job.root);
+    // `from-files.json` stays: the settle sorts it out by the hashes.
     match fs::remove_dir_all(staged) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(storage(e)),
         _ => {}
@@ -386,7 +386,6 @@ fn stage_files(
 /// Stages a record with nothing to download (a module removal), replacing
 /// any staged update.
 pub(crate) fn stage_plan(root: &Path, record: &Staged) -> Result<(), DownloadError> {
-    super::files::forget_record(root);
     let staged = root.join(STAGED_DIR);
     match fs::remove_dir_all(&staged) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(storage(e)),

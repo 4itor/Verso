@@ -1023,15 +1023,11 @@ fn a_file_offer_wins_a_tie_unless_blocked_and_the_newer_offer_wins() {
         let (offer, from) = status.notice().unwrap();
         assert_eq!((offer.version.to_string().as_str(), from), (version, source), "{zip} fonts {fonts}");
         assert_eq!(status.update().map(|(o, s)| (o.version.clone(), s)), Some((v(version), source)));
-        // The Update action routes by where the offer comes from, and only for its own version.
-        let job = status.update_job(&v(version));
-        assert_eq!(matches!(job, Job::UpdateFromFiles(_)), source == OfferSource::File, "{job:?}");
-        assert_eq!(status.update_job(&v("9.9.9")), Job::Update(v("9.9.9")));
     }
 }
 
 #[test]
-fn the_update_action_installs_the_file_offer_even_when_a_newer_online_one_is_skipped() {
+fn home_tells_about_the_file_offer_even_when_a_newer_online_one_is_skipped() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
     z.zip("0.2.0");
@@ -1041,8 +1037,7 @@ fn the_update_action_installs_the_file_offer_even_when_a_newer_online_one_is_ski
     // Home tells about the file; `update()` is the skipped online one.
     assert_eq!(status.notice().map(|(o, s)| (o.version.clone(), s)), Some((v("0.2.0"), OfferSource::File)));
     assert_eq!(status.update().map(|(o, s)| (o.version.clone(), s)), Some((v("0.3.0"), OfferSource::Online)));
-    assert!(matches!(status.update_job(&v("0.2.0")), Job::UpdateFromFiles(_)));
-    assert_eq!(status.update_job(&v("0.3.0")), Job::Update(v("0.3.0")));
+    assert!(status.notice_with_file().is_some_and(|(_, file)| file.is_some()));
 }
 
 #[test]
@@ -1465,16 +1460,13 @@ fn a_check_that_ended_during_the_settle_keeps_its_modules() {
 }
 
 #[test]
-fn a_check_running_at_the_modules_step_puts_the_settle_off_to_the_next_scan() {
+fn a_running_check_does_not_stop_the_settle() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
     let staged = z.stage_files(true);
     z.install(&staged);
-    // A check doesn't stop the settle starting, but nothing is deleted yet.
+    // The start-up scan races the start-up check, which is running by then.
     z.b.updates.inner.lock().unwrap().running = true;
-    z.scan();
-    assert!(z.recorded() && z.path("verso-0.4.0.zip").exists() && z.b.updates.status().state.modules.is_empty());
-    z.b.updates.inner.lock().unwrap().running = false;
     z.scan();
     assert!(!z.recorded() && !z.path("verso-0.4.0.zip").exists());
     assert!(!z.b.saved().modules.is_empty());
@@ -1552,15 +1544,16 @@ fn nothing_settles_or_prunes_while_installed_json_cannot_be_read() {
 }
 
 #[test]
-fn another_staging_removes_the_record() {
-    for removal in [false, true] {
+fn another_staging_leaves_the_record_and_the_settle_deletes_or_forgets_by_the_hashes() {
+    // (a module removal, not an online update; whether what is installed afterwards carries the record)
+    for (removal, carried) in [(false, false), (true, false), (false, true), (true, true)] {
         let z = zips(serve_release());
         if removal {
             z.b.install("0.3.0", false, &[("app", "old"), ("fonts", &component_hash("fonts"))]);
         } else {
             z.b.install("0.1.0", false, &[]);
         }
-        z.stage_files(false);
+        let first = z.stage_files(false);
         assert!(z.b.check(true));
         let state = if removal {
             z.b.run_job(Job::RemoveModule("fonts".into()), CHARGED)
@@ -1568,8 +1561,63 @@ fn another_staging_removes_the_record() {
             z.b.download("0.3.0", CHARGED)
         };
         assert_eq!(state, DownloadState::Ready(v("0.3.0")), "removal {removal}");
-        assert!(!z.recorded(), "removal {removal}");
+        let name = format!("removal {removal} carried {carried}");
+        assert!(z.recorded(), "{name}");
+        if carried {
+            z.install(&first);
+        } else {
+            std::fs::remove_dir_all(z.b.staged_dir()).unwrap();
+            z.b.updates.forget();
+            z.idle();
+        }
+        z.scan();
+        assert!(!z.recorded(), "{name}");
+        assert_eq!(!z.path("verso-0.4.0.zip").exists(), carried, "{name}");
     }
+}
+
+#[test]
+fn a_file_staging_settles_the_record_of_the_update_before_only_when_installed_and_off_trial() {
+    // (what happened to the first update, whether its files go)
+    for (installed, trial, goes) in [(true, false, true), (false, false, false), (true, true, false)] {
+        let z = zips(serve(MANIFEST, SIG));
+        z.b.install("0.1.0", false, &[]);
+        let first = z.stage_files(false);
+        z.zip("0.5.0");
+        let job = z.files_job();
+        if installed {
+            z.install(&first);
+        } else {
+            std::fs::remove_dir_all(z.b.staged_dir()).unwrap();
+            z.b.updates.forget();
+            z.idle();
+        }
+        if trial {
+            write(&z.path(launcher::TRIAL_PATH), "1");
+        }
+        let name = format!("installed {installed} trial {trial}");
+        assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.5.0")), "{name}");
+        assert_eq!(!z.path("verso-0.4.0.zip").exists(), goes, "{name}");
+        assert!(z.path("verso-0.5.0.zip").exists() && z.recorded(), "{name}");
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(z.path(FROM_FILES_PATH)).unwrap()).unwrap();
+        assert_eq!(record["version"], "0.5.0", "{name}");
+    }
+}
+
+#[test]
+fn a_file_job_that_fails_keeps_the_record_of_the_update_staged() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    let zip = z.zip("0.4.0");
+    let job = z.files_job();
+    assert_eq!(z.b.run_job(job.clone(), CHARGED), DownloadState::Ready(v("0.4.0")));
+    std::fs::remove_file(zip).unwrap();
+    z.zip("0.5.0");
+    assert!(z.scan());
+    assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Failed(DownloadError::FilesChanged));
+    assert_eq!(z.b.staged().unwrap().version, v("0.4.0"));
+    assert!(z.recorded(), "its files are still to go once it installs");
 }
 
 #[test]

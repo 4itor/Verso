@@ -98,6 +98,11 @@ fn an_update_from_a_file_says_so_instead_of_its_size() {
         update_status_note(&status, |_| String::new(), en()),
         format!("Verso 10.12.3 is ready to install from a file on your {device}.")
     );
+    status.file = Some(crate::screens::update::sample_file(&[], &[("fonts", "fonts.tar.gz")], &[]));
+    assert_eq!(
+        update_status_note(&status, |_| String::new(), en()),
+        format!("Verso 10.12.3 is on your {device}, but needs more files before it can install.")
+    );
 }
 
 #[test]

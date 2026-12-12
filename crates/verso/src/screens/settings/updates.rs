@@ -118,7 +118,9 @@ impl UpdatesPage {
         let title = l10n.fmt("updates-summary-available", &[("version", offer.version.to_string().into())]);
         let size = format::file_size(offer.download, l10n);
         let sub = if from_file {
-            l10n.fmt("updates-card-from-file", &[("device", crate::platform::device_name().into())])
+            let blocked = self.status.file.as_deref().is_some_and(|f| f.blocked());
+            let key = if blocked { "updates-card-from-file-blocked" } else { "updates-card-from-file" };
+            l10n.fmt(key, &[("device", crate::platform::device_name().into())])
         } else if self.status.state.is_skipped(&offer.version) {
             l10n.fmt("updates-card-download-skipped", &[("size", size.into())])
         } else if let Some(at) = self.status.state.checked {
@@ -412,7 +414,7 @@ impl Page for UpdatesPage {
             self.refresh();
             if event == OfferEvent::Update {
                 let (updates, waker) = (self.updates.clone(), self.env.waker.clone());
-                let job = updates.status().update_job(&offer.offer.version);
+                let job = offer.job();
                 return Action::Push(Box::new(UpdateScreen::new(cx.theme, cx.screen, updates, waker, job, cx)));
             }
         }
@@ -531,11 +533,19 @@ mod tests {
             ("e.zip", Damaged),
         ];
         status.file = Some(sample_file(&[], &[], &refused));
+        let ready = status.clone();
         page.set_status(status, None);
         let (offer, source) = page.status.update().map(|(o, s)| (o.clone(), s)).unwrap();
         assert_eq!(source, OfferSource::File);
         let card = page.card(&t, &mut TextRenderer::new(), screen, &offer, true, L10n::english());
         assert_eq!(card.sub, format!("Ready to install from a file on your {}", crate::platform::device_name()));
+        // A part file still to copy: the update isn't ready.
+        let mut waiting = page.status.clone();
+        waiting.file = Some(sample_file(&[], &[("fonts", "fonts.tar.gz")], &[]));
+        page.set_status(waiting, None);
+        let card = page.card(&t, &mut TextRenderer::new(), screen, &offer, true, L10n::english());
+        assert_eq!(card.sub, format!("On your {}, waiting for more files", crate::platform::device_name()));
+        page.set_status(ready, None);
         let sections = page.sections();
         let note = sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "refused_files").unwrap().note.as_deref();
         assert_eq!(
@@ -553,12 +563,18 @@ mod tests {
         // Tapping the card opens the sheet for the file.
         let mut page = SettingsPage::new(&t, screen, store.clone(), UpdatesPage::new(env(&store)));
         let mut status = store.updates().status();
-        status.file = Some(sample_file(&[], &[], &[]));
+        let shown = sample_file(&[], &[], &[]);
+        status.file = Some(shown.clone());
         page.page.set_status(status, None);
         draw(&mut page, &t, screen);
         let card = page.control("update_card");
         tap(&mut page, &t, screen, Rect { w: t.mm(10.0), ..card });
-        assert!(page.page.offer.as_ref().is_some_and(|o| o.from_file));
+        // The file goes meanwhile: the sheet still carries the offer it showed.
+        let mut status = store.updates().status();
+        status.file = None;
+        page.page.set_status(status, None);
+        let job = page.page.offer.as_ref().map(|o| o.job());
+        assert!(matches!(job, Some(update::Job::UpdateFromFiles(a)) if Arc::ptr_eq(&a, &shown)));
     }
 
     /// Five taps on the version turn developer mode off, and the Developer

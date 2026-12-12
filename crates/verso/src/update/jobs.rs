@@ -114,10 +114,11 @@ impl Updates {
     }
 
     /// Stages the update found in files, as `offer` was when it started:
-    /// never goes online, and records nothing in `state.json` (no check ran).
+    /// never goes online, and records nothing in `state.json` (no check ran)
+    /// beyond what settling the earlier update's record does.
     /// Parts ride along: the part files present for components that changed
     /// or aren't installed. Blocked offers, and files that changed or went
-    /// since the scan, fail before anything is touched.
+    /// since the scan, fail before the staged update is touched.
     fn install_from_files(
         &self,
         offer: &FileOffer,
@@ -131,7 +132,17 @@ impl Updates {
         let candidate = found.update.as_ref().ok_or(DownloadError::FilesChanged)?;
         self.ensure_read()?;
         let _awake = self.prepare(battery, false, report)?;
-        let installed = self.lock().installed.clone().flatten();
+        let (installed, checked) = {
+            let inner = self.lock();
+            (inner.installed.clone().flatten(), inner.state.checked)
+        };
+        // The update this one replaces may have left its record: its files
+        // go now, if installed, before the new record overwrites it. Not
+        // while an update is staged or on trial: its files are still needed,
+        // and the record is overwritten on success.
+        if !self.staged_or_on_trial() {
+            self.settle_record(installed.as_ref(), checked);
+        }
         let mut ids = candidate.offer.components.clone();
         // As online: a part needing a newer app than the update leaves is left out.
         let app_after = if ids.iter().any(|id| id == "app") { &candidate.manifest.version } else { &self.app };

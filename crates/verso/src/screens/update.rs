@@ -68,8 +68,9 @@ pub struct OfferSheet {
     pub offer: Offer,
     meta: Rect,
     notes: PagedText,
-    /// The update is from a file on the device, not a download.
-    pub(crate) from_file: bool,
+    /// The file offer the update is from, if it is not a download: what
+    /// Update installs, whatever a rescan finds meanwhile.
+    pub(crate) file: Option<Arc<FileOffer>>,
     /// Under the notes, a line each: the parts a file also installs, and why
     /// Update is off (a part file to copy, or no launcher that installs).
     foot: String,
@@ -114,7 +115,7 @@ impl OfferSheet {
             notes: release_notes::paged(&offer.notes, Rect::default(), t, l10n),
             offer,
             meta: Rect::default(),
-            from_file: file.is_some(),
+            file,
             foot: foot.join("\n"),
             foot_h: t.mm(7.0),
             update,
@@ -123,6 +124,14 @@ impl OfferSheet {
         };
         this.place(t);
         this
+    }
+
+    /// The job Update runs: the sheet's own file offer, or the download of its version.
+    pub fn job(&self) -> Job {
+        match &self.file {
+            Some(file) => Job::UpdateFromFiles(file.clone()),
+            None => Job::Update(self.offer.version.clone()),
+        }
     }
 
     /// Lays the sheet out at its size: the buttons along its bottom, the
@@ -164,7 +173,7 @@ impl OfferSheet {
     /// One line, or two split at the dot where one doesn't fit (800x600).
     fn meta_line(&self, text: &mut crate::gfx::TextRenderer, t: &Theme, l10n: L10n) -> String {
         let date = release_date(&self.offer.released, l10n);
-        let (one, two, first) = if self.from_file {
+        let (one, two, first) = if self.file.is_some() {
             ("update-meta-file-line", "update-meta-file-two-lines", ("device", crate::platform::device_name().into()))
         } else {
             let size = format::file_size(self.offer.download, l10n);
@@ -963,6 +972,18 @@ mod tests {
             first(&blocked),
             "Copy fonts-sans-10.12.3.tar.gz beside the zip first, or remove that download in Downloads."
         );
+    }
+
+    /// The sheet starts the job for the offer it showed, with no lookup on tap.
+    #[test]
+    fn the_sheet_starts_the_job_for_its_own_offer() {
+        let (l10n, t) = (L10n::default(), Theme::for_dpi(300));
+        let screen = Rect::new(0, 0, 1272, 1696);
+        let file = sample_file(&[], &[], &[]);
+        let sheet = OfferSheet::new(&t, screen, sample_offer("Notes."), Some(file.clone()), l10n);
+        assert!(matches!(sheet.job(), Job::UpdateFromFiles(a) if Arc::ptr_eq(&a, &file)));
+        let online = OfferSheet::new(&t, screen, sample_offer("Notes."), None, l10n);
+        assert!(matches!(online.job(), Job::Update(v) if v == "10.12.3".parse().unwrap()));
     }
 
     #[test]
