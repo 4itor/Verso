@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written from Calibre's src/calibre/srv/opds.py (9.x): Feed,
+     ACQUISITION_ENTRY, CATALOG_ENTRY, SEARCH_LINK. No live server was
+     used; Phase 14 checks Calibre for real. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog">
+<title>calibre Library</title>
+<author><name>calibre</name><uri>https://calibre-ebook.com</uri></author>
+<id>calibre:category:authors:Jonas%20Example</id>
+<icon>/favicon.png</icon>
+<updated>2026-01-01T00:00:00+00:00</updated>
+<link href="http://192.168.1.20:8080/opds/search/{searchTerms}" rel="search" title="Search" type="application/atom+xml"/>
+<link href="http://192.168.1.20:8080/opds" rel="start" title="Start" type="application/atom+xml;type=feed;profile=opds-catalog;kind=navigation"/>
+<link href="http://192.168.1.20:8080/opds/navcatalog/authors" rel="up" title="Up" type="application/atom+xml;type=feed;profile=opds-catalog;kind=navigation"/>
+<link href="http://192.168.1.20:8080/opds/category/authors/I1%3Aauthors?offset=0" rel="next" title="Next" type="application/atom+xml;type=feed;profile=opds-catalog;kind=acquisition"/>
+<entry>
+<title>Navigation entry</title>
+<id>calibre:category:Example Series</id>
+<updated>2026-01-01T00:00:00+00:00</updated>
+<content type="text">2 books</content>
+<link href="http://192.168.1.20:8080/opds/category/series/I7%3Aseries" type="application/atom+xml;type=feed;profile=opds-catalog;kind=navigation"/>
+</entry>
+<entry>
+<title>The Left Hand of Darkness</title>
+<author><name>Ursula K. Le Guin</name></author>
+<id>urn:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</id>
+<updated>2026-01-01T00:00:00+00:00</updated>
+<published>1969-03-01T00:00:00+00:00</published>
+<dc:date>1969-03-01</dc:date>
+<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">SERIES: Example Series [1]<br />A first edition note.</div></content>
+<link type="application/epub+zip" href="http://192.168.1.20:8080/get/ezra/1/template/epub" rel="http://opds-spec.org/acquisition" length="123456" mtime="2026-01-01T00:00:00+00:00"/>
+<link type="application/pdf" href="http://192.168.1.20:8080/get/ezra/1/template/pdf" rel="http://opds-spec.org/acquisition" length="654321"/>
+<link type="image/jpeg" href="http://192.168.1.20:8080/get/ezra/1/template/cover" rel="http://opds-spec.org/image"/>
+<link type="image/jpeg" href="http://192.168.1.20:8080/get/ezra/1/template/thumb" rel="http://opds-spec.org/image/thumbnail"/>
+</entry>
+</feed>
