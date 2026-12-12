@@ -2693,4 +2693,4 @@ library-unpinned = Desfijado de Inicio
 library-updated = Biblioteca actualizada
 library-view-label = Vista
 library-view-list = Lista
-library-view-tiles = Mosaicos
+library-view-tiles = Mosaico
