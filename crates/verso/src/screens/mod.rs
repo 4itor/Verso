@@ -3,6 +3,7 @@
 //! Toasts are app-wide.
 
 pub mod books;
+pub mod catalog;
 pub mod contents;
 pub mod developer;
 pub mod dictionaries;

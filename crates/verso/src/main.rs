@@ -1,7 +1,7 @@
 //! Verso — a fast, modern e-reader.
 //!
 //! Simulator only: `--screenshot out.png` renders without a window, saves a
-//! grayscale PNG at device size and exits. `--screen books|settings|transfer|downloads|get-dictionaries|gallery` picks the
+//! grayscale PNG at device size and exits. `--screen books|settings|transfer|downloads|get-dictionaries|catalogs|gallery` picks the
 //! start screen (`settings/<page>` opens a settings page over the list, as
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
@@ -252,13 +252,23 @@ fn start_screens(
         "home" | "library" | "books" | "reader" => {
             Box::new(screens::books::Books::with_store(theme, rect, worker, store))
         }
+        "catalogs" => {
+            // The first catalogue saved, over a Home underneath (Back from
+            // the catalogue goes there). With none saved, Home alone.
+            let mut stack: Vec<Box<dyn Screen>> =
+                vec![Box::new(screens::books::Books::with_store(theme, rect, worker.clone(), store.clone()))];
+            if let Some(catalog) = store.catalogs().into_iter().next() {
+                stack.push(Box::new(screens::catalog::Catalog::new(theme, rect, store, worker.waker(), catalog)));
+            }
+            return Ok(stack);
+        }
         "transfer" => Box::new(screens::transfer::TransferScreen::new(theme, rect, store, worker.waker())),
         "downloads" => Box::new(screens::downloads::DownloadsScreen::new(theme, rect, store, worker.waker())),
         "get-dictionaries" => {
             Box::new(screens::get_dictionaries::GetDictionaries::new(theme, rect, store, worker.waker()))
         }
         other => bail!(
-            "unknown screen {other:?}; try home, library, {}, transfer, downloads, get-dictionaries or gallery",
+            "unknown screen {other:?}; try home, library, {}, transfer, downloads, get-dictionaries, catalogs or gallery",
             screens::settings::simulator_names()
         ),
     }])
