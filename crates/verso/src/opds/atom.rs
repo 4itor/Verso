@@ -50,6 +50,33 @@ impl std::fmt::Display for NotCatalog {
 }
 impl std::error::Error for NotCatalog {}
 
+/// Whether an answer is an HTML document rather than a feed: its type
+/// says HTML, or the body's first non-whitespace bytes open an HTML
+/// document (`<html` or `<!doctype`). Only the prefix is sniffed: a
+/// valid Atom feed may carry XHTML summaries whose markup contains
+/// `<html` well past the first bytes, and [`parse`] is the authority
+/// on the feed itself (it also refuses a non-`feed` root, so an HTML
+/// login page behind an XML prolog is refused there).
+pub fn looks_like_html(content_type: &str, body: &[u8]) -> bool {
+    if content_type.to_ascii_lowercase().contains("html") {
+        return true;
+    }
+    let start = body.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(body.len());
+    let head = &body[start..];
+    head.starts_with_ignore_ascii_case(b"<html") || head.starts_with_ignore_ascii_case(b"<!doctype")
+}
+
+/// Case-insensitive prefix check for ASCII needles.
+trait StartsWithIgnoreAsciiCase {
+    fn starts_with_ignore_ascii_case(&self, needle: &[u8]) -> bool;
+}
+
+impl StartsWithIgnoreAsciiCase for [u8] {
+    fn starts_with_ignore_ascii_case(&self, needle: &[u8]) -> bool {
+        self.len() >= needle.len() && self[..needle.len()].eq_ignore_ascii_case(needle)
+    }
+}
+
 /// What a summary's `type` asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SummaryKind {
@@ -1388,6 +1415,28 @@ mod tests {
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opds").join(name))
             .expect("fixture")
+    }
+
+    /// Regression: a valid Atom feed whose XHTML summary contains
+    /// `<html` markup (as ElementTree-style serialisation of an XHTML
+    /// summary produces) must not be refused as an HTML login page.
+    /// The whole-body sniff used to reject exactly this; the shared
+    /// prefix sniff + the parser decide instead.
+    #[test]
+    fn xhtml_summaries_containing_html_markup_are_not_refused() {
+        let body = br#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:html="http://www.w3.org/1999/xhtml"><title>T</title><id>urn:t</id><updated>2026-01-01T00:00:00Z</updated><entry><title>Book</title><id>urn:b</id><author><name>A</name></author><updated>2026-01-01T00:00:00Z</updated><content type="xhtml"><html:div>About <html:p>this book</html:p></html:div><html:html><html:body>nested</html:body></html:html></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="http://x/b.epub"/></entry></feed>"#;
+        assert!(!looks_like_html("application/atom+xml", body), "an XHTML summary is not an HTML document");
+        let feed = parse(body, "http://x/feed", Some("application/atom+xml")).expect("the feed parses");
+        assert_eq!(feed.entries.len(), 1);
+        assert!(feed.entries[0].acquisitions().iter().next().is_some_and(|a| a.downloadable()));
+        // The login-page handling stands: an HTML type, or a body
+        // opening with an HTML document, is still refused before parsing,
+        // and a non-feed root behind an XML prolog is refused by parse.
+        assert!(looks_like_html("text/html", b"<p>login</p>"));
+        assert!(looks_like_html("", b"  \n<HTML><body>login</body></HTML>"));
+        assert!(looks_like_html("", b"<!DOCTYPE html><html>login</html>"));
+        assert!(parse(b"<?xml version=\"1.0\"?><html><body>login</body></html>", "http://x/", None).is_err());
     }
 
     #[test]

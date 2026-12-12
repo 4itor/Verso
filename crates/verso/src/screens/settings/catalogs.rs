@@ -343,9 +343,7 @@ impl TestService {
         let client = CatalogueClient::new(url, auth);
         let answer = client.get(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
         let content_type = answer.content_type.as_deref().unwrap_or("");
-        let looks_html = content_type.to_ascii_lowercase().contains("html")
-            || answer.body.windows(5).any(|w| w.eq_ignore_ascii_case(b"<html") || w.eq_ignore_ascii_case(b"<!doc"));
-        if looks_html {
+        if crate::opds::atom::looks_like_html(content_type, &answer.body) {
             log::info!("catalogue test at {}: not a catalogue", crate::opds::client::log_host(url));
             return Err(TestError::NotCatalog);
         }

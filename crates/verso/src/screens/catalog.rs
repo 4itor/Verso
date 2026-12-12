@@ -318,7 +318,7 @@ impl Service {
             Ask::Feed(url) => {
                 let answer = client.get(url, FEED_LIMIT).map_err(FetchFail::from)?;
                 let content_type = answer.content_type.as_deref().unwrap_or("");
-                if looks_html(content_type, &answer.body) {
+                if atom::looks_like_html(content_type, &answer.body) {
                     log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
                     return Err(FetchFail::NotCatalog);
                 }
@@ -333,12 +333,6 @@ impl Service {
             }
         }
     }
-}
-
-/// An HTML body (a login page, a captive portal) is not a catalogue.
-fn looks_html(content_type: &str, body: &[u8]) -> bool {
-    content_type.to_ascii_lowercase().contains("html")
-        || body.windows(5).any(|w| w.eq_ignore_ascii_case(b"<html") || w.eq_ignore_ascii_case(b"<!doc"))
 }
 
 /// One worker's requests (feeds, or descriptions). Only the newest one's
