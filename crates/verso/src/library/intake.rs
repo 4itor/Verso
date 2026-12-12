@@ -60,18 +60,28 @@ const WINDOWS_UNSAFE: [char; 7] = [':', '*', '?', '"', '<', '>', '|'];
 const MAX_FILENAME_BYTES: usize = 235;
 
 /// Why receiving a book failed, before either caller dresses it up (transfer
-/// answers `Response`s; downloads record a status).
+/// answers `Response`s; downloads record a status). Plain and semantic: no
+/// HTTP status and no caller-specific wording lives here.
 #[derive(Debug)]
 pub enum Error {
-    /// The folder isn't inside a configured library root (or is missing,
-    /// hidden, or not spelled as listed): the status a web refusal carries,
-    /// and the message.
-    Destination(u16, String),
-    /// The file name isn't a usable book name.
+    /// No destination was given.
+    DestinationMissing,
+    /// The folder is not inside a configured library root (relative, `..`,
+    /// hidden, `.sdr`, or outside every root).
+    DestinationOutside,
+    /// The folder does not exist.
+    DestinationNotFound,
+    /// The folder could not be opened, or is not a folder.
+    DestinationUnreadable,
+    /// The folder is spelled differently from how its parent lists it
+    /// (a FAT short name or trailing dots).
+    DestinationAlias,
+    /// The file name isn't a usable book name (with why).
     Name(&'static str),
-    /// The declared size won't fit under the reserve: the status, and the
-    /// message naming the device.
-    Space(u16, String),
+    /// The storage has no room beside what receives have reserved.
+    SpaceFull,
+    /// Free space could not be read.
+    SpaceUnreadable(io::Error),
     /// The first bytes say it isn't the book its name claims.
     Invalid(&'static str),
     /// The format's metadata reader refused the file.
@@ -86,8 +96,14 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Destination(_, msg) | Self::Space(_, msg) => write!(f, "{msg}"),
+            Self::DestinationMissing => write!(f, "no destination folder"),
+            Self::DestinationOutside => write!(f, "destination outside the library"),
+            Self::DestinationNotFound => write!(f, "destination folder does not exist"),
+            Self::DestinationUnreadable => write!(f, "destination folder could not be opened"),
+            Self::DestinationAlias => write!(f, "destination not spelled as listed"),
             Self::Name(msg) | Self::Invalid(msg) => write!(f, "{msg}"),
+            Self::SpaceFull => write!(f, "not enough free space"),
+            Self::SpaceUnreadable(e) => write!(f, "could not check free space: {e}"),
             Self::Metadata(e) => write!(f, "{e:#}"),
             Self::Io { context, error } => write!(f, "{context}: {error}"),
             Self::WorkerStopped => write!(f, "the library worker stopped"),
@@ -154,14 +170,11 @@ impl Space {
 
     fn fits(&self, dir: &Path, size: u64, pending: u64) -> Result<(), Error> {
         match self.free_space(dir) {
-            Ok(free) if free.saturating_sub(pending) < size.saturating_add(FREE_SPACE_RESERVE) => Err(Error::Space(
-                507,
-                format!("Not enough free space on the {} (50 MB is kept in reserve).", crate::platform::device_name()),
-            )),
+            Ok(free) if free.saturating_sub(pending) < size.saturating_add(FREE_SPACE_RESERVE) => Err(Error::SpaceFull),
             Ok(_) => Ok(()),
             Err(e) => {
                 log::warn!("intake: reading free space for {}: {e}", dir.display());
-                Err(Error::Space(500, format!("Couldn't check free space on the {}.", crate::platform::device_name())))
+                Err(Error::SpaceUnreadable(e))
             }
         }
     }
@@ -420,34 +433,34 @@ pub fn validate_destination(
 ) -> Result<PathBuf, Error> {
     let folder = folder.trim();
     if folder.is_empty() || folder.contains('\0') {
-        return Err(Error::Destination(400, "Choose a destination folder.".into()));
+        return Err(Error::DestinationMissing);
     }
     let raw = Path::new(folder);
     if !raw.is_absolute() || raw.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(Error::Destination(403, "Choose a folder inside your library.".into()));
+        return Err(Error::DestinationOutside);
     }
     let canon = match std::fs::canonicalize(raw) {
         Ok(c) => c,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(Error::Destination(404, "That folder doesn't exist.".into()));
+            return Err(Error::DestinationNotFound);
         }
-        Err(_) => return Err(Error::Destination(400, "Couldn't open that folder.".into())),
+        Err(_) => return Err(Error::DestinationUnreadable),
     };
     if !canon.is_dir() {
-        return Err(Error::Destination(400, "Choose a folder.".into()));
+        return Err(Error::DestinationUnreadable);
     }
     let roots = collections::distinct_roots(roots);
     for root in &roots {
         let Ok(canon_root) = std::fs::canonicalize(root) else { continue };
         let Ok(rel) = canon.strip_prefix(&canon_root) else { continue };
         if has_hidden_or_sidecar(rel) {
-            return Err(Error::Destination(403, "That folder isn't part of the library.".into()));
+            return Err(Error::DestinationOutside);
         }
         // Also check the lexical components under the root so a hidden symlink
         // pointing at a visible folder is refused too.
         let raw_rel = collections::normalize(raw).strip_prefix(root).ok().map(Path::to_path_buf);
         if raw_rel.as_deref().is_some_and(has_hidden_or_sidecar) {
-            return Err(Error::Destination(403, "That folder isn't part of the library.".into()));
+            return Err(Error::DestinationOutside);
         }
         let unlisted = |base: &Path, rel: &Path| -> io::Result<bool> {
             let mut dir = base.to_path_buf();
@@ -468,13 +481,13 @@ pub fn validate_destination(
             Ok(false) => {}
             Ok(true) => {
                 log::info!("intake: refusing a destination not spelled as listed: {}", raw.display());
-                return Err(Error::Destination(400, "Use the folder's name as the library lists it.".into()));
+                return Err(Error::DestinationAlias);
             }
-            Err(_) => return Err(Error::Destination(400, "Couldn't open that folder.".into())),
+            Err(_) => return Err(Error::DestinationUnreadable),
         }
         return Ok(collections::normalize(&root.join(rel)));
     }
-    Err(Error::Destination(403, "Choose a folder inside your library.".into()))
+    Err(Error::DestinationOutside)
 }
 
 fn has_hidden_or_sidecar(rel: &Path) -> bool {
@@ -724,8 +737,8 @@ mod tests {
         let dir = Path::new("/");
         let mut first = space.reserve(dir, 60).unwrap();
         // Alone it would fit; beside the first receive's 60 bytes it doesn't.
-        assert!(matches!(space.reserve(dir, 60), Err(Error::Space(507, _))));
-        assert!(matches!(space.check(dir, 60), Err(Error::Space(507, _))));
+        assert!(matches!(space.reserve(dir, 60), Err(Error::SpaceFull)));
+        assert!(matches!(space.check(dir, 60), Err(Error::SpaceFull)));
         assert!(space.reserve(dir, 40).is_ok());
         // Written bytes show in free space (a fixed fake here), so they leave
         // the reservation; the rest goes when the receive ends.
@@ -733,5 +746,71 @@ mod tests {
         assert!(space.check(dir, 70).is_ok());
         drop(first);
         assert!(space.reserve(dir, 100).is_ok());
+    }
+
+    /// On FAT storage `HIDDEN~1` is another spelling of `.hidden`, and
+    /// `canonicalize` keeps it. The test storage can't make them one folder, so
+    /// the listing leaves out names holding `~`, as FAT's listing would.
+    #[test]
+    fn destinations_must_be_spelled_as_their_folder_lists_them() {
+        fn fat_listing(dir: &Path) -> io::Result<Vec<String>> {
+            Ok(list_names(dir)?.into_iter().filter(|n| !n.contains('~')).collect())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let library_dir = dir.path().join("library");
+        std::fs::create_dir_all(&library_dir).unwrap();
+        let roots = [library_dir.clone()];
+        std::fs::create_dir_all(library_dir.join("HIDDEN~1/data")).unwrap();
+        std::fs::create_dir_all(library_dir.join("Novels/Old~1")).unwrap();
+        for folder in ["HIDDEN~1", "HIDDEN~1/data", "Novels/Old~1"] {
+            let path = library_dir.join(folder);
+            let refused = validate_destination(path.to_str().unwrap(), &roots, fat_listing);
+            assert!(matches!(refused, Err(Error::DestinationAlias)), "{folder}");
+        }
+        // A link spelled as listed still leads to the unlisted spelling.
+        std::os::unix::fs::symlink(library_dir.join("HIDDEN~1"), library_dir.join("Shelf")).unwrap();
+        let shelf = library_dir.join("Shelf");
+        assert!(matches!(
+            validate_destination(shelf.to_str().unwrap(), &roots, fat_listing),
+            Err(Error::DestinationAlias)
+        ));
+        let novels = library_dir.join("Novels");
+        assert_eq!(validate_destination(novels.to_str().unwrap(), &roots, fat_listing).unwrap(), novels);
+    }
+
+    #[test]
+    fn validates_book_names() {
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            ".hidden.epub",
+            ".hidden.md",
+            "a/b.epub",
+            "a\\b.md",
+            "a\x01b.markdown",
+            "book.docx",
+            "archive.zip",
+            ".fb2.zip",
+            "x.sdr.fb2.zip",
+            ".hidden.pdf",
+            ".epub",
+            ".md",
+            ".markdown",
+            "x.sdr.epub",
+            "x.sdr.md",
+            "x.sdr.pdf",
+        ] {
+            assert!(sanitize_book_name(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(sanitize_book_name("Dune: Messiah?.epub").unwrap(), "Dune_ Messiah_.epub");
+        assert_eq!(sanitize_book_name("Граф Монте-Кристо.EPUB").unwrap(), "Граф Монте-Кристо.EPUB");
+        assert_eq!(sanitize_book_name("Notes: Draft?.md").unwrap(), "Notes_ Draft_.md");
+        assert_eq!(sanitize_book_name("Заметки.MARKDOWN").unwrap(), "Заметки.MARKDOWN");
+        assert_eq!(sanitize_book_name("Paper: v2.PDF").unwrap(), "Paper_ v2.PDF");
+        assert_eq!(sanitize_book_name("Saga: 1?.CBZ").unwrap(), "Saga_ 1_.CBZ");
+        assert_eq!(sanitize_book_name("Tale: 2?.fb2.zip").unwrap(), "Tale_ 2_.fb2.zip");
+        assert!(sanitize_book_name("Saga.cbr").is_err(), "RAR comics aren't supported");
     }
 }

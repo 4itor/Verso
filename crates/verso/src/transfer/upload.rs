@@ -78,11 +78,23 @@ pub(super) fn write_error(context: &str, e: io::Error) -> Response {
     err(500, &format!("{context}: {e}"))
 }
 
-/// An intake failure as the response its old inline check gave.
+/// An intake failure as the response its old inline check gave: intake is
+/// plain, so the status and the page's wording live here.
 pub(super) fn intake_error(e: intake::Error) -> Response {
     match e {
-        intake::Error::Destination(status, msg) | intake::Error::Space(status, msg) => err(status, &msg),
+        intake::Error::DestinationMissing => err(400, "Choose a destination folder."),
+        intake::Error::DestinationOutside => err(403, "Choose a folder inside your library."),
+        intake::Error::DestinationNotFound => err(404, "That folder doesn't exist."),
+        intake::Error::DestinationUnreadable => err(400, "Couldn't open that folder."),
+        intake::Error::DestinationAlias => err(400, "Use the folder's name as the library lists it."),
         intake::Error::Name(msg) => err(400, msg),
+        intake::Error::SpaceFull => err(
+            507,
+            &format!("Not enough free space on the {} (50 MB is kept in reserve).", crate::platform::device_name()),
+        ),
+        intake::Error::SpaceUnreadable(_) => {
+            err(500, &format!("Couldn't check free space on the {}.", crate::platform::device_name()))
+        }
         intake::Error::Invalid(msg) => err(400, msg),
         intake::Error::Metadata(e) => err(400, &format!("{e:#}")),
         intake::Error::Io { context, error } => write_error(context, error),
