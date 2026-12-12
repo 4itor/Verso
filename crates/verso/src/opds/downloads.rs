@@ -15,10 +15,14 @@
 //!
 //! This service is the sole owner of `catalog-downloads.json`: it maps
 //! `{ catalog id: { entry id: book id } }` for the most recent
-//! [`RECORDS_LIMIT`] downloads, and [`Downloads::prune_catalog`] drops a
-//! removed catalogue's entries. Downloads take no awake guard and hold
-//! Wi-Fi only through `reach` for the transfer itself.
-use std::collections::{BTreeMap, HashMap, VecDeque};
+//! [`RECORDS_LIMIT`] downloads. The file is read on this service's
+//! thread when a screen activates it (before any download it runs),
+//! filtered to the catalogues still saved; a catalogue removed through
+//! `Store::update_catalogs` queues its records' pruning here, so a
+//! download finishing afterwards cannot recreate them. Downloads take
+//! no awake guard and hold Wi-Fi only through `reach` for the transfer
+//! itself.
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -233,8 +237,12 @@ pub struct Status {
     pub queued: Vec<Key>,
     /// The last failure of each entry, until it's tried again.
     pub failed: Vec<(Key, DownloadError)>,
-    /// Catalogue entry → library book id, for finished downloads.
-    pub books: HashMap<Key, String>,
+    /// Catalogue entry → library book id, for finished downloads: an
+    /// `Arc` (empty until the records load), so reading the status
+    /// never clones the map — a page holding this status looks entries
+    /// up in it directly, and a finished download publishes a fresh
+    /// map rather than mutating the one a screen is reading.
+    pub books: Arc<HashMap<Key, String>>,
     /// Changes whenever anything above does.
     pub revision: u64,
 }
@@ -282,9 +290,14 @@ impl Records {
         if self.order.len() == before {
             return false;
         }
-        self.books.retain(|k, _| k.catalog == catalog || true);
-        self.books.retain(|k, _| self.order.contains(k));
+        self.books.retain(|k, _| k.catalog != catalog);
         true
+    }
+
+    /// The books map as [`Status::books`] shows it: a fresh `Arc` over
+    /// the records, so a status read never clones the map itself.
+    fn books_arc(&self) -> Arc<HashMap<Key, String>> {
+        Arc::new(self.books.clone())
     }
 
     /// The records as the file holds them: catalog → entry → book.
@@ -302,8 +315,18 @@ impl Records {
 struct State {
     status: Status,
     records: Records,
-    /// The records file was read.
+    /// The records file was read (on this service's thread).
     loaded: bool,
+    /// A records load waits its turn on the download thread: queued by
+    /// [`Downloads::activate`], or by a prune that raced one, ahead of
+    /// the first job it runs. One request coalesces the rest.
+    loading: bool,
+    /// Catalogues removed after the records were read, whose records
+    /// this thread still has to drop (in removal order): a download
+    /// that finishes first records under its key, and the prune that
+    /// follows drops it with the catalogue's other records. A download
+    /// claimed after its prune is refused before it starts.
+    pending_prune: VecDeque<String>,
     waker: Option<Waker>,
     /// Paces the running job's progress.
     pacer: Pacer,
@@ -318,17 +341,33 @@ struct State {
 /// book sheet. One job runs at a time on `verso-opds-download`; the
 /// others wait in order.
 pub struct Downloads {
+    /// A clone with this service's own `OnceLock` stripped
+    /// (`Store::catalog_context`), so the service never keeps the whole
+    /// `Store` — and, through the shared lock, itself — alive: dropping
+    /// the last outside `Arc` (and the lock's) drops the service.
     store: Store,
     device: Device,
     /// Set by Cancel for the running job.
     cancel: AtomicBool,
     state: Mutex<State>,
     #[allow(dead_code)] // written by `queue`; held to keep the thread's channel open
-    jobs: Mutex<Option<mpsc::Sender<QueuedJob>>>,
+    jobs: Mutex<Option<mpsc::Sender<Work>>>,
     /// Serializes `catalog-downloads.json` snapshots and writes, so a
     /// prune racing a finished download never writes a stale file over
-    /// a newer one.
+    /// a newer one. Only this service's thread takes it.
     records_write: Mutex<()>,
+}
+
+/// What the download thread is asked to do, in order: the jobs a page
+/// queued, and the [`Downloads::activate`] loads between them. One
+/// thread runs them in channel order, so a load queued before a job is
+/// finished before that job runs, and a catalogue prune queued by
+/// `Store::update_catalogs` drops its records before a later download
+/// for the entry could record afresh.
+enum Work {
+    Job(QueuedJob),
+    Load,
+    PruneCatalog(String),
 }
 
 impl Downloads {
@@ -337,7 +376,7 @@ impl Downloads {
         let updates = store.updates();
         let device =
             Device { reach: Box::new(move |cancelled| updates.reach_network("a catalogue download", cancelled)) };
-        Arc::new(Self::with(store.clone(), device))
+        Arc::new(Self::with(store.catalog_context(), device))
     }
 
     pub(crate) fn with(store: Store, device: Device) -> Self {
@@ -349,6 +388,8 @@ impl Downloads {
                 status: Status::default(),
                 records: Records::default(),
                 loaded: false,
+                loading: false,
+                pending_prune: VecDeque::new(),
                 waker: None,
                 pacer: Pacer::default(),
                 queue: VecDeque::new(),
@@ -377,7 +418,56 @@ impl Downloads {
     #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn download(self: &Arc<Self>, job: Download, waker: &Waker) {
         if let Some(queued) = self.enqueue(job) {
-            self.queue(queued, waker);
+            self.queue(Work::Job(queued), waker);
+        }
+    }
+
+    /// Starts the records load: the catalogue page and book sheet call
+    /// this on activation, before any download, so [`Status::books`]
+    /// fills in from `catalog-downloads.json` without the UI thread or
+    /// a status lock ever reading the file. The load runs on this
+    /// service's one thread, ahead of the first job it handles, and
+    /// the page is woken when the map lands. Once loaded, this does
+    /// nothing.
+    #[allow(dead_code)] // the catalogue page and sheet (Phase 10)
+    pub fn activate(self: &Arc<Self>, waker: &Waker) {
+        let queued = {
+            let mut state = self.lock();
+            state.waker = Some(waker.clone());
+            if state.loaded || state.loading {
+                false
+            } else {
+                state.loading = true;
+                true
+            }
+        };
+        if queued {
+            self.queue(Work::Load, waker);
+        }
+    }
+
+    /// Queues a removed catalogue's records for pruning on this
+    /// service's thread, from `Store::update_catalogs` when a catalogue
+    /// goes. Off-thread and lock-free past the state lock, so the UI
+    /// thread never waits on the records file: a download still running
+    /// for the catalogue records first and the queued prune drops it
+    /// with the rest, in channel order; a job claimed after the prune
+    /// is refused in `run_one` before it fetches. The channel is only
+    /// used when the thread is already up — a record still to load
+    /// waits in `pending_prune` and is filtered at load instead.
+    pub(crate) fn forget_catalog(self: &Arc<Self>, catalog_id: &str) {
+        let queued = {
+            let mut state = self.lock();
+            state.pending_prune.push_back(catalog_id.to_owned());
+            // A load already queued is enough to carry the prune: the
+            // load drains `pending_prune` after filtering. Only a
+            // loaded service needs its own channel entry, and only if
+            // its thread is up (a running download holds the upgrade,
+            // so the sender exists whenever the thread does).
+            state.loaded && self.jobs.lock_unpoisoned().is_some()
+        };
+        if queued {
+            self.queue_work(Work::PruneCatalog(catalog_id.to_owned()));
         }
     }
 
@@ -416,41 +506,79 @@ impl Downloads {
         Some(queued)
     }
 
-    /// Sends a job to the thread, starting it on first use. It holds only
-    /// a weak reference, and ends when `Downloads` is dropped.
-    #[allow(dead_code)] // reached through `download` (Phase 10)
-    fn queue(self: &Arc<Self>, queued: QueuedJob, waker: &Waker) {
+    /// Sends `work` to the download thread, starting it on first use,
+    /// and stores `waker` as the page to wake. The thread holds only a
+    /// weak reference, and ends when `Downloads` is dropped.
+    #[allow(dead_code)] // reached through `download`/`activate` (Phase 10)
+    fn queue(self: &Arc<Self>, work: Work, waker: &Waker) {
         self.lock().waker = Some(waker.clone());
+        let _ = self.ensure_thread(work);
+    }
+
+    /// Sends to the running thread without a waker to store, for an item
+    /// queued behind no page (`forget_catalog`); the thread is up
+    /// whenever this matters, since the sender is only set once it is.
+    /// A failed send (the thread gone) drops the item: the prune stays
+    /// in `pending_prune` and a later load filters it.
+    fn queue_work(&self, work: Work) {
+        let jobs = self.jobs.lock_unpoisoned();
+        if let Some(tx) = jobs.as_ref() {
+            let _ = tx.send(work);
+        }
+    }
+
+    /// Starts the download thread if it is not up and sends `work` to
+    /// it. A thread that could not start fails the item it carried and
+    /// leaves the service unstuck for a later try: a job is reported
+    /// failed and dequeued, a load simply unqueued (the next activation
+    /// retries, and no job can run without it, so nothing records
+    /// first), a prune stays in `pending_prune` for the next load.
+    fn ensure_thread(self: &Arc<Self>, work: Work) -> Result<(), ()> {
         let mut jobs = self.jobs.lock_unpoisoned();
         if jobs.is_none() {
-            let (tx, rx) = mpsc::channel::<QueuedJob>();
+            let (tx, rx) = mpsc::channel::<Work>();
             let this = Arc::downgrade(self);
             let spawned = std::thread::Builder::new().name("verso-opds-download".into()).spawn(move || {
-                for queued in rx {
+                for work in rx {
                     let Some(this) = Weak::upgrade(&this) else { break };
-                    this.run(&queued);
+                    // The records are read on this thread before the
+                    // first job it handles: a queued `Load` is the
+                    // normal path, and this covers a job or prune that
+                    // arrived without an activation ahead of it.
+                    this.load();
+                    match work {
+                        Work::Job(queued) => this.run(&queued),
+                        Work::Load => {}
+                        Work::PruneCatalog(catalog) => this.prune(&catalog),
+                    }
                 }
             });
             match spawned {
                 Ok(_) => *jobs = Some(tx),
                 Err(e) => {
                     log::error!("starting catalogue downloads: {e}");
-                    // Undo what asking for the job set, or it would block
-                    // every later try this session.
                     drop(jobs);
-                    let key = queued.job.key();
                     let mut state = self.lock();
-                    state.queue.retain(|q| q.id != queued.id);
-                    state.status.queued.retain(|q| q != &key);
-                    state.status.failed.push((key, DownloadError::Io("could not start the download thread".into())));
-                    state.status.revision += 1;
-                    return self.wake(state);
+                    state.loading = false;
+                    if let Work::Job(queued) = &work {
+                        let key = queued.job.key();
+                        state.queue.retain(|q| q.id != queued.id);
+                        state.status.queued.retain(|q| q != &key);
+                        state
+                            .status
+                            .failed
+                            .push((key, DownloadError::Io("could not start the download thread".into())));
+                        state.status.revision += 1;
+                    }
+                    self.wake(state);
+                    return Err(());
                 }
             }
         }
         if let Some(tx) = jobs.as_ref() {
-            let _ = tx.send(queued);
+            let _ = tx.send(work);
         }
+        Ok(())
     }
 
     fn wake(&self, state: MutexGuard<'_, State>) {
@@ -465,8 +593,11 @@ impl Downloads {
     /// cancelled while queued was removed from the queue, so the copy
     /// still sitting in the channel is skipped here by identity — a
     /// retry queued since (same entry, another format) is never stolen.
+    /// A job for a catalogue removed while it waited is refused at
+    /// claim, so its record is never recreated (a job already running
+    /// when the removal landed records, and the prune queued behind it
+    /// drops the record again).
     fn run(&self, queued: &QueuedJob) {
-        self.load();
         let job = &queued.job;
         let key = job.key();
         {
@@ -474,6 +605,13 @@ impl Downloads {
             let Some(at) = state.queue.iter().position(|q| q.id == queued.id) else { return };
             state.queue.remove(at);
             state.status.queued.retain(|q| q != &key);
+            if state.pending_prune.iter().any(|c| c == &job.catalog) {
+                state.status.failed.retain(|(f, _)| f != &key);
+                state.status.failed.push((key, DownloadError::UnknownCatalog));
+                state.status.revision += 1;
+                self.wake(state);
+                return;
+            }
             state.status.working = Some((key.clone(), Step::Preparing));
             state.status.revision += 1;
             self.cancel.store(false, Ordering::Relaxed);
@@ -685,27 +823,35 @@ impl Downloads {
         self.store.root().join(FILE)
     }
 
-    /// Reads the records file once, on this thread.
+    /// Reads the records file once, on this service's thread. The file
+    /// is read and the saved catalogue list asked for with no state lock
+    /// held, then merged under one brief lock: records of a catalogue
+    /// no longer saved (removed while Verso was off, or queued in
+    /// `pending_prune` just now) are dropped rather than shown, and the
+    /// page is woken with the loaded map. A download cannot record
+    /// before this runs — the thread calls it ahead of the first job
+    /// and the queued `Load` ahead of any job queued after it — so the
+    /// merge never meets a live record.
     fn load(&self) {
         {
             if self.lock().loaded {
                 return;
             }
         }
+        let loaded = load_records(&self.records_path());
+        let saved: HashSet<String> = self.store.catalogs().into_iter().map(|c| c.id).collect();
         let mut state = self.lock();
         if state.loaded {
             return;
         }
-        self.load_locked(&mut state);
-        state.loaded = true;
-        state.status.revision += 1;
-        self.wake(state);
-    }
-
-    /// [`Self::load`] with the state lock held.
-    fn load_locked(&self, state: &mut State) {
-        let loaded = load_records(&self.records_path());
+        // Catalogues removed since the file was written (or in this
+        // session, queued above) never enter the map again.
+        let removed: HashSet<String> = state.pending_prune.iter().cloned().collect();
+        let keep = |catalog: &str| saved.contains(catalog) && !removed.contains(catalog);
         for (catalog, entries) in loaded {
+            if !keep(&catalog) {
+                continue;
+            }
             for (entry, book) in entries {
                 let key = Key { catalog: catalog.clone(), entry };
                 state.records.order.push(key.clone());
@@ -716,39 +862,64 @@ impl Downloads {
             let oldest = state.records.order.remove(0);
             state.records.books.remove(&oldest);
         }
-        state.status.books = state.records.books.clone();
+        let mut changed = false;
+        while let Some(catalog) = state.pending_prune.pop_front() {
+            if keep(&catalog) && state.records.prune(&catalog) {
+                changed = true;
+            }
+        }
+        state.status.books = state.records.books_arc();
+        state.loaded = true;
+        state.loading = false;
+        state.status.revision += 1;
+        self.wake(state);
+        if changed {
+            self.persist_records();
+        }
     }
 
-    /// Records a finished download and saves the records file.
+    /// Records a finished download and saves the records file. Only
+    /// this service's thread calls it.
     fn record(&self, key: &Key, book_id: &str) {
         {
             let mut state = self.lock();
             state.records.record(key, book_id);
-            state.status.books = state.records.books.clone();
+            state.status.books = state.records.books_arc();
             state.status.revision += 1;
         }
         self.persist_records();
     }
 
-    /// Drops a removed catalogue's records and saves the file.
-    pub fn prune_catalog(&self, catalog_id: &str) {
+    /// Drops a removed catalogue's records on this thread (queued by
+    /// `forget_catalog`) and saves the file. A catalogue saved again
+    /// after its removal keeps any records still in the map — the
+    /// removal was transient. Persistence follows the wake, as the
+    /// prune's atomic write must not hold the state lock and the page
+    /// need not wait for it.
+    fn prune(&self, catalog_id: &str) {
         let changed = {
             let mut state = self.lock();
-            if !state.loaded {
-                self.load_locked(&mut state);
-                state.loaded = true;
+            // Drain this catalogue's queue entry, wherever it sits:
+            // the prune is being served now, and no later job for the
+            // catalogue may be refused for it. (A removal queued after
+            // this item still waits its turn.)
+            if let Some(at) = state.pending_prune.iter().position(|c| c == catalog_id) {
+                state.pending_prune.remove(at);
             }
-            let changed = state.records.prune(catalog_id);
-            if changed {
-                state.status.books = state.records.books.clone();
+            if self.store.catalogs().iter().any(|c| c.id == catalog_id) {
+                false
+            } else {
+                let changed = state.records.prune(catalog_id);
+                if changed {
+                    state.status.books = state.records.books_arc();
+                    state.status.revision += 1;
+                }
+                changed
             }
-            changed
         };
         if changed {
+            self.wake(self.lock());
             self.persist_records();
-            let mut state = self.lock();
-            state.status.revision += 1;
-            self.wake(state);
         }
     }
 

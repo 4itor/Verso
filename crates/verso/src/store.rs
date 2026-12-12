@@ -236,7 +236,8 @@ pub struct Store {
     /// Dictionary downloads, made on first use.
     dictionary_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::dictionary::downloads::Downloads>>>,
     /// Catalogue downloads, made on first use. Stripped from worker clones
-    /// (`dictionary_context`, `library_worker`), as `dictionary_downloads` is.
+    /// (`dictionary_context`, `library_worker`) and from the clone the
+    /// service itself holds (`catalog_context`), as `dictionary_downloads` is.
     #[allow(dead_code)] // the book sheet (Phase 10)
     catalog_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::opds::downloads::Downloads>>>,
     pub(crate) dictionary_service:
@@ -507,6 +508,13 @@ impl Store {
     }
     pub fn color_mode(&self) -> crate::gfx::ColorMode {
         self.color
+    }
+    /// The clone the catalogue download service holds: the data paths and
+    /// shared counters, but not its own service registry — the service is
+    /// reached through `catalog_downloads`, and a held clone sharing that
+    /// lock would keep the service (and this store) alive forever.
+    pub(crate) fn catalog_context(&self) -> Self {
+        Self { catalog_downloads: Default::default(), ..self.clone() }
     }
     /// A worker keeps the data paths and counters, without owning its service registry.
     pub(crate) fn dictionary_context(&self) -> Self {
@@ -1048,6 +1056,15 @@ impl Store {
     #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn catalog_downloads(&self) -> std::sync::Arc<crate::opds::downloads::Downloads> {
         self.catalog_downloads.get_or_init(|| crate::opds::downloads::Downloads::new(self)).clone()
+    }
+    /// Test-only: register `service` as this store's catalogue download
+    /// service, as `catalog_downloads` would have made it, so a removal
+    /// through `update_catalogs` reaches a directly constructed service.
+    /// `OnceLock` takes the first install only: a bench installs its
+    /// service once per store.
+    #[cfg(test)]
+    pub(crate) fn install_catalog_downloads(&self, service: std::sync::Arc<crate::opds::downloads::Downloads>) {
+        let _ = self.catalog_downloads.set(service);
     }
     /// The shared login for `catalog` (by its id, address and credentials):
     /// its fetch threads and the download thread answer challenges on this

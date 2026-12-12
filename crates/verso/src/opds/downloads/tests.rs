@@ -1,5 +1,9 @@
 //! Catalogue downloads against a local server, with a fake device and
-//! the real library worker.
+//! the real library worker. The restart, load and prune tests go
+//! through the public paths — a service's `download`/`activate`, a new
+//! service over the same store, and a real catalogue removal through
+//! `Store::update_catalogs` — rather than priming the in-memory
+//! records directly.
 use super::*;
 use crate::library::format::BookFormat;
 use crate::library::intake::FREE_SPACE_RESERVE;
@@ -8,7 +12,7 @@ use crate::opds::feed::{Access, Acquisition};
 use crate::platform::Waker;
 use crate::store::Catalog;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const EPUB: &[u8] = include_bytes!("../../../tests/fixtures/library2.epub");
@@ -65,7 +69,14 @@ impl Bench {
         let space = free.clone();
         store.with_space_free(Arc::new(move |_| Ok(space.load(Ordering::Relaxed))));
         let device = Device { reach: Box::new(|_| Ok(None)) };
-        Arc::new(Downloads::with(store.clone(), device))
+        let service = Arc::new(Downloads::with(store.clone(), device));
+        // Register it as the store's service, as `catalog_downloads()`
+        // would have: `update_catalogs`'s removal hook reaches the
+        // started service through the lock, and the bench's direct
+        // construction must be findable there for the prune tests (and
+        // the real service is, in production).
+        store.install_catalog_downloads(service.clone());
+        service
     }
 
     fn serve_book(&self, path: &str, reply: Serve) {
@@ -94,6 +105,26 @@ impl Bench {
         match status.failed.iter().find(|(f, _)| f == &key) {
             Some((_, e)) => Err(e.clone()),
             None => Ok(()),
+        }
+    }
+
+    /// Runs the public path: `download()` starts the service's thread
+    /// (which loads the records first) and this waits for the job to
+    /// settle, reporting its failure entry as `run` does.
+    fn download_and_wait(&self, service: &Arc<Downloads>, job: &Download) -> Result<(), DownloadError> {
+        service.download(job.clone(), &Waker::new(|| {}));
+        let started = std::time::Instant::now();
+        loop {
+            let status = service.status();
+            if status.working.is_none() && status.queued.is_empty() {
+                let key = job.key();
+                return match status.failed.iter().find(|(f, _)| f == &key) {
+                    Some((_, e)) => Err(e.clone()),
+                    None => Ok(()),
+                };
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the download never settled: {status:?}");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -277,30 +308,96 @@ fn records_are_capped_survive_a_restart_and_prune_with_their_catalogue() {
     let job = b.job("e1", "First", &[], Some(EPUB.len() as u64));
     assert_eq!(b.run(&job), Ok(()));
 
-    // Survives a restart: a new service over the same store reads the map.
-    let restarted = Bench::service(&b.store, &b.server, &b.free);
-    let restarted_queued = restarted.enqueue(job.clone()).expect("the job queued");
-    restarted.run(&restarted_queued);
-    let status = restarted.status();
-    assert!(status.book("cat1", "e1").is_some(), "the record survived");
-
-    // Pruned with its catalogue (records of another catalogue stay).
-    restarted.record(&Key { catalog: "cat2".into(), entry: "x".into() }, "book2");
-    restarted.prune_catalog("cat1");
-    let status = restarted.status();
-    assert_eq!(status.book("cat1", "e1"), None);
-    assert_eq!(status.book("cat2", "x"), Some("book2"));
-    let on_disk: BTreeMap<String, BTreeMap<String, String>> =
-        serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
-    assert!(!on_disk.contains_key("cat1"), "{on_disk:?}");
-    assert!(on_disk.contains_key("cat2"));
-
-    // Capped at the most recent records.
-    let service = Downloads::with(b.store.clone(), Device { reach: Box::new(|_| Ok(None)) });
-    for i in 0..(RECORDS_LIMIT + 5) {
-        service.record(&Key { catalog: "cat1".into(), entry: format!("e{i}") }, &format!("b{i}"));
+    // Survives a restart: a new store over the same data folder (a
+    // process restart) makes its service through the public accessor,
+    // activated the way a page would, and reads the map back off disk.
+    // A fresh store keeps this test's service the one the removal hook
+    // reaches, as in production; the bench's own service above is a
+    // test-only construction.
+    let restarted_store = Store::at(b.root.join("data"));
+    restarted_store.with_space_free({
+        let free = b.free.clone();
+        Arc::new(move |_| Ok(free.load(Ordering::Relaxed)))
+    });
+    // A fresh store's library-worker slot is empty (the bench's worker
+    // is registered on the bench's store): point the restarted store
+    // at it, so its downloads add books through the running worker the
+    // way a restarted process's would.
+    restarted_store.install_library_worker(&b._worker);
+    let restarted = restarted_store.catalog_downloads();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_waker = {
+        let seen = seen.clone();
+        Waker::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    restarted.activate(&seen_waker);
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(book) = restarted.status().book("cat1", "e1") {
+            assert!(!book.is_empty(), "the record survived the restart");
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the load never landed: {:?}", restarted.status());
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let status = service.status();
+    assert!(seen.load(Ordering::SeqCst) > 0, "the page was woken when the records landed");
+
+    // A second catalogue's record, made the real way (a finished
+    // download of its own), then cat1's removal through the public
+    // write path prunes only cat1's — off that thread's queue, so the
+    // test waits for the prune to land on status and disk.
+    let cat2 = catalog("cat2", &b.server.url("/opds"));
+    restarted_store.update_catalogs(|catalogs| catalogs.push(cat2)).unwrap();
+    let mut other = b.job("other", "Other Book", &[], Some(EPUB.len() as u64));
+    other.catalog = "cat2".into();
+    assert_eq!(b.download_and_wait(&restarted, &other), Ok(()));
+    assert!(restarted.status().book("cat2", "other").is_some());
+    assert!(restarted.status().book("cat1", "e1").is_some());
+
+    restarted_store.update_catalogs(|catalogs| catalogs.retain(|c| c.id != "cat1")).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        let status = restarted.status();
+        let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
+        if status.book("cat1", "e1").is_none()
+            && !on_disk.contains_key("cat1")
+            && on_disk.contains_key("cat2")
+            && status.book("cat2", "other").is_some()
+        {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the prune never landed: {status:?} {on_disk:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Capped at the most recent records: the cap is a property of the
+    // records file, so load one of RECORDS_LIMIT + 5 records (written
+    // as another service would have left them) and read it back through
+    // a fresh service's activation — one write, not one per record.
+    let capped: BTreeMap<String, BTreeMap<String, String>> =
+        [("cat1".to_owned(), (0..(RECORDS_LIMIT + 5)).map(|i| (format!("e{i}"), format!("b{i}"))).collect())]
+            .into_iter()
+            .collect();
+    restarted_store.update_catalogs(|catalogs| catalogs.push(catalog("cat1", &b.server.url("/opds")))).unwrap();
+    crate::store::atomic_bytes(&b.store.root().join(FILE), &serde_json::to_vec(&capped).unwrap()).unwrap();
+    let capped_service = Store::at(b.root.join("data")).catalog_downloads();
+    capped_service.activate(&Waker::new(|| {}));
+    let started = std::time::Instant::now();
+    loop {
+        if capped_service.status().books.len() == RECORDS_LIMIT {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the capped load never landed: {} books",
+            capped_service.status().books.len()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let status = capped_service.status();
     assert_eq!(status.books.len(), RECORDS_LIMIT);
     assert_eq!(status.book("cat1", "e0"), None, "the oldest fell off");
     assert!(status.book("cat1", &format!("e{}", RECORDS_LIMIT + 4)).is_some());
@@ -616,4 +713,162 @@ fn downloads_and_fetches_share_one_catalogue_login() {
         "every later request logged in at once: {:?}",
         requests.iter().map(|r| &r.authorization).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_download_queued_when_its_catalogue_is_removed_never_records() {
+    // A job queued behind a running one, whose catalogue is removed
+    // while it waits: the prune queued behind it refuses it at claim,
+    // so its finished bytes never recreate the removed catalogue's
+    // record (the book file itself is a library scan's business).
+    let b = Bench::new();
+    let gate = Gate::new();
+    b.serve_book("/book.epub", Serve::Gated(EPUB.to_vec(), 512, gate.clone()));
+    let waker = Waker::new(|| {});
+    let downloads = b.downloads.clone();
+    downloads.download(b.job("blocker", "Blocker", &[], Some(EPUB.len() as u64)), &waker);
+    let started = std::time::Instant::now();
+    loop {
+        if downloads.status().working.is_some() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the blocker never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let victim = b.job("victim", "Victim", &[], Some(EPUB.len() as u64));
+    let key = victim.key();
+    downloads.download(victim, &waker);
+    assert!(downloads.status().queued.contains(&key), "the victim waits queued");
+    // The public removal path: the catalogue goes, the prune queues
+    // behind the victim on the download thread.
+    b.store.update_catalogs(|catalogs| catalogs.retain(|c| c.id != "cat1")).unwrap();
+    gate.open();
+    let started = std::time::Instant::now();
+    loop {
+        let status = downloads.status();
+        let settled = status.working.is_none()
+            && status.queued.is_empty()
+            && status.failed.iter().any(|(f, _)| f == &key)
+            && status.book("cat1", "victim").is_none();
+        if settled {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the victim never settled: {status:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let status = downloads.status();
+    assert_eq!(
+        status.failed.iter().find(|(f, _)| f == &key).map(|(_, e)| e.clone()),
+        Some(DownloadError::UnknownCatalog),
+        "the queued job was refused for its removed catalogue"
+    );
+    assert_eq!(status.book("cat1", "victim"), None, "no record was recreated");
+    assert!(!b.book_path("Victim.epub").exists(), "the refused job never fetched its book");
+    assert!(b.book_path("Blocker.epub").exists(), "the running download finished");
+}
+
+#[test]
+fn a_running_download_records_then_the_queued_prune_drops_it() {
+    // A download already running when its catalogue is removed
+    // finishes and records; the prune queued behind it on the same
+    // thread then drops the record from status and disk.
+    let b = Bench::new();
+    let gate = Gate::new();
+    b.serve_book("/book.epub", Serve::Gated(EPUB.to_vec(), 512, gate.clone()));
+    let waker = Waker::new(|| {});
+    let downloads = b.downloads.clone();
+    let job = b.job("runner", "Runner", &[], Some(EPUB.len() as u64));
+    downloads.download(job, &waker);
+    // Wait until actual part bytes arrived, so the job is well inside
+    // its transfer when the removal lands.
+    let started = std::time::Instant::now();
+    loop {
+        let arrived = b
+            .parts()
+            .iter()
+            .any(|name| std::fs::metadata(b.root.join("library").join(name)).is_ok_and(|m| m.len() >= 512));
+        if arrived {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "no part bytes arrived; parts={:?}", b.parts());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    b.store.update_catalogs(|catalogs| catalogs.retain(|c| c.id != "cat1")).unwrap();
+    gate.open();
+    let started = std::time::Instant::now();
+    loop {
+        let status = downloads.status();
+        if status.working.is_none() && status.queued.is_empty() && status.book("cat1", "runner").is_none() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the prune never landed: {status:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let status = downloads.status();
+    assert_eq!(status.book("cat1", "runner"), None, "the queued prune dropped the record it just made");
+    assert!(status.failed.iter().find(|(f, _)| f.catalog == "cat1" && f.entry == "runner").is_none());
+    assert!(b.book_path("Runner.epub").exists(), "the book itself stays (a scan's business)");
+    let on_disk: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
+    assert!(!on_disk.contains_key("cat1"), "and off disk: {on_disk:?}");
+    // The catalogue's remembered login went with the removal: asking
+    // for it afterwards rebuilds it, a different login than the cached
+    // one from before. (Cat1 went above; save it again so this removal
+    // is the one that drops its login.)
+    let cat1 = catalog("cat1", &b.server.base);
+    b.store.update_catalogs(|catalogs| catalogs.push(cat1.clone())).unwrap();
+    let learned = b.store.catalog_auth(&cat1);
+    assert!(Arc::ptr_eq(&learned, &b.store.catalog_auth(&cat1)), "the login was cached");
+    b.store.update_catalogs(|catalogs| catalogs.retain(|c| c.id != "cat1")).unwrap();
+    let fresh = b.store.catalog_auth(&cat1);
+    assert!(!Arc::ptr_eq(&learned, &fresh), "the removal dropped the remembered login");
+}
+
+#[test]
+fn a_store_made_service_drops_with_its_last_store() {
+    // The service's held Store is stripped of the service's own
+    // OnceLock (`catalog_context`): dropping the last outside handle
+    // drops the service — and, through its held store's weak library
+    // worker slot, the running worker goes with it — rather than the
+    // cycle keeping store, service and worker alive.
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let library = root.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let store = Store::at(root.join("data"));
+    store.save_library_folders(vec![library.clone()]).unwrap();
+    store.update_catalogs(|catalogs| catalogs.push(catalog("cat1", "http://127.0.0.1/opds"))).unwrap();
+    let worker = store.library_worker(Waker::new(|| {}));
+    let service = store.catalog_downloads();
+    // The service holds a stripped clone, whose library-worker slot is
+    // the running worker's weak handle: `running_library_worker` on it
+    // sees the worker while the service lives.
+    assert!(service.store.running_library_worker().is_some(), "the stripped store still finds the worker");
+    let weak = Arc::downgrade(&service);
+    assert!(weak.upgrade().is_some());
+    drop(service);
+    drop(worker);
+    drop(store);
+    // The lock's own Arc was the last holder: the service must be gone.
+    assert!(weak.upgrade().is_none(), "the service still lives after its last store dropped");
+}
+
+#[test]
+fn a_with_service_drops_with_its_store() {
+    // The test-constructor path passes an already-stripped store
+    // (`Bench::service` clones the bench's store, whose lock was never
+    // primed by that clone's service): dropping the store and the
+    // service drops both, with no cycle through the lock.
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let library = root.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let store = Store::at(root.join("data"));
+    store.save_library_folders(vec![library.clone()]).unwrap();
+    store.update_catalogs(|catalogs| catalogs.push(catalog("cat1", "http://127.0.0.1/opds"))).unwrap();
+    let service = Arc::new(Downloads::with(store.catalog_context(), Device { reach: Box::new(|_| Ok(None)) }));
+    let weak = Arc::downgrade(&service);
+    drop(service);
+    drop(store);
+    assert!(weak.upgrade().is_none(), "the service still lives after its store dropped");
 }

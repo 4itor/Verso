@@ -15,7 +15,10 @@
 //! is an error and is never overwritten, so a rollback keeps it (as
 //! `Installed::read_to_edit` does for dictionary packs). `Store` caches the
 //! list and counts saves (`catalog_saves`), so Books can notice a catalogue
-//! appearing without rereading the file.
+//! appearing without rereading the file. A catalogue a successful update
+//! removes has its download records queued for pruning on the download
+//! service (see `update_catalogs`), so every removal path — Settings, the
+//! Wi-Fi transfer page — prunes through this one write.
 //!
 //! The readers and writers are exercised by this module's tests; the
 //! Settings and web-app callers land in later phases.
@@ -119,23 +122,50 @@ impl Store {
     /// must keep the limits (see the module comment); a file from a newer
     /// format is refused, never overwritten. Settings and the web app both
     /// write through here.
+    ///
+    /// A catalogue this write removes has its remembered login dropped
+    /// and its download records queued for pruning on the catalogue
+    /// download service (off this thread: the UI never waits on the
+    /// records file). The queueing happens only here, after the write
+    /// lands, so a refused write prunes nothing and both removal paths
+    /// (Settings and the transfer page) prune the same way.
     pub fn update_catalogs(&self, edit: impl FnOnce(&mut Vec<Catalog>)) -> Result<(u64, u64)> {
-        let _guard = self.catalogs_write.lock_unpoisoned();
-        let mut catalogs = self.catalogs_to_edit_locked()?;
-        edit(&mut catalogs);
-        validate(&catalogs)?;
-        let record = Record { version: VERSION, catalogs: catalogs.clone() };
-        let bytes = serde_json::to_vec(&record)?;
-        // The read cap is on the escaped file, not the field lengths:
-        // quotes, backslashes and control characters expand in JSON, so
-        // in-limit fields can still serialize past it. Refuse here rather
-        // than write a file the next read treats as oversized and leaves
-        // alone, which would lose the update.
-        ensure!((bytes.len() as u64) <= MAX_BYTES, "catalogues are over {MAX_BYTES} bytes as saved");
-        atomic_bytes(&self.catalogs_path(), &bytes)?;
-        *self.catalogs_cache.lock_unpoisoned() = Some(catalogs);
-        let before = self.catalog_saves.fetch_add(1, std::sync::atomic::Ordering::Release);
-        Ok((before, before + 1))
+        let (before, after, removed) = {
+            let _guard = self.catalogs_write.lock_unpoisoned();
+            let mut catalogs = self.catalogs_to_edit_locked()?;
+            let before_ids: Vec<String> = catalogs.iter().map(|c| c.id.clone()).collect();
+            edit(&mut catalogs);
+            validate(&catalogs)?;
+            let record = Record { version: VERSION, catalogs: catalogs.clone() };
+            let bytes = serde_json::to_vec(&record)?;
+            // The read cap is on the escaped file, not the field lengths:
+            // quotes, backslashes and control characters expand in JSON, so
+            // in-limit fields can still serialize past it. Refuse here rather
+            // than write a file the next read treats as oversized and leaves
+            // alone, which would lose the update.
+            ensure!((bytes.len() as u64) <= MAX_BYTES, "catalogues are over {MAX_BYTES} bytes as saved");
+            atomic_bytes(&self.catalogs_path(), &bytes)?;
+            *self.catalogs_cache.lock_unpoisoned() = Some(catalogs.clone());
+            let before = self.catalog_saves.fetch_add(1, std::sync::atomic::Ordering::Release);
+            let kept: std::collections::HashSet<&str> = catalogs.iter().map(|c| c.id.as_str()).collect();
+            let removed: Vec<String> = before_ids.into_iter().filter(|id| !kept.contains(id.as_str())).collect();
+            (before, before + 1, removed)
+        };
+        // The write has landed: drop each removed catalogue's login, and
+        // queue its records' pruning on the download service — only if
+        // the service was ever started, so removing a catalogue in a
+        // session that never opened one starts no thread, and an
+        // unloaded service filters the catalogue at load instead.
+        if !removed.is_empty() {
+            self.catalog_auths.lock_unpoisoned().retain(|id, _| !removed.iter().any(|r| r == id));
+            if let Some(downloads) = self.catalog_downloads.get() {
+                let downloads = downloads.clone();
+                for id in &removed {
+                    downloads.forget_catalog(id);
+                }
+            }
+        }
+        Ok((before, after))
     }
     /// The list to change and save again: cached like the settings, or read
     /// (see `load`). A damaged file is set aside as `.bad` and reads empty.
