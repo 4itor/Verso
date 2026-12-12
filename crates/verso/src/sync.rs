@@ -137,7 +137,8 @@ pub enum SyncError {
     TooManyRequests { retry_after: Option<u64> },
     /// Any other status the server answered with.
     Status(u16),
-    /// No answer: no network, a timeout, a refused connection.
+    /// No answer: no network, a timeout, a refused connection. The text
+    /// never names the server (`FetchError::reason`): it is logged.
     Network(String),
     /// An answer that isn't what the protocol says.
     Unreadable,
@@ -479,7 +480,8 @@ impl Login {
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,
     /// which also changes with the password. Two log lines with the same
-    /// label talked to the same account.
+    /// label talked to the same account. A typed address adds its shape
+    /// ([`address_shape`]).
     pub fn log_label(&self) -> String {
         use md5::{Digest, Md5};
         let short = |s: &str| Md5::digest(s.as_bytes())[..3].iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -488,14 +490,68 @@ impl Login {
         } else {
             self.address.trim().trim_end_matches('/').to_lowercase()
         };
-        format!(
+        let label = format!(
             "{:?} server {} user {} login {}",
             self.preset,
             short(&address),
             short(self.username.trim()),
             &self.fingerprint()[..8]
-        )
+        );
+        if self.preset.fixed_address() { label } else { format!("{label} address {}", address_shape(&self.address)) }
     }
+}
+
+/// Path parts the log may show: what kosync servers document. Any other part
+/// shows as `*`, since some servers put an API key in the path.
+const KNOWN_PATH_PARTS: &[&str] =
+    &["api", "v1", "v2", "koreader", "kosync", "sync", "syncs", "progress", "users", "auth", "opds"];
+
+/// An address's shape for the log, without its host or unknown path parts:
+/// the scheme, the kind of host, any port and the path, as in
+/// `https domain:8443/api/koreader/*`. Enough to see a missing scheme, a
+/// LAN address over HTTPS or an endpoint pasted in place of the root.
+pub fn address_shape(address: &str) -> String {
+    let address = address.trim();
+    let (scheme, rest) = match address.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_lowercase(), rest),
+        None => ("no-scheme".to_owned(), address),
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let (path, query) = path.split_once(['?', '#']).map_or((path, false), |(p, _)| (p, true));
+    let (userinfo, host_port) = authority.rsplit_once('@').map_or((false, authority), |(_, h)| (true, h));
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or((v6, ""), |(h, rest)| (h, rest.trim_start_matches(':'))),
+        None => host_port.rsplit_once(':').map_or((host_port, ""), |(h, p)| (h, p)),
+    };
+    let host = host.to_lowercase();
+    let kind = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_loopback() || ip.is_link_local() => "lan-ip",
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 => "lan-ip",
+        Ok(_) => "public-ip",
+        Err(_) if host.is_empty() => "no-host",
+        Err(_) if host.ends_with(".local") => "mdns-name",
+        Err(_) if !host.contains('.') => "bare-name",
+        Err(_) => "domain",
+    };
+    let mut shape = format!("{scheme} {kind}");
+    if !port.is_empty() {
+        let port = if port.bytes().all(|b| b.is_ascii_digit()) { port } else { "bad-port" };
+        shape += &format!(":{port}");
+    }
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let known = KNOWN_PATH_PARTS.iter().find(|k| k.eq_ignore_ascii_case(part));
+        shape += &format!("/{}", known.unwrap_or(&"*"));
+    }
+    if path.ends_with('/') {
+        shape += "/";
+    }
+    if userinfo {
+        shape += " with-userinfo";
+    }
+    if query {
+        shape += " with-query";
+    }
+    shape
 }
 
 /// The hosted CrossPoint server's address, with any letter case, scheme or

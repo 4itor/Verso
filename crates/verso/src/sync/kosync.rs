@@ -242,7 +242,7 @@ fn fetch_error(e: FetchError) -> SyncError {
     match e {
         FetchError::TooLarge(_) => SyncError::Unreadable,
         FetchError::Status(code) => SyncError::Status(code),
-        e => SyncError::Network(e.to_string()),
+        e => SyncError::Network(e.reason()),
     }
 }
 

@@ -522,10 +522,11 @@ fn load_state(path: &Path) -> Option<State> {
     State::load(path).map_err(|e| log::warn!("sync: {e:#}; reading it again before the next job")).ok()
 }
 
-/// An error for the log: a network error's text can name the server.
+/// An error for the log. A network error's text names no server
+/// (`FetchError::reason`), so it says why the server couldn't be reached.
 fn loggable(e: &SyncError) -> String {
     match e {
-        SyncError::Network(_) => "couldn't reach the server".into(),
+        SyncError::Network(why) => format!("couldn't reach the server: {why}"),
         other => other.to_string(),
     }
 }

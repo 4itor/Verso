@@ -115,6 +115,56 @@ impl fmt::Display for FetchError {
 
 impl std::error::Error for FetchError {}
 
+impl FetchError {
+    /// What went wrong, without the host, address or certificate names
+    /// that `Display` can carry: for logs that end up in shared reports.
+    pub fn reason(&self) -> String {
+        match self {
+            FetchError::Timeout => "timed out".into(),
+            FetchError::Unreachable(e) => {
+                let e = e.to_lowercase();
+                let reason = [
+                    ("host not found", "name not found (DNS)"),
+                    ("refused", "connection refused"),
+                    ("reset", "connection reset"),
+                    ("aborted", "connection aborted"),
+                    ("network is unreachable", "no network route"),
+                    ("network unreachable", "no network route"),
+                    ("no route", "no route to the host"),
+                    ("host unreachable", "no route to the host"),
+                    ("network is down", "network down"),
+                    ("connection failed", "connection failed"),
+                ]
+                .into_iter()
+                .find(|(text, _)| e.contains(text));
+                reason.map_or("unreachable", |(_, reason)| reason).into()
+            }
+            // rustls' certificate errors: the variant name, or for the ones
+            // with context (which name the host) their message's start.
+            FetchError::Tls(e) => {
+                let reason = [
+                    ("UnknownIssuer", "certificate from an unknown issuer (self-signed?)"),
+                    ("NotValidForName", "certificate made for another name"),
+                    ("not valid for name", "certificate made for another name"),
+                    ("certificate expired", "certificate expired"),
+                    ("Expired", "certificate expired"),
+                    ("not valid yet", "certificate not valid yet (is the clock right?)"),
+                    ("NotValidYet", "certificate not valid yet (is the clock right?)"),
+                    ("certificate", "certificate refused"),
+                ]
+                .into_iter()
+                .find(|(text, _)| e.contains(text));
+                reason.map_or("secure connection failed", |(_, reason)| reason).into()
+            }
+            FetchError::Status(code) => format!("HTTP {code}"),
+            FetchError::TooLarge(limit) => format!("larger than {limit} bytes"),
+            FetchError::Insecure(_) => "not HTTPS: sent to a plain http:// address".into(),
+            // ureq's own messages put their detail (a URL, say) after a colon.
+            FetchError::Other(e) => e.split(':').next().unwrap_or_default().trim().to_owned(),
+        }
+    }
+}
+
 /// An answer whatever its status, for APIs whose error statuses mean
 /// something to the caller (`Client::get_answer`, `Client::put_json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1000,6 +1050,28 @@ pub(crate) mod tests {
         });
         let result = client(2000).get(&url, 100);
         assert!(matches!(result, Err(FetchError::Tls(_))), "{result:?}");
+    }
+
+    /// `reason` says why without the host: the sync log keeps it.
+    #[test]
+    fn reasons_leave_out_the_host() {
+        for (error, want) in [
+            (FetchError::Unreachable("host not found".into()), "name not found (DNS)"),
+            (FetchError::Unreachable("Connection refused (os error 111)".into()), "connection refused"),
+            (FetchError::Unreachable("Network is unreachable (os error 101)".into()), "no network route"),
+            (FetchError::Tls("io: invalid peer certificate: UnknownIssuer".into()), "certificate from an unknown issuer (self-signed?)"),
+            (
+                FetchError::Tls(r#"invalid peer certificate: certificate not valid for name "nas.example"; certificate is only valid for other.example"#.into()),
+                "certificate made for another name",
+            ),
+            (FetchError::Tls("invalid peer certificate: certificate expired: verification time 2".into()), "certificate expired"),
+            (FetchError::Tls("received corrupt message of type InvalidContentType".into()), "secure connection failed"),
+            (FetchError::Insecure("http://nas.example/users/auth".into()), "not HTTPS: sent to a plain http:// address"),
+            (FetchError::Other("bad uri: https//nas.example".into()), "bad uri"),
+            (FetchError::Timeout, "timed out"),
+        ] {
+            assert_eq!(error.reason(), want, "{error:?}");
+        }
     }
 
     fn downloader() -> Client {
