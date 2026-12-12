@@ -47,6 +47,18 @@ pub(crate) const RECORDS_LIMIT: usize = 2000;
 /// `catalog-downloads.json` is at most this large when read; a larger
 /// file was not written by this service's limits and is set aside.
 const RECORDS_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// On disk, an entry key longer than this is stored compacted (see
+/// [`stored_entry_key`]): the worst case is then 2,000 records of a
+/// stored key (~77 bytes) plus their book ids and JSON punctuation —
+/// well under [`RECORDS_MAX_BYTES`] however long the server's ids are,
+/// so a write can never overflow the read cap and lose every record
+/// to the next load's set-aside.
+const STORED_KEY_LIMIT: usize = 256;
+/// The reserved prefix of a compacted on-disk entry key: the prefix
+/// plus the lowercase hex SHA-256 of the full key's bytes. A server id
+/// starting with it is not expected; read back, such a key is opaque
+/// (it matches only itself re-derived, never the long original).
+const HASHED_KEY_PREFIX: &str = "sha256:";
 /// No download is saved past this, whatever its format allows.
 const HARD_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// The file name: `<Title> - <Author>.<ext>`, shortened to this many
@@ -73,7 +85,10 @@ impl Download {
     pub fn from_entry(catalog_id: &str, entry: &Entry, acquisition: &Acquisition) -> Self {
         Self {
             catalog: catalog_id.to_owned(),
-            entry: entry.id.clone(),
+            // The stable record identity (see `Entry::record_id`): the
+            // server id, or the fallback derived from the entry's own
+            // link, so an id-less book never shares another's record.
+            entry: entry.record_id(),
             title: entry.title.clone(),
             authors: entry.authors.clone(),
             acquisition: acquisition.clone(),
@@ -295,6 +310,7 @@ impl Records {
         while self.order.len() > RECORDS_LIMIT {
             let oldest = self.order.remove(0);
             self.books.remove(&oldest);
+            self.downloaded.remove(&oldest);
         }
     }
 
@@ -330,11 +346,14 @@ impl Records {
     }
 
     /// The records as the file holds them: catalog → entry → book.
+    /// An entry key past [`STORED_KEY_LIMIT`] is stored compacted
+    /// (see [`stored_entry_key`]); every other key is as-is, so files
+    /// written before compaction read back unchanged.
     fn snapshot(&self) -> BTreeMap<String, BTreeMap<String, String>> {
         let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for key in &self.order {
             if let Some(book) = self.books.get(key) {
-                out.entry(key.catalog.clone()).or_default().insert(key.entry.clone(), book.clone());
+                out.entry(key.catalog.clone()).or_default().insert(stored_entry_key(&key.entry), book.clone());
             }
         }
         out
@@ -385,6 +404,10 @@ pub struct Downloads {
     /// prune racing a finished download never writes a stale file over
     /// a newer one. Only this service's thread takes it.
     records_write: Mutex<()>,
+    /// Test-only: run between a chunk's space check and its write, so a
+    /// test can take a competing reservation exactly there.
+    #[cfg(test)]
+    before_write: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// What the download thread is asked to do, in order: the jobs a page
@@ -425,7 +448,16 @@ impl Downloads {
             }),
             jobs: Mutex::new(None),
             records_write: Mutex::new(()),
+            #[cfg(test)]
+            before_write: Mutex::new(None),
         }
+    }
+
+    /// Test-only: installs the hook run between each chunk's space
+    /// check and its write.
+    #[cfg(test)]
+    pub(crate) fn set_before_write(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.before_write.lock_unpoisoned() = Some(hook);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -708,6 +740,10 @@ impl Downloads {
         // The catalogue's shared login, learned by fetches and downloads
         // alike (the plan's one `Auth` per catalogue).
         let client = CatalogueClient::for_downloads(&catalog.url, self.store.catalog_auth(&catalog));
+        #[cfg(test)]
+        if let Some(hook) = self.before_write.lock_unpoisoned().clone() {
+            client.set_before_write(hook);
+        }
         // Progress never exceeds the stated total, so the pacer (which
         // wakes at `done >= total`) cannot storm when a server sends more
         // than it declared; past it the shown total is the cap.
@@ -717,6 +753,13 @@ impl Downloads {
         // much is written, how much is held) and the progress callback
         // advances it, in that order, for every chunk.
         let seen = std::cell::Cell::new(0u64);
+        // The excess reservation for the chunk being written: taken in
+        // the chunk check and held across the write (so a competing
+        // receive between check and write finds the room already held),
+        // released by the progress callback once the bytes are in
+        // storage (where free space shows them), or by dropping it here
+        // when the transfer stops.
+        let excess: std::cell::RefCell<Option<intake::Reservation>> = std::cell::RefCell::new(None);
         let mut hasher = intake::Hasher::new();
         let mut stalled = false;
         let mut refused_cancel = false;
@@ -732,16 +775,26 @@ impl Downloads {
                 }
                 // Reserve this chunk's room before it reaches storage:
                 // past the stated length `reserved` holds nothing, so the
-                // shared reserve alone decides.
+                // shared reserve alone decides. Held in `excess` until
+                // the progress callback below.
                 let ahead = (done - seen.get()).saturating_sub(reserved.borrow().pending());
-                if ahead > 0 && space.reserve(&dir, ahead).is_err() {
-                    stalled = true;
-                    return false;
+                if ahead > 0 {
+                    match space.reserve(&dir, ahead) {
+                        Ok(hold) => *excess.borrow_mut() = Some(hold),
+                        Err(_) => {
+                            stalled = true;
+                            return false;
+                        }
+                    }
                 }
                 hasher.update(bytes);
                 true
             },
             &mut |done| {
+                // The chunk is written: release its excess hold now that
+                // free space shows the bytes, and settle the declared
+                // length's hold the same way.
+                let _ = excess.borrow_mut().take();
                 if done > seen.get() {
                     reserved.borrow_mut().wrote(done - seen.get());
                     seen.set(done);
@@ -749,6 +802,7 @@ impl Downloads {
                 self.step(&key, Step::Downloading { done: done.min(total), total }).is_ok()
             },
         );
+        let _ = excess.borrow_mut().take();
         if stalled && !refused_cancel && !self.cancel.load(Ordering::Relaxed) {
             return Err(DownloadError::SpaceFull);
         }
@@ -862,36 +916,68 @@ impl Downloads {
                 return;
             }
         }
+        // Read and filter with no lock held. The bounded map is built
+        // here off-lock, newest last: a `VecDeque` capped at
+        // `RECORDS_LIMIT` (pop front is constant-time, never a shifting
+        // `remove(0)` over the whole file), and every record not kept —
+        // a catalogue no longer saved, one removed in this session, or
+        // one past the cap — marks the load changed, so the filtered
+        // snapshot is written back below.
         let loaded = load_records(&self.records_path());
         let saved: HashSet<String> = self.store.catalogs().into_iter().map(|c| c.id).collect();
-        let mut state = self.lock();
-        if state.loaded {
-            return;
-        }
-        // Catalogues removed since the file was written (or in this
-        // session, queued above) never enter the map again.
-        let removed: HashSet<String> = state.pending_prune.iter().cloned().collect();
+        let removed: HashSet<String> = self.lock().pending_prune.iter().cloned().collect();
         let keep = |catalog: &str| saved.contains(catalog) && !removed.contains(catalog);
+        let mut order: VecDeque<Key> = VecDeque::new();
+        let mut books: HashMap<Key, String> = HashMap::new();
+        let mut dropped = false;
         for (catalog, entries) in loaded {
             if !keep(&catalog) {
+                dropped = true;
                 continue;
             }
             for (entry, book) in entries {
                 let key = Key { catalog: catalog.clone(), entry };
-                state.records.order.push(key.clone());
-                state.records.books.insert(key, book);
+                if order.len() == RECORDS_LIMIT
+                    && let Some(oldest) = order.pop_front()
+                {
+                    books.remove(&oldest);
+                    dropped = true;
+                }
+                order.push_back(key.clone());
+                books.insert(key, book);
             }
         }
-        while state.records.order.len() > RECORDS_LIMIT {
-            let oldest = state.records.order.remove(0);
-            state.records.books.remove(&oldest);
+        let mut state = self.lock();
+        if state.loaded {
+            return;
         }
-        let mut changed = false;
-        while let Some(catalog) = state.pending_prune.pop_front() {
-            if keep(&catalog) && state.records.prune(&catalog) {
-                changed = true;
+        // A catalogue removed while the file was being read (its
+        // prune queued above after the snapshot) prunes whatever the
+        // filtered map still holds for it, downloaded books included —
+        // the prepared map's own order, never a shifting remove under
+        // the lock. A catalogue saved again keeps what it held: the
+        // removal was transient, so its prune is a refund, not a drop.
+        let mut changed = dropped;
+        let mut pending: VecDeque<String> = VecDeque::new();
+        std::mem::swap(&mut pending, &mut state.pending_prune);
+        while let Some(catalog) = pending.pop_front() {
+            if keep(&catalog) {
+                let before = books.len();
+                books.retain(|k, _| k.catalog != catalog);
+                if books.len() != before {
+                    order.retain(|k| k.catalog != catalog);
+                    changed = true;
+                }
             }
         }
+        state.records.order = order.into();
+        state.records.books = books;
+        // Session books stand only behind records still held: one
+        // whose record this load dropped (a removed catalogue, or past
+        // the cap) goes with it, exactly as `record`'s cap eviction
+        // drops the oldest book too.
+        let held: HashSet<Key> = state.records.books.keys().cloned().collect();
+        state.records.downloaded.retain(|k, _| held.contains(k));
         state.status.books = state.records.books_arc();
         state.status.downloaded = state.records.downloaded_arc();
         state.loaded = true;
@@ -963,6 +1049,28 @@ impl Downloads {
     }
 }
 
+/// The on-disk form of an entry key: itself, unless it is longer than
+/// [`STORED_KEY_LIMIT`], when it is [`HASHED_KEY_PREFIX`] plus the
+/// lowercase hex SHA-256 of its bytes. Read back, that stored form is
+/// the key (opaque: a long server id's record reloads under its hash,
+/// matching only entries re-derived to the same stored key, while
+/// every short key and every file written before compaction reads
+/// back exactly as written). No new dependency: `sha2` is already
+/// intake's, used for book fingerprints.
+fn stored_entry_key(entry: &str) -> String {
+    if entry.len() <= STORED_KEY_LIMIT {
+        return entry.to_owned();
+    }
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(entry.as_bytes());
+    let mut out = String::with_capacity(HASHED_KEY_PREFIX.len() + digest.len() * 2);
+    out.push_str(HASHED_KEY_PREFIX);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
 /// Reads `catalog-downloads.json`: `{ catalog id: { entry id: book id } }`.
 /// A missing file is empty; a broken or oversized one is set aside as
 /// `.bad` and reads empty (its parse error is never logged: an entry id
@@ -1023,15 +1131,23 @@ fn build_name(job: &Download, format: BookFormat, server: Option<String>) -> Res
             stem.push_str(" - ");
             stem.push_str(&job.authors.join(", "));
         }
-        // The compound subtype the acquisition URL carries (`.fb2.zip`,
-        // `.fbz`, `.cbt`) stands; a conflicting one is the format's.
-        (stem, match_extension(&job.acquisition.href, format).unwrap_or_else(|| format.extension().to_owned()))
+        // The acquisition URL's own extension stands when it validates
+        // as a book file (a compound subtype `.fb2.zip`, `.fbz`, `.cbt`
+        // included), even where it conflicts with the feed's format —
+        // the bytes are what they are, and the planned and final names
+        // must agree on the extension the cap is picked from. Without
+        // one, the format's own extension.
+        (stem, server_extension(&job.acquisition.href, format))
     } else {
         match server {
             Some(name) => {
+                // As above, whichever name the server gave (the planned
+                // href name or a `Content-Disposition` one): a validated
+                // book extension stands whole — compound subtypes and
+                // conflicting spellings alike — and only a non-book name
+                // takes the acquisition format's extension.
                 let (stem, ext) = crate::library::format::split_name(&name);
                 match BookFormat::from_path(Path::new(&name)) {
-                    // Its own book extension stands (spelling included).
                     Some(_) => (stem.to_owned(), ext.unwrap_or_else(|| format.extension()).to_owned()),
                     None => (stem.to_owned(), format.extension().to_owned()),
                 }
@@ -1073,15 +1189,20 @@ fn server_name(answer: &crate::net::Answer, href: &str) -> Option<String> {
         .or_else(|| href_server_name(href))
 }
 
-/// The compound subtype the href's file name carries for `format`
-/// (`.fb2.zip`, `.fbz`, `.cbt`), in its own spelling — so cap, sniff and
-/// metadata see the extension the bytes came with. A subtype for another
-/// format (a server extension conflicting with the acquisition's) is
-/// none of this format's business.
-fn match_extension(href: &str, format: BookFormat) -> Option<String> {
-    let name = href_server_name(href)?;
-    let (ext, matched) = (crate::library::format::split_name(&name).1, BookFormat::from_path(Path::new(&name))?);
-    (matched == format).then(|| ext.unwrap_or_else(|| format.extension()).to_owned())
+/// The extension the href's file name carries, in its own spelling,
+/// when it validates as a book file — a compound subtype (`.fb2.zip`,
+/// `.fbz`, `.cbt`) whole, and a conflicting one too (the server's word
+/// on its bytes beats the feed's format word, and the titleless
+/// branch's validated name must agree with this one) — else `format`'s
+/// own extension. A non-book href name (`.bin`, no name) is none of
+/// the format's business.
+fn server_extension(href: &str, format: BookFormat) -> String {
+    let Some(name) = href_server_name(href) else { return format.extension().to_owned() };
+    let ext = crate::library::format::split_name(&name).1;
+    match BookFormat::from_path(Path::new(&name)) {
+        Some(_) => ext.unwrap_or_else(|| format.extension()).to_owned(),
+        None => format.extension().to_owned(),
+    }
 }
 
 fn href_server_name(href: &str) -> Option<String> {

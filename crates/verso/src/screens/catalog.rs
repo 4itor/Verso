@@ -644,7 +644,7 @@ impl BookSheet {
         pending_cover: bool,
         l10n: L10n,
     ) -> Self {
-        let state = BookState::from_status(status, catalog_id, &entry.id);
+        let state = BookState::from_status(status, catalog_id, &entry.record_id());
         let mut details = String::new();
         if !entry.authors.is_empty() {
             details.push_str(&l10n.fmt("book-details-author", &[("author", entry.authors.join(", ").into())]));
@@ -1289,7 +1289,7 @@ impl Catalog {
         self.seen_revision = status.revision;
         let l10n = self.store.l10n();
         if let Some(sheet) = &mut self.sheet {
-            let entry_id = sheet.entry.id.clone();
+            let entry_id = sheet.entry.record_id();
             let state = BookState::from_status(&status, &self.catalog_id, &entry_id);
             if sheet.state != state {
                 sheet.set_state(state, &status, t, l10n);
@@ -1315,7 +1315,7 @@ impl Catalog {
             return;
         }
         for (entry, row) in feed.entries.iter().zip(self.list.rows.iter_mut()) {
-            let value = match BookState::from_status(status, &self.catalog_id, &entry.id) {
+            let value = match BookState::from_status(status, &self.catalog_id, &entry.record_id()) {
                 BookState::Available | BookState::Failed(_) | BookState::Gone => None,
                 BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
                 BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
@@ -1371,7 +1371,7 @@ impl Catalog {
             }
             SheetChoice::Cancel => {
                 if let Some(sheet) = &self.sheet {
-                    let key = Key { catalog: self.catalog_id.clone(), entry: sheet.entry.id.clone() };
+                    let key = Key { catalog: self.catalog_id.clone(), entry: sheet.entry.record_id() };
                     self.downloads.cancel(&key);
                 }
                 Action::None
@@ -1390,7 +1390,7 @@ impl Catalog {
         let Some(sheet) = &self.sheet else { return Action::None };
         let t = cx.theme;
         let l10n = cx.l10n;
-        let entry_id = sheet.entry.id.clone();
+        let entry_id = sheet.entry.record_id();
         let status = self.downloads.status();
         let book = status.downloaded_book(&self.catalog_id, &entry_id).cloned().or_else(|| {
             let id = status.book(&self.catalog_id, &entry_id)?;
@@ -1661,7 +1661,7 @@ fn row_for(
             if !sub.is_empty() {
                 row = row.sub(sub);
             }
-            match BookState::from_status(status, catalog_id, &entry.id) {
+            match BookState::from_status(status, catalog_id, &entry.record_id()) {
                 BookState::Available | BookState::Failed(_) | BookState::Gone => {}
                 BookState::InLibrary => {
                     row = row.value(l10n.t("catalog-in-library").into_owned());

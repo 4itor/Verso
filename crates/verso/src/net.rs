@@ -60,6 +60,11 @@ impl Connector<()> for SharedConnector {
     }
 }
 
+/// Test-only hook run between a chunked save's chunk check and its
+/// write (see [`Client::save_chunked`]).
+#[cfg(test)]
+pub(crate) type BeforeWrite = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// A configured HTTP client backed by a pooled `ureq::Agent` per
 /// `(https_only, user_agent)` variant. Responses may arrive compressed (gzip),
 /// except saved files.
@@ -68,6 +73,11 @@ pub struct Client {
     connect: Duration,
     total: Option<Duration>,
     idle: Option<Duration>,
+    /// Test-only: run just before each chunked save writes its chunk,
+    /// between the caller's chunk check and the write, so a test can act
+    /// (a competing reservation) exactly there.
+    #[cfg(test)]
+    before_write: std::sync::Arc<std::sync::Mutex<Option<BeforeWrite>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +187,30 @@ impl Client {
                 ureq::Agent::with_parts(config, SharedConnector(CONNECTOR.clone()), DefaultResolver::default())
             })
             .clone();
-        Self { agent, connect, total, idle }
+        Self {
+            agent,
+            connect,
+            total,
+            idle,
+            #[cfg(test)]
+            before_write: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Test-only: installs the hook [`Client::save_chunked`] runs before
+    /// writing each chunk, between the caller's chunk check and the
+    /// write. Calling it again replaces the hook.
+    #[cfg(test)]
+    pub(crate) fn set_before_write(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        *self.before_write.lock_unpoisoned() = Some(hook);
+    }
+
+    #[cfg(test)]
+    fn run_before_write(&self) {
+        let hook = self.before_write.lock_unpoisoned().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn configure<B>(&self, request: ureq::RequestBuilder<B>, status_as_error: bool) -> ureq::RequestBuilder<B> {
@@ -422,9 +455,11 @@ impl Client {
     /// each chunk before writing it: `chunk` sees the chunk's bytes and
     /// the running total including it, and returns false to stop with
     /// [`SaveError::Stalled`] (the chunk is never written). It may hash
-    /// the bytes and reserve their room there. `progress` then hears the
-    /// total, as in `save_capped_headers`, and false stops with
-    /// [`SaveError::Cancelled`].
+    /// the bytes and reserve their room there; whatever it holds for the
+    /// chunk is released by dropping it, and `progress` runs after the
+    /// write (so a holding caller sees the room become real storage —
+    /// free space then shows the written bytes). `progress` stops with
+    /// [`SaveError::Cancelled`] when it returns false.
     pub fn save_chunked(
         &self,
         url: &str,
@@ -482,6 +517,8 @@ impl Client {
             if !chunk(&buf[..n], next) {
                 return Err(SaveError::Stalled);
             }
+            #[cfg(test)]
+            self.run_before_write();
             file.write_all(&buf[..n]).map_err(SaveError::Io)?;
             length = next;
             if !progress(length) {

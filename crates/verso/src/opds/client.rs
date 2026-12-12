@@ -844,6 +844,13 @@ impl CatalogueClient {
         Self { auth, client: Client::for_downloads(Duration::from_secs(8), Duration::from_secs(30), https_only) }
     }
 
+    /// Test-only: installs the net client's before-write hook (run
+    /// between a chunk check and its write in chunked saves).
+    #[cfg(test)]
+    pub(crate) fn set_before_write(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.client.set_before_write(hook);
+    }
+
     /// GETs `url` (a feed, a description or a cover), following redirects
     /// one hop at a time and answering challenges. Bodies longer than
     /// `limit` are refused. The answer's `final_url` is the last URL.
@@ -999,8 +1006,9 @@ pub fn save_url(
 
 /// Like [`save_url`], but `chunk` is asked about each chunk (its bytes and
 /// the running total including it) before it is written; returning false
-/// stops with [`SaveError::Stalled`], the chunk unwritten. `progress`
-/// then hears each written total, as in `save_url`.
+/// stops with [`SaveError::Stalled`], the chunk unwritten. Whatever
+/// `chunk` holds for the chunk is released by dropping it, and
+/// `progress` then hears each written total, as in `save_url`.
 pub fn save_url_chunked(
     client: &CatalogueClient,
     url: &str,

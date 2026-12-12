@@ -88,6 +88,29 @@ impl Entry {
             EntryKind::Publication { acquisitions } => acquisitions,
         }
     }
+
+    /// The identity downloads are recorded under (`Key::entry`): the
+    /// server's `id` when it gives one, else a stable fallback derived
+    /// from the entry's own link — its first acquisition's href, or a
+    /// section's href — so two books a server leaves id-less never
+    /// share one record (and one book's *Open* never opens another).
+    /// The same href on another page or in another session derives the
+    /// same fallback, which is what makes the record findable again.
+    pub fn record_id(&self) -> String {
+        if !self.id.is_empty() {
+            return self.id.clone();
+        }
+        let link = match &self.kind {
+            EntryKind::Navigation { href } => Some(href.as_str()),
+            EntryKind::Publication { acquisitions } => {
+                acquisitions.first().map(|a| a.href.as_str()).or(self.cover.as_deref())
+            }
+        };
+        match link {
+            Some(href) if !href.is_empty() => format!("{FALLBACK_PREFIX}{href}"),
+            _ => String::new(),
+        }
+    }
 }
 
 /// How to search this catalogue: an Atom template used directly, or an
@@ -116,6 +139,13 @@ pub struct Feed {
     /// (with this note), not an error.
     pub truncated: bool,
 }
+
+/// The prefix of the derived record id for an entry a server leaves
+/// id-less (see [`Entry::record_id`]). Reserved like the downloads
+/// file's hashed-key prefix (a different one): a server id starting
+/// with it is not expected, and the on-disk key space treats the
+/// prefix as opaque either way.
+pub(crate) const FALLBACK_PREFIX: &str = "href:";
 
 /// The most entries one feed carries into the model.
 pub const ENTRY_LIMIT: usize = 500;
@@ -219,6 +249,56 @@ mod tests {
         assert!(words.len() <= 4 && "a éééé b".starts_with(&words));
         assert_eq!(cap_bytes("héllo", 2), "h");
         assert_eq!(cap_bytes("héllo", 3), "hé");
+    }
+
+    #[test]
+    fn a_missing_id_derives_a_stable_fallback_from_the_link() {
+        let book = |id: &str, href: &str| Entry {
+            id: id.to_owned(),
+            title: "T".into(),
+            authors: vec![],
+            summary: None,
+            series: None,
+            language: None,
+            cover: None,
+            thumbnail: None,
+            kind: EntryKind::Publication {
+                acquisitions: vec![Acquisition {
+                    href: href.to_owned(),
+                    format: Some(BookFormat::Epub),
+                    length: None,
+                    access: Access::Free,
+                    title: None,
+                }],
+            },
+        };
+        // A server id stands as it is.
+        assert_eq!(book("urn:1", "http://h/a.epub").record_id(), "urn:1");
+        // Id-less books derive from their own acquisition link: two
+        // different books never share a record, and the same book
+        // derives the same fallback on another page or session.
+        let first = book("", "http://h/a.epub");
+        let second = book("", "http://h/b.epub");
+        assert_eq!(first.record_id(), "href:http://h/a.epub");
+        assert_eq!(second.record_id(), "href:http://h/b.epub");
+        assert_ne!(first.record_id(), second.record_id());
+        assert_eq!(first.record_id(), first.record_id());
+        // A section derives from its href; a publication with no file
+        // and no cover has no link to derive from (empty, as before).
+        let section = Entry {
+            id: String::new(),
+            title: "S".into(),
+            authors: vec![],
+            summary: None,
+            series: None,
+            language: None,
+            cover: None,
+            thumbnail: None,
+            kind: EntryKind::Navigation { href: "http://h/section".into() },
+        };
+        assert_eq!(section.record_id(), "href:http://h/section");
+        let bare = Entry { kind: EntryKind::Publication { acquisitions: vec![] }, ..book("", "") };
+        assert_eq!(bare.record_id(), "");
     }
 
     #[test]
