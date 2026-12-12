@@ -185,12 +185,12 @@ impl Job {
 }
 
 impl Service {
-    fn new(keeper: Arc<Keeper>, catalog: &SavedCatalog) -> Arc<Self> {
+    fn new(store: &Store, catalog: &SavedCatalog) -> Arc<Self> {
         Self::with(
-            keeper,
+            store.wifi(),
             Box::new(crate::platform::wifi::link),
             WIFI_WAIT,
-            Arc::new(Auth::new(&catalog.url, catalog.username.clone(), catalog.password.clone())),
+            store.catalog_auth(catalog),
             catalog.url.clone(),
         )
     }
@@ -201,14 +201,9 @@ impl Service {
         link: Box<dyn Fn() -> anyhow::Result<Link> + Send + Sync>,
         wait: Duration,
         catalog: &SavedCatalog,
+        auth: Arc<Auth>,
     ) -> Arc<Self> {
-        Self::with(
-            keeper,
-            link,
-            wait,
-            Arc::new(Auth::new(&catalog.url, catalog.username.clone(), catalog.password.clone())),
-            catalog.url.clone(),
-        )
+        Self::with(keeper, link, wait, auth, catalog.url.clone())
     }
 
     fn with(
@@ -489,7 +484,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(t: &Theme, screen: Rect, store: Store, waker: Waker, catalog: SavedCatalog) -> Self {
-        let service = Service::new(store.wifi(), &catalog);
+        let service = Service::new(&store, &catalog);
         Self::with_service(t, screen, store, waker, service, catalog)
     }
 

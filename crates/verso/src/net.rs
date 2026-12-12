@@ -134,6 +134,9 @@ pub enum SaveError {
     /// Writing the file failed.
     Io(std::io::Error),
     Cancelled,
+    /// The caller's chunk check refused a chunk before it was written
+    /// (no room beside the reserve, in `opds::downloads`).
+    Stalled,
 }
 
 impl Client {
@@ -414,6 +417,82 @@ impl Client {
         saved.body = Vec::new();
         Ok(saved)
     }
+
+    /// Saves `url` like [`Client::save_capped_headers`], but asks about
+    /// each chunk before writing it: `chunk` sees the chunk's bytes and
+    /// the running total including it, and returns false to stop with
+    /// [`SaveError::Stalled`] (the chunk is never written). It may hash
+    /// the bytes and reserve their room there. `progress` then hears the
+    /// total, as in `save_capped_headers`, and false stops with
+    /// [`SaveError::Cancelled`].
+    pub fn save_chunked(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        path: &Path,
+        cap: u64,
+        chunk: &mut dyn FnMut(&[u8], u64) -> bool,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Answer, SaveError> {
+        let call = || {
+            let mut request = self.configure(self.agent.get(url), false).header("Accept-Encoding", "identity");
+            request = request.config().max_redirects(0).build();
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.call()
+        };
+        let result = call_get_with_retry(call);
+        let mut response = match result {
+            Ok(r) => r,
+            Err(e) => return Err(SaveError::Fetch(classify(e, cap))),
+        };
+        let status = response.status().as_u16();
+        if status != 200 {
+            // A 401 (or any other status) answers with its headers; the file
+            // is left alone. The body is not read.
+            return Ok(answer_head(&response, status));
+        }
+        // A stated length over the cap stops before the file is touched;
+        // without one, the body's limit stops it mid-stream.
+        if let Some(len) = header(response.headers(), "content-length").and_then(|v| v.parse::<u64>().ok())
+            && len > cap
+        {
+            return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
+        }
+        let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(path).map_err(SaveError::Io)?;
+        // The body's own limit stops an unstated (chunked) length at the cap
+        // mid-stream; the bytes past it are never read, and the part file the
+        // caller owns is left for its failure path to delete.
+        let mut body = response.body_mut().with_config().limit(cap).reader();
+        let mut buf = vec![0; 64 * 1024];
+        let mut length: u64 = 0;
+        loop {
+            let n = match body.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => return Err(SaveError::Fetch(classify(ureq::Error::from(e), cap))),
+            };
+            if n == 0 {
+                break;
+            }
+            let next = length + n as u64;
+            if next > cap {
+                return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
+            }
+            if !chunk(&buf[..n], next) {
+                return Err(SaveError::Stalled);
+            }
+            file.write_all(&buf[..n]).map_err(SaveError::Io)?;
+            length = next;
+            if !progress(length) {
+                return Err(SaveError::Cancelled);
+            }
+        }
+        file.sync_all().map_err(SaveError::Io)?;
+        let mut saved = answer_head(&response, status);
+        saved.body = Vec::new();
+        Ok(saved)
+    }
 }
 
 /// Retries a GET once when the connection fails before any response arrives
@@ -545,6 +624,36 @@ pub(crate) mod tests {
         Answer(u16, String, Vec<u8>),
         /// Like `Ok`, but chunked: no `Content-Length` to stop on early.
         Chunked(Vec<u8>),
+        /// Sends headers and the first `to` bytes (as one chunk), then
+        /// waits on the gate before sending the rest: a test can act
+        /// while the body is mid-stream.
+        Gated(Vec<u8>, usize, Arc<Gate>),
+    }
+
+    /// A one-shot gate for a [`Reply::Gated`]: `wait` blocks until
+    /// `open` is called.
+    pub(crate) struct Gate {
+        open: std::sync::Mutex<bool>,
+        cond: std::sync::Condvar,
+    }
+
+    impl Gate {
+        pub(crate) fn new() -> Arc<Self> {
+            Arc::new(Self { open: Mutex::new(false), cond: std::sync::Condvar::new() })
+        }
+
+        pub(crate) fn wait(&self) {
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.cond.wait(open).unwrap();
+            }
+        }
+
+        pub(crate) fn open(&self) {
+            let mut open = self.open.lock().unwrap();
+            *open = true;
+            self.cond.notify_all();
+        }
     }
 
     /// A request as the test server got it.
@@ -689,6 +798,19 @@ pub(crate) mod tests {
                         .collect::<Result<Vec<_>, _>>()
                         .and_then(|_| stream.write_all(b"0\r\n\r\n"))
                 }),
+            Reply::Gated(body, to, gate) => {
+                let first = &body[..to.min(body.len())];
+                let rest = &body[first.len()..];
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                    .and_then(|()| stream.write_all(format!("{:x}\r\n", first.len()).as_bytes()))
+                    .and_then(|()| stream.write_all(first))
+                    .and_then(|()| stream.write_all(b"\r\n"))
+                    .map(|()| gate.wait())
+                    .and_then(|()| stream.write_all(format!("{:x}\r\n", rest.len()).as_bytes()))
+                    .and_then(|()| stream.write_all(rest))
+                    .and_then(|()| stream.write_all(b"\r\n0\r\n\r\n"))
+            }
             Reply::Gzip(body) => {
                 let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
                 encoder.write_all(&body).unwrap();

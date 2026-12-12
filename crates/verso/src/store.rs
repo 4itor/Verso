@@ -47,6 +47,12 @@ pub(crate) use settings::{DEFAULT_PAGE_FLASH, LEGACY_DRAWER_TILES};
 use settings::{normalize_settings, read_settings};
 use std::path::{Path, PathBuf};
 
+/// One catalogue's shared login, by catalogue id, with the address and
+/// credentials it was built from (an edit rebuilds it): the scheme and
+/// Digest nonce a fetch remembers carry over to a download, and back.
+type CatalogAuths =
+    std::collections::HashMap<String, (String, String, String, std::sync::Arc<crate::opds::client::Auth>)>;
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -266,6 +272,9 @@ pub struct Store {
     /// Counts catalogue saves through this store and its clones, like
     /// `settings_saves`.
     catalog_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// One login per catalogue (see [`CatalogAuths`]), shared by its
+    /// fetch threads and the download thread. Owned through `catalog_auth`.
+    catalog_auths: std::sync::Arc<std::sync::Mutex<CatalogAuths>>,
     /// Counts external book-state writes through this store and its clones, so
     /// the position writer knows when to re-read its cached `BookState`.
     book_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -357,6 +366,7 @@ impl Store {
             settings_write: Default::default(),
             catalogs_cache: Default::default(),
             catalogs_write: Default::default(),
+            catalog_auths: Default::default(),
             catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),
@@ -1039,6 +1049,25 @@ impl Store {
     pub fn catalog_downloads(&self) -> std::sync::Arc<crate::opds::downloads::Downloads> {
         self.catalog_downloads.get_or_init(|| crate::opds::downloads::Downloads::new(self)).clone()
     }
+    /// The shared login for `catalog` (by its id, address and credentials):
+    /// its fetch threads and the download thread answer challenges on this
+    /// one [`Auth`](crate::opds::client::Auth), so a scheme learned by one
+    /// is remembered by the others. An edit to the address or credentials
+    /// rebuilds it; until a login is remembered it is anonymous in effect.
+    pub fn catalog_auth(&self, catalog: &Catalog) -> std::sync::Arc<crate::opds::client::Auth> {
+        let mut auths = self.catalog_auths.lock_unpoisoned();
+        let built = (catalog.url.clone(), catalog.username.clone(), catalog.password.clone());
+        match auths.get(&catalog.id) {
+            Some((url, username, password, auth)) if (url, username, password) == (&built.0, &built.1, &built.2) => {
+                auth.clone()
+            }
+            _ => {
+                let auth = std::sync::Arc::new(crate::opds::client::Auth::for_catalog(catalog));
+                auths.insert(catalog.id.clone(), (built.0, built.1, built.2, auth.clone()));
+                auth
+            }
+        }
+    }
     pub fn updates(&self) -> std::sync::Arc<crate::update::Updates> {
         self.updates
             .get_or_init(|| {
@@ -1160,6 +1189,7 @@ impl Store {
             settings_write: Default::default(),
             catalogs_cache: Default::default(),
             catalogs_write: Default::default(),
+            catalog_auths: Default::default(),
             catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),

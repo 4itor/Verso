@@ -18,7 +18,7 @@
 //! [`RECORDS_LIMIT`] downloads, and [`Downloads::prune_catalog`] drops a
 //! removed catalogue's entries. Downloads take no awake guard and hold
 //! Wi-Fi only through `reach` for the transfer itself.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Instant;
 
-use super::client::{Auth, CatalogueClient, ClientError, content_disposition_filename, log_host, save_url};
+use super::client::{CatalogueClient, ClientError, content_disposition_filename, log_host, save_url_chunked};
 use super::feed::{Acquisition, Entry};
 use crate::library::format::BookFormat;
 use crate::library::{LibraryIndex, intake};
@@ -88,6 +88,21 @@ impl Download {
 pub struct Key {
     pub catalog: String,
     pub entry: String,
+}
+
+/// One queued download's identity, unique per [`Downloads::download`]
+/// call. A cancel removes the queued job itself, so a retry queued
+/// afterwards — same entry, another format — can never be stolen by the
+/// old job still sitting in the thread's channel. Equality is the id
+/// only: two jobs for one entry are never equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct JobId(u64);
+
+/// A job waiting its turn: its identity and what to download.
+#[derive(Clone)]
+struct QueuedJob {
+    id: JobId,
+    job: Download,
 }
 
 /// Why a download didn't finish. `Debug` and [`kind`](Self::kind) name
@@ -185,6 +200,9 @@ fn from_client(e: ClientError) -> DownloadError {
         ClientError::Status(code) => DownloadError::Status(code),
         ClientError::Fetch(e) => DownloadError::Fetch(e),
         ClientError::Save(SaveError::Cancelled) => DownloadError::Cancelled,
+        // The chunk check stopped the save: no room beside the reserve
+        // (its `stalled` flag distinguishes a cancel from a full storage).
+        ClientError::Save(SaveError::Stalled) => DownloadError::SpaceFull,
         ClientError::Save(SaveError::Fetch(FetchError::TooLarge(_))) => DownloadError::TooLarge,
         ClientError::Save(SaveError::Fetch(e)) => DownloadError::Fetch(e),
         ClientError::Save(SaveError::Io(e)) => DownloadError::Io(e.to_string()),
@@ -289,6 +307,11 @@ struct State {
     waker: Option<Waker>,
     /// Paces the running job's progress.
     pacer: Pacer,
+    /// Jobs waiting their turn, in order. The queue itself (not the
+    /// thread's channel) is what cancel removes from.
+    queue: VecDeque<QueuedJob>,
+    /// The next [`JobId`]; hands out identities monotonic per queueing.
+    next_job: u64,
 }
 
 /// Book downloads from catalogues, shared by the catalogue page and the
@@ -301,7 +324,7 @@ pub struct Downloads {
     cancel: AtomicBool,
     state: Mutex<State>,
     #[allow(dead_code)] // written by `queue`; held to keep the thread's channel open
-    jobs: Mutex<Option<mpsc::Sender<Download>>>,
+    jobs: Mutex<Option<mpsc::Sender<QueuedJob>>>,
     /// Serializes `catalog-downloads.json` snapshots and writes, so a
     /// prune racing a finished download never writes a stale file over
     /// a newer one.
@@ -328,6 +351,8 @@ impl Downloads {
                 loaded: false,
                 waker: None,
                 pacer: Pacer::default(),
+                queue: VecDeque::new(),
+                next_job: 1,
             }),
             jobs: Mutex::new(None),
             records_write: Mutex::new(()),
@@ -351,50 +376,59 @@ impl Downloads {
     /// queued or running.
     #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn download(self: &Arc<Self>, job: Download, waker: &Waker) {
-        if self.enqueue(&job) {
-            self.queue(job, waker);
+        if let Some(queued) = self.enqueue(job) {
+            self.queue(queued, waker);
         }
     }
 
-    /// Stops `key`'s job: a queued one never starts, a running one stops
-    /// at its next chunk (its part file is deleted).
+    /// Stops `key`'s job: a queued one is removed from the queue itself
+    /// and never starts, a running one stops at its next chunk (its part
+    /// file is deleted). Its failure entry goes with it.
     pub fn cancel(&self, key: &Key) {
         let mut state = self.lock();
+        state.queue.retain(|q| q.job.key() != *key);
         state.status.queued.retain(|q| q != key);
+        state.status.failed.retain(|(f, _)| f != key);
         if state.status.working.as_ref().is_some_and(|(working, _)| working == key) {
             self.cancel.store(true, Ordering::Relaxed);
         }
         state.status.revision += 1;
     }
 
-    /// Adds `job` to the queue unless it's already there or running,
-    /// clearing its last failure.
-    fn enqueue(&self, job: &Download) -> bool {
+    /// Adds `job` to the queue unless its entry is already queued or
+    /// running, clearing its last failure, and hands back the queued job
+    /// (with its identity) to send to the thread.
+    fn enqueue(&self, job: Download) -> Option<QueuedJob> {
         let key = job.key();
         let mut state = self.lock();
-        let status = &mut state.status;
-        if status.queued.contains(&key) || status.working.as_ref().is_some_and(|(w, _)| w == &key) {
-            return false;
+        if state.queue.iter().any(|q| q.job.key() == key)
+            || state.status.working.as_ref().is_some_and(|(w, _)| w == &key)
+        {
+            return None;
         }
-        status.queued.push(key.clone());
-        status.failed.retain(|(f, _)| f != &key);
-        status.revision += 1;
-        true
+        let id = JobId(state.next_job);
+        state.next_job = state.next_job.saturating_add(1).max(1);
+        let queued = QueuedJob { id, job };
+        state.queue.push_back(queued.clone());
+        state.status.queued.push(key.clone());
+        state.status.failed.retain(|(f, _)| f != &key);
+        state.status.revision += 1;
+        Some(queued)
     }
 
     /// Sends a job to the thread, starting it on first use. It holds only
     /// a weak reference, and ends when `Downloads` is dropped.
     #[allow(dead_code)] // reached through `download` (Phase 10)
-    fn queue(self: &Arc<Self>, job: Download, waker: &Waker) {
+    fn queue(self: &Arc<Self>, queued: QueuedJob, waker: &Waker) {
         self.lock().waker = Some(waker.clone());
         let mut jobs = self.jobs.lock_unpoisoned();
         if jobs.is_none() {
-            let (tx, rx) = mpsc::channel::<Download>();
+            let (tx, rx) = mpsc::channel::<QueuedJob>();
             let this = Arc::downgrade(self);
             let spawned = std::thread::Builder::new().name("verso-opds-download".into()).spawn(move || {
-                for job in rx {
+                for queued in rx {
                     let Some(this) = Weak::upgrade(&this) else { break };
-                    this.run(&job);
+                    this.run(&queued);
                 }
             });
             match spawned {
@@ -404,8 +438,9 @@ impl Downloads {
                     // Undo what asking for the job set, or it would block
                     // every later try this session.
                     drop(jobs);
-                    let key = job.key();
+                    let key = queued.job.key();
                     let mut state = self.lock();
+                    state.queue.retain(|q| q.id != queued.id);
                     state.status.queued.retain(|q| q != &key);
                     state.status.failed.push((key, DownloadError::Io("could not start the download thread".into())));
                     state.status.revision += 1;
@@ -414,7 +449,7 @@ impl Downloads {
             }
         }
         if let Some(tx) = jobs.as_ref() {
-            let _ = tx.send(job);
+            let _ = tx.send(queued);
         }
     }
 
@@ -426,15 +461,19 @@ impl Downloads {
         }
     }
 
-    /// Runs one job on this thread and publishes how it ended.
-    pub(crate) fn run(&self, job: &Download) {
+    /// Runs one job on this thread and publishes how it ended. A job
+    /// cancelled while queued was removed from the queue, so the copy
+    /// still sitting in the channel is skipped here by identity — a
+    /// retry queued since (same entry, another format) is never stolen.
+    fn run(&self, queued: &QueuedJob) {
         self.load();
+        let job = &queued.job;
         let key = job.key();
         {
             let mut state = self.lock();
-            // Cancelled while queued.
-            let Some(at) = state.status.queued.iter().position(|q| q == &key) else { return };
-            state.status.queued.remove(at);
+            let Some(at) = state.queue.iter().position(|q| q.id == queued.id) else { return };
+            state.queue.remove(at);
+            state.status.queued.retain(|q| q != &key);
             state.status.working = Some((key.clone(), Step::Preparing));
             state.status.revision += 1;
             self.cancel.store(false, Ordering::Relaxed);
@@ -495,39 +534,67 @@ impl Downloads {
         log::info!("catalogue download at {}", log_host(&catalog.url));
 
         // The shared reservation: with a stated length it holds the whole
-        // book against uploads; without one it holds nothing up front,
-        // and each chunk rechecks that the 50 MB reserve still stands
-        // (below), since the cap alone would refuse books a small
-        // storage could hold.
-        let mut reserved =
-            self.store.space().reserve(&dir, job.acquisition.length.unwrap_or(0)).map_err(from_intake)?;
+        // book against uploads. Each chunk then reserves the rest of its
+        // room before it is written (below) — a server that underreports
+        // the length, or an unknown one, spends only what the shared
+        // reserve allows, never past it.
+        let reserved = std::rc::Rc::new(std::cell::RefCell::new(
+            self.store.space().reserve(&dir, job.acquisition.length.unwrap_or(0)).map_err(from_intake)?,
+        ));
         intake::sweep_stale_parts(&dir);
         let mut part = intake::create_part(&dir, intake::UPLOAD_PART).map_err(|e| DownloadError::Io(e.to_string()))?;
-        let client = CatalogueClient::for_downloads(
-            &catalog.url,
-            Arc::new(Auth::new(&catalog.url, catalog.username.clone(), catalog.password.clone())),
-        );
-        let total = job.acquisition.length.unwrap_or(cap);
-        let unknown = job.acquisition.length.is_none();
+        // The catalogue's shared login, learned by fetches and downloads
+        // alike (the plan's one `Auth` per catalogue).
+        let client = CatalogueClient::for_downloads(&catalog.url, self.store.catalog_auth(&catalog));
+        // Progress never exceeds the stated total, so the pacer (which
+        // wakes at `done >= total`) cannot storm when a server sends more
+        // than it declared; past it the shown total is the cap.
+        let total = job.acquisition.length.unwrap_or(cap).min(cap);
         let space = self.store.space();
-        let space_failed = AtomicBool::new(false);
-        let mut last = 0u64;
-        let saved = save_url(&client, &job.acquisition.href, part.path(), cap, &mut |done| {
-            if done > last {
-                reserved.wrote(done - last);
-                last = done;
-            }
-            if unknown && space.check(&dir, 0).is_err() {
-                space_failed.store(true, Ordering::Relaxed);
-                return false;
-            }
-            self.step(&key, Step::Downloading { done, total }).is_ok()
-        });
-        if space_failed.load(Ordering::Relaxed) {
+        // One tracker behind a pointer: the chunk check reads it (how
+        // much is written, how much is held) and the progress callback
+        // advances it, in that order, for every chunk.
+        let seen = std::cell::Cell::new(0u64);
+        let mut hasher = intake::Hasher::new();
+        let mut stalled = false;
+        let mut refused_cancel = false;
+        let saved = save_url_chunked(
+            &client,
+            &job.acquisition.href,
+            part.path(),
+            cap,
+            &mut |bytes, done| {
+                if self.cancel.load(Ordering::Relaxed) {
+                    refused_cancel = true;
+                    return false;
+                }
+                // Reserve this chunk's room before it reaches storage:
+                // past the stated length `reserved` holds nothing, so the
+                // shared reserve alone decides.
+                let ahead = (done - seen.get()).saturating_sub(reserved.borrow().pending());
+                if ahead > 0 && space.reserve(&dir, ahead).is_err() {
+                    stalled = true;
+                    return false;
+                }
+                hasher.update(bytes);
+                true
+            },
+            &mut |done| {
+                if done > seen.get() {
+                    reserved.borrow_mut().wrote(done - seen.get());
+                    seen.set(done);
+                }
+                self.step(&key, Step::Downloading { done: done.min(total), total }).is_ok()
+            },
+        );
+        if stalled && !refused_cancel && !self.cancel.load(Ordering::Relaxed) {
             return Err(DownloadError::SpaceFull);
         }
+        if refused_cancel {
+            return Err(DownloadError::Cancelled);
+        }
         let answer = saved.map_err(from_client)?;
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Relaxed) || !part.cancelled_before_rename() {
             return Err(DownloadError::Cancelled);
         }
         self.step(&key, Step::Finishing)?;
@@ -535,8 +602,11 @@ impl Downloads {
 
         let name = build_name(job, format, server_name(&answer, &job.acquisition.href))?;
         if format == BookFormat::Text {
-            let size = std::fs::metadata(part.path()).map_or(0, |m| m.len());
-            intake::text_shown(&self.store.settings().text_files(), &name, size).map_err(DownloadError::HiddenText)?;
+            intake::text_shown(&self.store.settings().text_files(), &name, seen.get())
+                .map_err(DownloadError::HiddenText)?;
+        }
+        if self.cancel.load(Ordering::Relaxed) || !part.cancelled_before_rename() {
+            return Err(DownloadError::Cancelled);
         }
         // Intake's sniff has the last word on the bytes, then its
         // metadata reader — the same checks an upload gets. A failure
@@ -544,9 +614,11 @@ impl Downloads {
         let first = read_head(part.path())?;
         intake::sniff(format, &name, &first).map_err(from_intake)?;
         let metadata = intake::read_book_metadata(part.path(), format).map_err(from_intake)?;
-        // `save_url` streamed the bytes itself, so the fingerprint
-        // (which uploads hash as they receive) is read back here.
-        let fingerprint = hash_file(part.path())?;
+        if self.cancel.load(Ordering::Relaxed) || !part.cancelled_before_rename() {
+            return Err(DownloadError::Cancelled);
+        }
+        // The fingerprint was hashed as the chunks streamed in.
+        let fingerprint = hasher.finish();
         let target = intake::finish_book_part(&mut part, &dir, &name).map_err(|e| DownloadError::Io(e.to_string()))?;
         // Past the rename the book is on storage either way. Live data
         // edited while it streamed (so adding it would save over the
@@ -752,7 +824,9 @@ fn build_name(job: &Download, format: BookFormat, server: Option<String>) -> Res
             stem.push_str(" - ");
             stem.push_str(&job.authors.join(", "));
         }
-        (stem, format.extension().to_owned())
+        // The compound subtype the acquisition URL carries (`.fb2.zip`,
+        // `.fbz`, `.cbt`) stands; a conflicting one is the format's.
+        (stem, match_extension(&job.acquisition.href, format).unwrap_or_else(|| format.extension().to_owned()))
     } else {
         match server {
             Some(name) => {
@@ -800,6 +874,17 @@ fn server_name(answer: &crate::net::Answer, href: &str) -> Option<String> {
         .or_else(|| href_server_name(href))
 }
 
+/// The compound subtype the href's file name carries for `format`
+/// (`.fb2.zip`, `.fbz`, `.cbt`), in its own spelling — so cap, sniff and
+/// metadata see the extension the bytes came with. A subtype for another
+/// format (a server extension conflicting with the acquisition's) is
+/// none of this format's business.
+fn match_extension(href: &str, format: BookFormat) -> Option<String> {
+    let name = href_server_name(href)?;
+    let (ext, matched) = (crate::library::format::split_name(&name).1, BookFormat::from_path(Path::new(&name))?);
+    (matched == format).then(|| ext.unwrap_or_else(|| format.extension()).to_owned())
+}
+
 fn href_server_name(href: &str) -> Option<String> {
     let path = href.split(['?', '#']).next().unwrap_or(href);
     let last = path.rsplit('/').next().filter(|s| !s.is_empty())?;
@@ -828,21 +913,6 @@ fn read_head(path: &Path) -> Result<Vec<u8>, DownloadError> {
     let mut buf = Vec::new();
     file.take(64 * 1024).read_to_end(&mut buf).map_err(io_string)?;
     Ok(buf)
-}
-
-/// The part file's SHA-256 fingerprint, as uploads compute streaming.
-fn hash_file(path: &Path) -> Result<String, DownloadError> {
-    let mut file = File::open(path).map_err(io_string)?;
-    let mut hasher = intake::Hasher::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(io_string)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher.finish())
 }
 
 #[cfg(test)]

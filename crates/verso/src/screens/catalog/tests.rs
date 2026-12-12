@@ -68,6 +68,7 @@ fn open(_server: &Server, catalog: &SavedCatalog, connects: bool, offline: bool)
         }),
         Duration::from_millis(50),
         catalog,
+        store.catalog_auth(catalog),
     );
     let t = Theme::for_dpi(300);
     let waker = crate::platform::Waker::new(|| {});

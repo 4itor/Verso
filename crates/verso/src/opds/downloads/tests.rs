@@ -3,7 +3,7 @@
 use super::*;
 use crate::library::format::BookFormat;
 use crate::library::intake::FREE_SPACE_RESERVE;
-use crate::net::tests::{Reply as Serve, Server};
+use crate::net::tests::{Gate, Reply as Serve, Server};
 use crate::opds::feed::{Access, Acquisition};
 use crate::platform::Waker;
 use crate::store::Catalog;
@@ -86,8 +86,8 @@ impl Bench {
 
     /// Runs one job on this thread, as the download thread would.
     fn run(&self, job: &Download) -> Result<(), DownloadError> {
-        assert!(self.downloads.enqueue(job));
-        self.downloads.run(job);
+        let queued = self.downloads.enqueue(job.clone()).expect("the job queued");
+        self.downloads.run(&queued);
         let status = self.downloads.status();
         assert_eq!((status.working, status.queued.len()), (None, 0));
         let key = job.key();
@@ -168,12 +168,13 @@ fn failures_delete_the_part() {
     assert!(b.parts().is_empty(), "sniff failure deletes the part");
     assert!(b.library_books().is_empty());
 
-    // A format cap mid-stream: Markdown's cap, hit while streaming with
-    // no stated length (the server streams past it).
+    // A format cap mid-stream, for real: Markdown's cap, hit while
+    // streaming a chunked body with no stated length (there is no
+    // Content-Length to stop on early).
     let big = vec![b'a'; crate::markdown::MAX_BYTES + 64 * 1024];
     let mut md = acquisition(&b.server.url("/big.md"), Some(BookFormat::Markdown));
     md.length = None;
-    b.serve_book("/big.md", Serve::Ok(big));
+    b.serve_book("/big.md", Serve::Chunked(big));
     let job = Download {
         catalog: "cat1".into(),
         entry: "cap".into(),
@@ -202,9 +203,9 @@ fn failures_delete_the_part() {
     // Cancel while queued: the job never starts, nothing is fetched,
     // and a cancel is not recorded as a failure.
     let job = b.job("cancel", "Cancelled", &[], None);
-    assert!(b.downloads.enqueue(&job));
+    let queued = b.downloads.enqueue(job.clone()).expect("the job queued");
     b.downloads.cancel(&job.key());
-    b.downloads.run(&job);
+    b.downloads.run(&queued);
     let status = b.downloads.status();
     assert_eq!(status.working, None);
     assert!(status.queued.is_empty(), "the cancelled job left the queue");
@@ -278,7 +279,8 @@ fn records_are_capped_survive_a_restart_and_prune_with_their_catalogue() {
 
     // Survives a restart: a new service over the same store reads the map.
     let restarted = Bench::service(&b.store, &b.server, &b.free);
-    restarted.run(&job.clone());
+    let restarted_queued = restarted.enqueue(job.clone()).expect("the job queued");
+    restarted.run(&restarted_queued);
     let status = restarted.status();
     assert!(status.book("cat1", "e1").is_some(), "the record survived");
 
@@ -310,18 +312,18 @@ fn jobs_run_one_at_a_time() {
     b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
     let first = b.job("e1", "First", &[], Some(EPUB.len() as u64));
     let second = b.job("e2", "Second", &[], Some(EPUB.len() as u64));
-    assert!(b.downloads.enqueue(&first));
-    assert!(b.downloads.enqueue(&second));
+    let first_queued = b.downloads.enqueue(first.clone()).expect("the first job queued");
+    let second_queued = b.downloads.enqueue(second.clone()).expect("the second job queued");
     // A duplicate is refused while queued.
-    assert!(!b.downloads.enqueue(&first));
+    assert!(b.downloads.enqueue(first.clone()).is_none());
     let _waker = Waker::new(|| {});
     // Both wait in order; only one runs at a time.
     let status = b.downloads.status();
     assert_eq!(status.queued.len(), 2);
     assert_eq!(status.queued[0].entry, "e1");
     assert_eq!(status.queued[1].entry, "e2");
-    b.downloads.run(&first);
-    b.downloads.run(&second);
+    b.downloads.run(&first_queued);
+    b.downloads.run(&second_queued);
     let status = b.downloads.status();
     assert!(status.working.is_none() && status.queued.is_empty());
     assert_eq!(status.book("cat1", "e1").is_some(), status.book("cat1", "e2").is_some());
@@ -356,8 +358,8 @@ fn a_download_without_a_worker_stays_for_the_next_scan() {
         authors: vec![],
         acquisition: acq,
     };
-    assert!(downloads.enqueue(&job));
-    downloads.run(&job);
+    let queued = downloads.enqueue(job.clone()).expect("the job queued");
+    downloads.run(&queued);
     assert!(library.join("No Worker.epub").exists(), "the file stays on disk");
     assert!(downloads.status().book("cat1", "e1").is_none(), "unrecorded while no worker runs");
     // The next scan (a worker's first) picks it up.
@@ -377,4 +379,241 @@ fn a_download_without_a_worker_stays_for_the_next_scan() {
     let books = store.library().books;
     assert_eq!(books.len(), 1);
     assert_eq!(books[0].metadata.title, EPUB_TITLE);
+}
+
+#[test]
+fn a_real_download_cancelled_while_queued_never_steals_a_retry() {
+    // The real `download()` worker serializes jobs on its channel. A job
+    // cancelled while queued behind a gated one is removed from the
+    // queue itself, so the stale copy in the channel cannot run as the
+    // retry queued behind it (same entry, another format).
+    let b = Bench::new();
+    let gate = Gate::new();
+    b.serve_book("/book.epub", Serve::Gated(EPUB.to_vec(), 512, gate.clone()));
+    let blocker = b.job("blocker", "Blocker", &[], Some(EPUB.len() as u64));
+
+    let waker = Waker::new(|| {});
+    b.downloads.download(blocker, &waker);
+    // Wait until the gated first response is streaming.
+    let started = std::time::Instant::now();
+    loop {
+        let status = b.downloads.status();
+        if status.working.is_some()
+            && status.working.as_ref().is_some_and(|(_, s)| matches!(s, Step::Downloading { .. }))
+        {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the gated download never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Queue the entry's epub job, cancel it, then retry the same entry
+    // as another format (a TXT here: its failure is the observable).
+    let epub_job = b.job("e1", "Same Entry", &["Author"], Some(EPUB.len() as u64));
+    let key = epub_job.key();
+    b.downloads.download(epub_job, &waker);
+    b.downloads.cancel(&key);
+    let mut txt = acquisition(&b.server.url("/book.txt"), Some(BookFormat::Text));
+    txt.length = Some(60);
+    b.serve_book("/book.txt", Serve::Ok(vec![b'x'; 60]));
+    let txt_job = Download {
+        catalog: "cat1".into(),
+        entry: "e1".into(),
+        title: "Same Entry".into(),
+        authors: vec!["Author".into()],
+        acquisition: txt,
+    };
+    b.downloads.download(txt_job, &waker);
+    gate.open();
+    // Let the worker drain: the blocker finishes, the cancelled epub
+    // skips, the txt retry fails as a hidden txt (60 bytes, under the
+    // text-files rule's floor) — the epub never returns.
+    let started = std::time::Instant::now();
+    loop {
+        let status = b.downloads.status();
+        if status.working.is_none() && status.queued.is_empty() && status.failed.iter().any(|(f, _)| f == &key) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the queue never drained: {status:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = b.downloads.status();
+    assert_eq!(
+        status.failed.iter().find(|(f, _)| f == &key).map(|(_, e)| e.clone()),
+        Some(DownloadError::HiddenText(
+            "Text files under 50 KB are hidden. Change this in Settings → Library → Text files.".into()
+        )),
+        "the retry ran as the txt job, not the cancelled epub"
+    );
+    assert!(!b.book_path("Same Entry - Author.epub").exists(), "the cancelled epub never ran");
+    assert!(b.book_path("Blocker.epub").exists(), "the gated download finished");
+}
+
+#[test]
+fn cancelling_midstream_after_actual_part_bytes_is_cancelled_and_cleaned() {
+    // A cancel while the gated body is paused, after actual part bytes
+    // arrived, reports Cancelled (not a fetch or space word) and the
+    // part is deleted.
+    let b = Bench::new();
+    let gate = Gate::new();
+    b.serve_book("/book.epub", Serve::Gated(EPUB.to_vec(), 512, gate.clone()));
+    let job = b.job("mid", "Midstream", &[], Some(EPUB.len() as u64));
+    let key = job.key();
+    let downloads = b.downloads.clone();
+    let waker = Waker::new(|| {});
+    downloads.download(job, &waker);
+    // Wait until actual bytes are on the part file (the write is
+    // buffered only by the OS page cache, so the size shows at once).
+    let started = std::time::Instant::now();
+    loop {
+        let arrived = b
+            .parts()
+            .iter()
+            .any(|name| std::fs::metadata(b.root.join("library").join(name)).is_ok_and(|m| m.len() >= 512));
+        if arrived {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "no part bytes arrived; parts={:?} status={:?}",
+            b.parts(),
+            downloads.status().working
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    downloads.cancel(&key);
+    gate.open();
+    let started = std::time::Instant::now();
+    loop {
+        let status = downloads.status();
+        if status.working.is_none() && status.queued.is_empty() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the cancelled download never stopped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = downloads.status();
+    assert!(
+        status.failed.iter().find(|(f, _)| f == &key).is_none()
+            || matches!(status.failed.iter().find(|(f, _)| f == &key).map(|(_, e)| e), Some(DownloadError::Cancelled)),
+        "a cancel mid-stream reports Cancelled: {status:?}"
+    );
+    assert!(b.parts().is_empty(), "the cancelled part was deleted");
+    assert!(b.library_books().is_empty());
+}
+
+#[test]
+fn an_underreported_length_is_reserved_before_each_chunk() {
+    // The feed declares 1 byte; the server sends a whole book. The
+    // excess over the declared length is reserved before each chunk is
+    // written, so with room only for the reserve the download refuses
+    // as SpaceFull — while the book itself would fit the cap.
+    let b = Bench::new();
+    b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
+    let declares_one = FREE_SPACE_RESERVE + 100;
+    b.free.store(declares_one, Ordering::Relaxed);
+    let mut job = b.job("under", "Underreported", &[], Some(1));
+    job.acquisition.href = b.server.url("/book.epub");
+    assert_eq!(b.run(&job), Err(DownloadError::SpaceFull));
+    assert!(b.parts().is_empty(), "the refusing chunk was never written past the reserve");
+    // With room to spare the same download succeeds.
+    b.free.store(1 << 40, Ordering::Relaxed);
+    assert_eq!(b.run(&job), Ok(()));
+    assert!(b.book_path("Underreported.epub").exists());
+}
+
+#[test]
+fn compound_subtypes_from_the_url_stand_and_conflicts_fall_back() {
+    fn job_named(href: &str, format: BookFormat) -> Download {
+        Download {
+            catalog: "cat1".into(),
+            entry: "e".into(),
+            title: "Tale".into(),
+            authors: vec![],
+            acquisition: acquisition(href, Some(format)),
+        }
+    }
+    // Kept (in their spelling) when they match the format.
+    for (href, format, ext) in [
+        ("http://h/tale.fb2.zip", BookFormat::Fb2, "fb2.zip"),
+        ("http://h/tale.FBZ", BookFormat::Fb2, "FBZ"),
+        ("http://h/tale.cbt", BookFormat::Comic, "cbt"),
+        ("http://h/tale.cbz", BookFormat::Comic, "cbz"),
+        ("http://h/tale.epub", BookFormat::Epub, "epub"),
+    ] {
+        let job = job_named(href, format);
+        assert_eq!(build_name(&job, format, None).unwrap(), format!("Tale.{ext}"), "{href}");
+    }
+    // A conflicting server extension is ignored: the format's own wins.
+    for (href, format) in [
+        ("http://h/tale.epub", BookFormat::Fb2),
+        ("http://h/tale.fb2.zip", BookFormat::Epub),
+        ("http://h/tale.cbz", BookFormat::Comic),
+        ("http://h/tale.txt", BookFormat::Epub),
+    ] {
+        let job = job_named(href, format);
+        if format == BookFormat::Comic {
+            // cbz is Comic's own canonical; the conflict above is epub-named.
+            continue;
+        }
+        assert_eq!(build_name(&job, format, None).unwrap(), format!("Tale.{}", format.extension()), "{href}");
+    }
+    let job = job_named("http://h/tale.epub", BookFormat::Comic);
+    assert_eq!(build_name(&job, BookFormat::Comic, None).unwrap(), "Tale.cbz");
+}
+
+#[test]
+fn downloads_and_fetches_share_one_catalogue_login() {
+    // One `Auth` per catalogue, shared: a download that learns the
+    // Digest login leaves the scheme remembered for the catalogue's
+    // client, so a later fetch logs in at once (its first request
+    // carries Authorization) instead of answering a fresh challenge.
+    let b = Bench::new();
+    // Digest server: bare requests get a 401 challenge; answered ones
+    // (any Authorization) get the book.
+    let server = Server::answering(|r| {
+        if r.authorization.is_empty() {
+            Serve::Answer(
+                401,
+                "WWW-Authenticate: Digest realm=\"catalogue\", nonce=\"abc123\", qop=auth, algorithm=MD5\r\n".into(),
+                vec![],
+            )
+        } else {
+            Serve::Ok(EPUB.to_vec())
+        }
+    });
+    // The bench's catalogue is cat1 at its own bogus address; point this
+    // bench's downloads at the Digest server by saving it there, with
+    // credentials (the bench's own catalogue has none, and a
+    // credential-less login refuses a challenge at once).
+    let digest_catalog = Catalog {
+        id: "cat1".into(),
+        name: "cat1".into(),
+        url: server.base.clone(),
+        username: "user".into(),
+        password: "pass".into(),
+        preset: String::new(),
+    };
+    b.store
+        .update_catalogs(|catalogs| {
+            catalogs.clear();
+            catalogs.push(digest_catalog.clone());
+        })
+        .unwrap();
+    let mut job = b.job("digest", "Digest Book", &[], Some(EPUB.len() as u64));
+    job.acquisition.href = server.url("/book.epub");
+    job.acquisition.format = Some(BookFormat::Epub);
+    assert_eq!(b.run(&job), Ok(()));
+    assert!(b.book_path("Digest Book.epub").exists());
+    // A fetch over the shared login goes out authenticated at once.
+    let auth = b.store.catalog_auth(&digest_catalog);
+    let client = crate::opds::client::CatalogueClient::new(&server.base, auth);
+    let answer = client.get(&server.url("/book.epub"), 10_000_000).expect("the fetch answers");
+    assert_eq!(answer.status, 200);
+    let requests = server.requests.lock().unwrap();
+    assert!(requests[0].authorization.is_empty(), "the first request went bare");
+    assert!(
+        requests.iter().skip(1).all(|r| !r.authorization.is_empty()),
+        "every later request logged in at once: {:?}",
+        requests.iter().map(|r| &r.authorization).collect::<Vec<_>>()
+    );
 }

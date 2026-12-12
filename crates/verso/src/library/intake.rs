@@ -194,6 +194,11 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    /// Bytes still held for this receive.
+    pub fn pending(&self) -> u64 {
+        self.left
+    }
+
     /// `n` more bytes reached storage.
     pub fn wrote(&mut self, n: u64) {
         let n = n.min(self.left);
@@ -342,6 +347,14 @@ impl PartFile {
             file.sync_all()?;
         }
         Ok(())
+    }
+
+    /// Whether this part is still this file (not yet renamed away): a
+    /// cancelled download checks it before the rename, so a cancel that
+    /// landed while its metadata was read is reported as cancelled, and
+    /// the part is deleted by this guard's drop.
+    pub fn cancelled_before_rename(&self) -> bool {
+        !self.path.as_os_str().is_empty() && self.path.exists()
     }
 
     /// Syncs the renamed file through the handle kept open across the rename.

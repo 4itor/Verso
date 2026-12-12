@@ -87,6 +87,7 @@ impl Clone for ClientError {
             ClientError::Fetch(e) => ClientError::Fetch(e.clone()),
             ClientError::Save(SaveError::Fetch(e)) => ClientError::Save(SaveError::Fetch(e.clone())),
             ClientError::Save(SaveError::Cancelled) => ClientError::Save(SaveError::Cancelled),
+            ClientError::Save(SaveError::Stalled) => ClientError::Save(SaveError::Stalled),
             ClientError::Save(SaveError::Io(e)) => {
                 ClientError::Save(SaveError::Io(std::io::Error::new(e.kind(), e.to_string())))
             }
@@ -165,6 +166,7 @@ impl ClientError {
             ClientError::Save(SaveError::Fetch(e)) => ClientError::Fetch(e.clone()).kind(),
             ClientError::Save(SaveError::Io(_)) => "disk error".into(),
             ClientError::Save(SaveError::Cancelled) => "cancelled".into(),
+            ClientError::Save(SaveError::Stalled) => "stalled".into(),
         }
     }
 }
@@ -184,6 +186,11 @@ impl Auth {
     /// would for a catalogue without users.
     pub fn anonymous(origin: &str) -> Arc<Self> {
         Arc::new(Self::new(origin, String::new(), String::new()))
+    }
+
+    /// The login for a saved catalogue: its address and credentials.
+    pub fn for_catalog(catalog: &crate::store::Catalog) -> Self {
+        Self::new(&catalog.url, catalog.username.clone(), catalog.password.clone())
     }
 
     /// A login for the catalogue at `origin` (its address or any URL on
@@ -976,6 +983,32 @@ pub fn save_url(
         }
         let borrowed: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
         match client.client.save_capped_headers(current, &borrowed, path, cap, progress) {
+            Ok(answer) => Ok(answer),
+            Err(SaveError::Cancelled) => Err(ClientError::Save(SaveError::Cancelled)),
+            Err(e) => Err(ClientError::Save(e)),
+        }
+    })
+}
+
+/// Like [`save_url`], but `chunk` is asked about each chunk (its bytes and
+/// the running total including it) before it is written; returning false
+/// stops with [`SaveError::Stalled`], the chunk unwritten. `progress`
+/// then hears each written total, as in `save_url`.
+pub fn save_url_chunked(
+    client: &CatalogueClient,
+    url: &str,
+    path: &Path,
+    cap: u64,
+    chunk: &mut dyn FnMut(&[u8], u64) -> bool,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<Answer, ClientError> {
+    client.run(url, &mut |current, auth| {
+        let mut headers: Vec<(String, String)> = Vec::new();
+        if let Some(header) = auth {
+            headers.push(("Authorization".into(), header));
+        }
+        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        match client.client.save_chunked(current, &borrowed, path, cap, chunk, progress) {
             Ok(answer) => Ok(answer),
             Err(SaveError::Cancelled) => Err(ClientError::Save(SaveError::Cancelled)),
             Err(e) => Err(ClientError::Save(e)),
