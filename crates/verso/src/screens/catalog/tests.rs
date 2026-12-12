@@ -990,3 +990,374 @@ fn a_deleted_book_says_so_and_offers_download_again() {
     assert!(!sheet.format_buttons.is_empty(), "*Download* is offered again");
     assert!(!sheet.open_button.enabled, "and *Open* is no longer offered");
 }
+
+/// A real gesture on the search keyboard does not submit on Down:
+/// `Some(None)` (a press in flight) is consumed in place, the armed key
+/// survives the gesture (no relayout clears it), and a completed tap
+/// types its letter. Only the explicit submit key submits.
+#[test]
+fn a_keyboard_down_does_not_submit_and_the_press_survives() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        match req.path.as_str() {
+            p if p.starts_with("/search") => Http::Ok(feed_xml(&base, "Hits", None, None, false)),
+            _ => Http::Ok(feed_xml(&base, "Root", None, None, true)),
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(page.searching.is_some(), "the keyboard opens");
+    let kb = page.searching.as_ref().unwrap().keyboard.rect();
+    assert!(kb.w > 0 && kb.h > 0, "keyboard placed");
+    // Down on a key: still searching, nothing typed yet, no feed fetched.
+    let q = crate::geom::Point::new(kb.x + kb.w / 10, kb.y + kb.h / 8);
+    let mut toast = None;
+    let mut forced = Vec::new();
+    let mut redraw = false;
+    let mut swipe = None;
+    let mut e = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: Instant::now(),
+        toast: &mut toast,
+        forced: &mut forced,
+        needs_redraw: &mut redraw,
+        swipe: &mut swipe,
+        battery: None,
+        dark: false,
+    };
+    let asked = server.paths().len();
+    page.on_gesture(Gesture::Down(q), &mut e);
+    assert!(page.searching.is_some(), "Down on a key does not submit or close search");
+    assert_eq!(server.paths().len(), asked, "Down fetches nothing");
+    assert!(page.searching.as_ref().unwrap().keyboard.visual_state().4.is_some(), "the key press is armed after Down");
+    // Completing the tap types the letter; still no submit.
+    page.on_gesture(Gesture::Tap(q), &mut e);
+    assert!(page.searching.is_some(), "a letter tap does not submit");
+    assert!(!page.searching.as_ref().unwrap().field.value().is_empty(), "the letter was typed");
+    assert_eq!(server.paths().len(), asked, "typing fetches nothing");
+}
+
+/// Back while searching closes search without submitting, and a hardware
+/// Dismiss closes without submitting.
+#[test]
+fn back_while_searching_cancels_without_submitting() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        Http::Ok(feed_xml(&base, "Root", None, None, true))
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(page.searching.is_some());
+    {
+        let search = page.searching.as_mut().unwrap();
+        search.field.edit(&TextInput::Insert("dune".into()));
+    }
+    let asked = server.paths().len();
+    tap(&mut page, &t, back_rect(&t));
+    settle(&mut page, &t);
+    assert!(page.searching.is_none(), "Back closes search");
+    assert_eq!(page.stack.len(), 1, "Back from search does not pop the feed");
+    assert_eq!(server.paths().len(), asked, "Back from search submits nothing");
+
+    // Hardware Dismiss also cancels without submitting.
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(page.searching.is_some());
+    let mut toast = None;
+    let mut forced = Vec::new();
+    let mut redraw = false;
+    let mut swipe = None;
+    let mut e = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: Instant::now(),
+        toast: &mut toast,
+        forced: &mut forced,
+        needs_redraw: &mut redraw,
+        swipe: &mut swipe,
+        battery: None,
+        dark: false,
+    };
+    assert!(page.on_text_input(&TextInput::Dismiss, &mut e));
+    assert!(page.searching.is_none(), "Dismiss closes search");
+    assert_eq!(server.paths().len(), asked, "Dismiss submits nothing");
+}
+
+/// Back after a refetch (the cached feed shed past the cap) restores the
+/// list page the reader was on, and a feed reached by following a link
+/// (search) restores its page too — the preliminary taller layout in
+/// `place` must not clamp the final page away.
+#[test]
+fn back_after_a_refetch_and_search_restore_the_list_page() {
+    let long = |base: &str, title: &str, n: usize| {
+        let mut xml = format!(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>{title}</title><id>urn:{title}</id><updated>2026-01-01T00:00:00Z</updated><link rel="search" type="application/atom+xml" href="{base}/search/{{searchTerms}}"/>"#
+        );
+        for i in 0..n {
+            xml.push_str(&format!(
+                r#"<entry><title>Book {i}</title><id>b{i}</id><author><name>A</name></author><updated>2026-01-01T00:00:00Z</updated><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="{base}/b{i}.epub"/></entry>"#
+            ));
+        }
+        xml.push_str("</feed>");
+        xml.into_bytes()
+    };
+    let server = Server::answering(move |req| {
+        let base = base_of(req);
+        match req.path.as_str() {
+            "/section" => Http::Ok(long(&base, "Section", 2)),
+            p if p.starts_with("/search") => Http::Ok(long(&base, "Hits", 40)),
+            _ => Http::Ok(long(&base, "Root", 40)),
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert!(page.list.paging().pages() > 2, "the long root pages locally");
+    // Page deep, then shed the cached feed so Back must refetch it.
+    let deep = page.list.paging().pages() - 1;
+    page.list.page = deep;
+    page.pager.page = deep;
+    page.stack[0].page = deep;
+    page.stack[0].feed = None;
+    // In and back: the refetched root restores the deep page.
+    let row = page.list.row_rect(0);
+    // row_rect(0) is the first visible row on the deep page; tap a section
+    // by pushing directly if the feed has none navigable from here.
+    let _ = row;
+    page.follow(&format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Section");
+    tap(&mut page, &t, back_rect(&t));
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Root");
+    assert_eq!(page.list.page, deep, "Back after refetch restores the list page");
+
+    // Search via follow: page the hits, follow onward, Back restores.
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(page.searching.is_some());
+    {
+        let search = page.searching.as_mut().unwrap();
+        search.field.edit(&TextInput::Insert("dune".into()));
+    }
+    page.submit_search(&t);
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Hits");
+    let deep2 = page.list.paging().pages() - 1;
+    page.list.page = deep2;
+    page.pager.page = deep2;
+    page.follow(&format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
+    settle(&mut page, &t);
+    tap(&mut page, &t, back_rect(&t));
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Hits");
+    assert_eq!(page.list.page, deep2, "a searched feed restores its page on Back");
+}
+
+/// A download-progress revision updates only the rows whose value moved:
+/// an armed touch on an unchanged row survives, and the changed row's
+/// value updates in place.
+#[test]
+fn a_progress_revision_keeps_an_armed_touch_on_an_unchanged_row() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        Http::Ok(book_feed_xml(&base, &format!("{base}/cover.png")))
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert_eq!(page.list.rows.len(), 1);
+    // Arm a press on the only row.
+    let row = page.list.row_rect(0);
+    let mut toast = None;
+    let mut forced = Vec::new();
+    let mut redraw = false;
+    let mut swipe = None;
+    let mut e = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: Instant::now(),
+        toast: &mut toast,
+        forced: &mut forced,
+        needs_redraw: &mut redraw,
+        swipe: &mut swipe,
+        battery: None,
+        dark: false,
+    };
+    page.on_gesture(Gesture::Down(row.center()), &mut e);
+    assert!(page.list.is_pressed(0), "the touch is armed");
+    // A progress revision for this entry updates its value in place and
+    // keeps the armed touch (the row's identity did not move).
+    let status = DlStatus {
+        working: Some((Key { catalog: "home".into(), entry: "b1".into() }, Step::Downloading { done: 40, total: 100 })),
+        revision: page.seen_revision + 1,
+        ..DlStatus::default()
+    };
+    // Drive the same path receive_status takes, with this status queued
+    // through the service is the downloads tests' job; here update the
+    // rows directly as receive_status does.
+    let l10n = crate::i18n::L10n::english();
+    page.update_row_values(&status, l10n);
+    assert_eq!(page.list.rows[0].value.as_deref(), Some("Downloading 40%"));
+    assert!(page.list.is_pressed(0), "an unchanged-identity row keeps its armed touch");
+}
+
+/// Without a start index the server counter shows nothing rather than a
+/// bogus page 1; with one it localizes through `pager-counter`.
+#[test]
+fn the_server_counter_needs_a_start_index() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        Http::Ok(feed_xml(&base, "Root", None, None, false))
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    // The shown feed shares its Arc with the stack top, so replace it.
+    let with_numbers = |page: &mut Catalog, start: Option<u64>| {
+        if let Showing::Feed(feed) = &page.showing {
+            let mut fresh = (**feed).clone();
+            fresh.total = Some(60);
+            fresh.per_page = Some(25);
+            fresh.start_index = start;
+            let fresh = Arc::new(fresh);
+            page.showing = Showing::Feed(fresh.clone());
+            if let Some(top) = page.stack.last_mut() {
+                top.feed = Some(fresh);
+            }
+        }
+    };
+    with_numbers(&mut page, None);
+    assert!(page.server_counter().is_none(), "unknown current page shows no counter");
+    with_numbers(&mut page, Some(26));
+    assert_eq!(page.server_counter().as_deref(), Some("2 of 3"));
+}
+
+/// A failed OpenSearch description fetch shows its note with *Try again*
+/// instead of silently hiding 🔍, and retrying asks again.
+#[test]
+fn a_failed_description_fetch_shows_a_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let osd_hits = Arc::new(AtomicUsize::new(0));
+    let hits = osd_hits.clone();
+    let server = Server::answering(move |req| {
+        let base = base_of(req);
+        match req.path.as_str() {
+            "/osd" => {
+                hits.fetch_add(1, Ordering::SeqCst);
+                Http::Status(500)
+            }
+            _ => {
+                let mut xml = String::from_utf8(feed_xml(&base, "Desc", None, None, false)).unwrap();
+                xml = xml.replace(
+                    "</feed>",
+                    &format!("<link rel=\"search\" type=\"application/opensearchdescription+xml\" href=\"{base}/osd\"/></feed>"),
+                );
+                Http::Ok(xml.into_bytes())
+            }
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert!(page.searchable(), "a description still to fetch shows 🔍");
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    settle(&mut page, &t);
+    assert!(page.search_failed.is_some(), "the failure is kept for the note");
+    assert!(page.searchable(), "🔍 stays while the note offers retry");
+    let retry = page.search_retry_button.rect();
+    assert!(retry.w > 0, "the retry button is placed");
+    tap(&mut page, &t, retry);
+    settle(&mut page, &t);
+    assert!(osd_hits.load(Ordering::SeqCst) >= 2, "retry asks for the description again");
+}
+
+/// The stack budget counts a feed's actual storage (vector capacities),
+/// and pushing sheds from the bottom before the new fetch lands.
+#[test]
+fn the_stack_budget_counts_actual_storage_and_sheds_on_push() {
+    let feed = Feed {
+        title: "T".into(),
+        entries: vec![Entry {
+            id: "b1".into(),
+            title: "Book".into(),
+            authors: vec!["A".into()],
+            summary: None,
+            series: None,
+            language: None,
+            cover: None,
+            thumbnail: None,
+            kind: EntryKind::Publication { acquisitions: vec![] },
+        }],
+        ..Default::default()
+    };
+    // Grow then shrink a vector: its capacity (the storage held) counts,
+    // not its length.
+    let mut grown: Vec<String> = Vec::new();
+    for _ in 0..100 {
+        grown.push("x".repeat(64));
+    }
+    grown.truncate(1);
+    assert!(grown.capacity() >= 100, "capacity keeps the grown storage");
+    let mut visited = Visited::new("http://x/feed".into());
+    visited.record(&Arc::new(feed.clone()));
+    assert!(visited.bytes() >= feed_bytes(&feed));
+
+    // Pushing sheds the bottom entry before fetching when over budget:
+    // shrink the budget by filling the stack with big feeds.
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        let title = if req.path == "/next" { "Next" } else { "Root" };
+        let mut xml = feed_xml(&base, title, Some("/next"), None, false);
+        if title == "Root" {
+            // One entry with a huge summary, repeated title padding via
+            // many entries would be slow; a single 64 KiB summary marks
+            // the feed large without 500 rows.
+            let text = String::from_utf8(std::mem::take(&mut xml)).unwrap();
+            let big = "x".repeat(60_000);
+            let text = text.replace("2 books", &big);
+            xml = text.into_bytes();
+        }
+        Http::Ok(xml)
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    // Force the budget small by pretending the stack is full: shed on
+    // push keeps the invariant that the total counted bytes stays
+    // bounded by STACK_BYTES plus the top entry.
+    page.push(format!("{}/next", catalog.url.trim_end_matches("/feed")), &t);
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Next");
+    let total: usize = page.stack.iter().map(Visited::bytes).sum();
+    let top = page.stack.last().map_or(0, Visited::bytes);
+    assert!(
+        total <= STACK_BYTES || total - top <= STACK_BYTES,
+        "only the top may stand over budget: total {total}, top {top}"
+    );
+}

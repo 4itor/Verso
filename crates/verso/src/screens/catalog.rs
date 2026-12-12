@@ -36,7 +36,7 @@ use crate::net::FetchError;
 use crate::opds::atom::{self, FEED_LIMIT};
 use crate::opds::client::{Auth, CatalogueClient, ClientError, log_host};
 use crate::opds::downloads::{Download, DownloadError, Downloads, Key, Status, Step};
-use crate::opds::feed::{Access, Acquisition, Entry, EntryKind, Feed, Search};
+use crate::opds::feed::{Access, Acquisition, ENTRY_LIMIT, Entry, EntryKind, Feed, Search};
 use crate::opds::opensearch::{DESCRIPTION_LIMIT, Template};
 use crate::platform::wifi::{Hold, Keeper, Link, Wait};
 use crate::platform::{KeyAction, TextInput, Waker};
@@ -436,11 +436,13 @@ impl Drop for Worker {
 
 /// One visited feed: its parsed form while the stack can keep it, else only
 /// its URL and neighbours, so Back fetches it again. `page` is the local
-/// list page within the feed, kept either way.
+/// list page within the feed, kept either way. The feed is an `Arc` shared
+/// with the shown page, so showing and caching never clone it; a description
+/// reply that resolves the feed's search replaces both with a fresh `Arc`.
 #[derive(Clone)]
 struct Visited {
     url: String,
-    feed: Option<Feed>,
+    feed: Option<Arc<Feed>>,
     page: usize,
     /// The server neighbours, kept when the feed itself is shed.
     previous: Option<String>,
@@ -453,10 +455,10 @@ impl Visited {
     }
 
     fn bytes(&self) -> usize {
-        self.feed.as_ref().map_or(0, feed_bytes)
+        self.feed.as_ref().map_or(0, |feed| feed_bytes(feed))
     }
 
-    fn record(&mut self, feed: &Feed) {
+    fn record(&mut self, feed: &Arc<Feed>) {
         self.previous = feed.previous.clone();
         self.next = feed.next.clone();
         self.feed = Some(feed.clone());
@@ -464,32 +466,41 @@ impl Visited {
 }
 
 /// The bytes a parsed feed retains: titles, authors, summaries and every
-/// retained link's href (the plan's counting rule).
+/// retained link's href (the plan's counting rule), plus the `Vec` storage
+/// behind them (capacity, not length: a vector that grew then shrank still
+/// holds its allocation) and each entry's own storage.
 fn feed_bytes(feed: &Feed) -> usize {
-    let mut bytes = feed.title.len();
+    let mut bytes = std::mem::size_of::<Feed>();
+    bytes += feed.title.len();
     bytes += feed.next.as_deref().map_or(0, str::len);
     bytes += feed.previous.as_deref().map_or(0, str::len);
     bytes += feed.up.as_deref().map_or(0, str::len);
     bytes += feed.start.as_deref().map_or(0, str::len);
     bytes += match &feed.search {
-        Some(Search::Template(t)) => t.as_str().len(),
-        Some(Search::Description(u)) => u.len(),
+        Some(Search::Template(t)) => t.as_str().len() + std::mem::size_of::<Template>(),
+        Some(Search::Description(u)) => u.capacity(),
         None => 0,
     };
+    bytes += feed.entries.capacity() * std::mem::size_of::<Entry>();
     for entry in &feed.entries {
-        bytes += entry.id.len() + entry.title.len() + entry.summary.as_deref().map_or(0, str::len);
+        bytes += std::mem::size_of::<Entry>();
+        bytes += entry.id.capacity() + entry.title.capacity();
+        bytes += entry.summary.as_deref().map_or(0, str::len);
         bytes += entry.series.as_deref().map_or(0, str::len);
         bytes += entry.language.as_deref().map_or(0, str::len);
         bytes += entry.cover.as_deref().map_or(0, str::len);
         bytes += entry.thumbnail.as_deref().map_or(0, str::len);
+        bytes += entry.authors.capacity() * std::mem::size_of::<String>();
         for author in &entry.authors {
-            bytes += author.len();
+            bytes += author.capacity();
         }
         match &entry.kind {
-            EntryKind::Navigation { href } => bytes += href.len(),
+            EntryKind::Navigation { href } => bytes += href.capacity(),
             EntryKind::Publication { acquisitions } => {
+                bytes += acquisitions.capacity() * std::mem::size_of::<Acquisition>();
                 for acquisition in acquisitions {
-                    bytes += acquisition.href.len();
+                    bytes += std::mem::size_of::<Acquisition>();
+                    bytes += acquisition.href.capacity();
                     bytes += acquisition.title.as_deref().map_or(0, str::len);
                 }
             }
@@ -498,11 +509,13 @@ fn feed_bytes(feed: &Feed) -> usize {
     bytes
 }
 
-/// What the page shows: the feed loading, its rows, or its failure.
+/// What the page shows: the feed loading, its rows, or its failure. The feed
+/// is the stack top's `Arc`, shared with the cache rather than cloned; a
+/// description reply replaces both with a fresh `Arc`.
 #[derive(Clone, Debug)]
 enum Showing {
     Loading,
-    Feed(Feed),
+    Feed(Arc<Feed>),
     Failed(FetchFail),
 }
 
@@ -938,6 +951,9 @@ pub struct Catalog {
     pending_cover: Option<u64>,
     /// 🔍 was tapped while its description was still fetched.
     search_asked: bool,
+    /// The description fetch failed: 🔍 stays with a *Try again* note
+    /// under the rows until it succeeds or the feed leaves.
+    search_failed: Option<FetchFail>,
     /// Search's field, while the keyboard is up.
     searching: Option<SearchBox>,
     /// The book sheet, while a book is open.
@@ -951,6 +967,9 @@ pub struct Catalog {
     prev_button: Button,
     next_button: Button,
     retry_button: Button,
+    /// *Try again* for a failed OpenSearch description fetch, beside the
+    /// note under the rows.
+    search_retry_button: Button,
     /// The Wi-Fi hold while the page is open (dropped on sleep).
     hold: Option<Hold>,
     /// The waker the workers and downloads wake the page with.
@@ -1008,6 +1027,7 @@ impl Catalog {
             pending_description: None,
             pending_cover: None,
             search_asked: false,
+            search_failed: None,
             searching: None,
             sheet: None,
             top,
@@ -1018,6 +1038,7 @@ impl Catalog {
             prev_button: Button::new(l10n.t("catalog-prev"), ButtonKind::Secondary),
             next_button: Button::new(l10n.t("catalog-next"), ButtonKind::Secondary),
             retry_button: Button::new(l10n.t("common-try-again"), ButtonKind::Primary),
+            search_retry_button: Button::new(l10n.t("common-try-again"), ButtonKind::Secondary),
             hold: None,
             waker: waker.clone(),
         };
@@ -1025,8 +1046,7 @@ impl Catalog {
         downloads.activate(&waker);
         this.hold = this.service.hold_wifi();
         this.place(t);
-        let url = this.stack[0].url.clone();
-        this.fetch(url, t);
+        this.fetch_top(t);
         this
     }
 
@@ -1073,20 +1093,41 @@ impl Catalog {
         } else {
             below.bottom() - t.margin - footer_h
         };
-        self.list_rect = Rect::new(below.x, below.y, below.w, (list_bottom - below.y).max(0));
+        // Whether the entries paginate locally decides if the pager row
+        // is reserved — but that is counted from the rows' height, which
+        // the reservation itself shrinks. Measure once with the space
+        // reserved, so the page count is final the first time and the
+        // wanted page is never clamped by a preliminary taller height.
+        let pager_reserved = footer_visible && {
+            let per_page = ((list_bottom - t.mm(2.0) - t.mm(11.0) - below.y).max(0) / t.row2.max(1)).max(1) as usize;
+            self.entry_count() > per_page
+        };
+        if pager_reserved {
+            let pager_h = t.mm(11.0);
+            self.pager.place(Rect::new(content.x, footer_y - t.mm(2.0) - pager_h, content.w, pager_h), t);
+        }
+        self.list_rect = Rect::new(
+            below.x,
+            below.y,
+            below.w,
+            ((if pager_reserved { self.pager.rect().y - t.mm(2.0) } else { list_bottom }) - below.y).max(0),
+        );
         self.reload_rows(t);
+        if let Some(fail) = &self.search_failed {
+            let _ = fail;
+            let note_y = self.list_rect.bottom() + t.mm(2.0);
+            let btn_w = t.mm(40.0).min(content.w);
+            self.search_retry_button.place(Rect::new(content.x, note_y, btn_w, t.button_h), t);
+        }
         self.list.place(self.list_rect, t.row2, t.margin);
         self.pager.set(self.list.page, self.list.paging().pages());
         self.list.page = self.pager.page;
-        // The local pager footer, when the feed's entries paginate: it sits
-        // above the server footer, and the rows give way to it.
-        if self.pager.visible() && footer_visible {
-            let pager_h = t.mm(11.0);
-            self.pager.place(Rect::new(content.x, footer_y - t.mm(2.0) - pager_h, content.w, pager_h), t);
-            self.list_rect.h = (self.pager.rect().y - t.mm(2.0) - self.list_rect.y).max(0);
-            self.list.place(self.list_rect, t.row2, t.margin);
-            self.pager.set(self.list.page, self.list.paging().pages());
-            self.list.page = self.pager.page;
+    }
+
+    fn entry_count(&self) -> usize {
+        match &self.showing {
+            Showing::Feed(feed) => feed.entries.len(),
+            _ => 0,
         }
     }
 
@@ -1115,26 +1156,33 @@ impl Catalog {
         }
     }
 
-    /// Starts a feed fetch for `url`, replacing any in flight. The stack
-    /// already carries `url` as its top entry.
-    fn fetch(&mut self, url: String, t: &Theme) {
+    /// Starts a fetch for the stack's top entry, replacing any in flight.
+    /// The top entry's remembered list page is restored when its feed
+    /// lands (`receive_feed`), so Back after a refetch and a search
+    /// reached by following a link come back where the reader was.
+    fn fetch_top(&mut self, t: &Theme) {
         self.feeds.cancel();
         self.descriptions.cancel();
         self.pending_description = None;
         self.search_asked = false;
+        self.search_failed = None;
         self.showing = Showing::Loading;
+        let url = self.stack.last().map_or_else(String::new, |top| top.url.clone());
         self.pending_feed = Some(self.feeds.request(Ask::Feed(url)));
         self.place(t);
     }
 
-    /// Pushes `url` onto the stack and fetches it.
+    /// Pushes `url` onto the stack and fetches it, shedding parsed feeds
+    /// from the bottom first so a push never stands over the cap.
     fn push(&mut self, url: String, t: &Theme) {
-        self.stack.push(Visited::new(url.clone()));
-        self.fetch(url, t);
+        self.stack.push(Visited::new(url));
+        self.shed();
+        self.fetch_top(t);
     }
 
     /// Drops parsed feeds from the bottom of the stack until they fit
-    /// [`STACK_BYTES`] again, keeping their URLs and list pages.
+    /// [`STACK_BYTES`] again, keeping their URLs and list pages. The top
+    /// (showing) entry is never shed.
     fn shed(&mut self) {
         let mut total: usize = self.stack.iter().map(Visited::bytes).sum();
         let mut i = 0;
@@ -1157,13 +1205,14 @@ impl Catalog {
         self.pending_feed = None;
         self.pending_description = None;
         self.search_asked = false;
+        self.search_failed = None;
         if self.stack.len() <= 1 {
             return Action::Pop;
         }
         self.stack.pop();
-        match self.stack.last().and_then(|v| v.feed.clone()) {
+        match self.stack.last().and_then(|top| top.feed.clone()) {
             Some(feed) => {
-                let page = self.stack.last().map_or(0, |v| v.page);
+                let page = self.stack.last().map_or(0, |top| top.page);
                 self.showing = Showing::Feed(feed);
                 self.list.page = page;
                 self.pager.page = page;
@@ -1171,8 +1220,7 @@ impl Catalog {
                 Action::None
             }
             None => {
-                let url = self.stack.last().map_or_else(String::new, |v| v.url.clone());
-                self.fetch(url, t);
+                self.fetch_top(t);
                 Action::None
             }
         }
@@ -1189,6 +1237,10 @@ impl Catalog {
 
     /// The rows for the showing feed: sections with a chevron, books with
     /// their authors and formats. A tap's index is the feed entry's.
+    /// Only the label, sub and value decide a row's identity: a
+    /// download-status change touches just the rows whose value moved
+    /// (progress is a value), never the whole list — and never an armed
+    /// touch on a row that did not change.
     fn reload_rows(&mut self, t: &Theme) {
         let status = self.downloads.status();
         let l10n = self.store.l10n();
@@ -1196,20 +1248,39 @@ impl Catalog {
             Showing::Feed(feed) => feed.entries.iter().map(|e| row_for(e, &self.catalog_id, &status, l10n)).collect(),
             _ => Vec::new(),
         };
-        let moved = rows.len() != self.list.rows.len()
-            || rows
-                .iter()
-                .zip(&self.list.rows)
-                .any(|(new, old)| new.label != old.label || new.sub != old.sub || new.value != old.value);
-        if moved {
+        if rows.len() != self.list.rows.len() {
             self.list.cancel_press();
+            self.list.rows = rows;
+        } else {
+            let mut moved = false;
+            let mut updates: Vec<(usize, crate::ui::widgets::list::Row)> = Vec::new();
+            let mut value_updates: Vec<(usize, Option<String>)> = Vec::new();
+            for (i, (new, old)) in rows.iter().zip(self.list.rows.iter()).enumerate() {
+                if new.label != old.label || new.sub != old.sub {
+                    moved = true;
+                    updates.push((i, new.clone()));
+                } else if new.value != old.value {
+                    value_updates.push((i, new.value.clone()));
+                }
+            }
+            if moved {
+                self.list.cancel_press();
+            }
+            for (i, row) in updates {
+                self.list.rows[i] = row;
+            }
+            for (i, value) in value_updates {
+                self.list.rows[i].value = value;
+            }
         }
-        self.list.rows = rows;
         self.list.place(self.list_rect, t.row2, t.margin);
     }
 
     /// Takes a download-status change in: rows and the open sheet follow
-    /// the new revision. Returns whether anything changed.
+    /// the new revision. Returns whether anything changed. A progress
+    /// tick updates only the rows whose value moved (and the sheet's
+    /// note) — no full rebuild, and an armed touch on an unchanged row
+    /// survives.
     fn receive_status(&mut self, t: &Theme) -> bool {
         let status = self.downloads.status();
         if status.revision == self.seen_revision {
@@ -1220,10 +1291,40 @@ impl Catalog {
         if let Some(sheet) = &mut self.sheet {
             let entry_id = sheet.entry.id.clone();
             let state = BookState::from_status(&status, &self.catalog_id, &entry_id);
-            sheet.set_state(state, &status, t, l10n);
+            if sheet.state != state {
+                sheet.set_state(state, &status, t, l10n);
+            }
         }
-        self.place(t);
+        if self.sheet.is_none() {
+            self.update_row_values(&status, l10n);
+            self.list.place(self.list_rect, t.row2, t.margin);
+        } else {
+            // The sheet covers the rows; keep their values fresh for
+            // when it closes, without a full place.
+            self.update_row_values(&status, l10n);
+        }
         true
+    }
+
+    /// Updates only the rows whose download value changed under `status`
+    /// (progress, waiting, in-library): no rebuild, no press cancel for
+    /// rows that did not move.
+    fn update_row_values(&mut self, status: &Status, l10n: L10n) {
+        let Showing::Feed(feed) = &self.showing else { return };
+        if feed.entries.len() != self.list.rows.len() {
+            return;
+        }
+        for (entry, row) in feed.entries.iter().zip(self.list.rows.iter_mut()) {
+            let value = match BookState::from_status(status, &self.catalog_id, &entry.id) {
+                BookState::Available | BookState::Failed(_) | BookState::Gone => None,
+                BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
+                BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
+                BookState::Working(step) => Some(state_line(&step, l10n)),
+            };
+            if row.value != value {
+                row.value = value;
+            }
+        }
     }
 
     /// Opens the book sheet for `entry`: its cover fetch starts (the
@@ -1347,7 +1448,9 @@ impl Catalog {
     }
 
     /// The server page line: *n of m* when the feed gives its total and
-    /// page size, counted from its start index.
+    /// page size, counted from its start index. Without a start index
+    /// the current page is unknown, so no counter shows rather than a
+    /// bogus page 1.
     fn server_counter(&self) -> Option<String> {
         let Showing::Feed(feed) = &self.showing else { return None };
         let (total, per) = (feed.total?, feed.per_page?);
@@ -1358,13 +1461,17 @@ impl Catalog {
         if pages <= 1 {
             return None;
         }
-        let start = feed.start_index.unwrap_or(1);
+        let start = feed.start_index?;
         let current = ((start.saturating_sub(1) / per) + 1).min(pages);
-        Some(format!("{current} of {pages}"))
+        let l10n = self.store.l10n();
+        Some(l10n.fmt("pager-counter", &[("current", current.into()), ("total", pages.into())]))
     }
 
     /// Takes a feed reply in: a reply for a request this page no longer
-    /// waits on (after Back, or a newer fetch) is stale and dropped.
+    /// waits on (after Back, or a newer fetch) is stale and dropped. The
+    /// stack top's remembered list page is restored, so Back after a
+    /// refetch and a searched feed reached through `follow` come back
+    /// where the reader was; a fresh push starts at page 0.
     fn receive_feed(&mut self, t: &Theme) -> bool {
         let Some((id, result)) = self.feeds.receive() else { return false };
         if self.pending_feed != Some(id) {
@@ -1373,13 +1480,14 @@ impl Catalog {
         self.pending_feed = None;
         match result {
             Ok(Got::Feed(feed)) => {
-                let feed = *feed;
+                let feed = Arc::new(*feed);
+                let page = self.stack.last().map_or(0, |top| top.page);
                 if let Some(top) = self.stack.last_mut() {
                     top.record(&feed);
                 }
                 self.showing = Showing::Feed(feed);
-                self.list.page = 0;
-                self.pager.page = 0;
+                self.list.page = page;
+                self.pager.page = page;
                 self.shed();
                 self.place(t);
                 true
@@ -1395,6 +1503,8 @@ impl Catalog {
 
     /// Takes a description reply in: the showing feed's search becomes its
     /// template (or none, hiding 🔍 when the description yields nothing).
+    /// A network failure leaves 🔍 with a localized *Try again* note under
+    /// the rows instead of silently hiding search.
     fn receive_description(&mut self, t: &Theme) -> bool {
         let Some((id, result)) = self.descriptions.receive() else { return false };
         if self.pending_description != Some(id) {
@@ -1403,16 +1513,24 @@ impl Catalog {
         self.pending_description = None;
         let template = match result {
             Ok(Got::Description(template)) => template,
+            Err(fail) => {
+                self.search_failed = Some(fail);
+                self.search_asked = false;
+                self.place(t);
+                return true;
+            }
             _ => return true,
         };
-        let applied = if let Showing::Feed(feed) = &mut self.showing
+        self.search_failed = None;
+        let applied = if let Showing::Feed(feed) = &self.showing
             && matches!(feed.search, Some(Search::Description(_)))
         {
-            feed.search = template.map(Search::Template);
-            if let Some(top) = self.stack.last_mut()
-                && let Some(kept) = &mut top.feed
-            {
-                kept.search = feed.search.clone();
+            let mut fresh = (**feed).clone();
+            fresh.search = template.map(Search::Template);
+            let fresh = Arc::new(fresh);
+            self.showing = Showing::Feed(fresh.clone());
+            if let Some(top) = self.stack.last_mut() {
+                top.feed = Some(fresh);
             }
             true
         } else {
@@ -1434,9 +1552,16 @@ impl Catalog {
         }
         let Showing::Feed(feed) = &self.showing else { return };
         let Some(Search::Description(url)) = &feed.search else { return };
+        self.search_failed = None;
         self.search_asked = true;
         self.pending_description = Some(self.descriptions.request(Ask::Description(url.clone())));
         cx.redraw();
+    }
+
+    /// Retries a failed description fetch (the *Try again* under the rows).
+    fn retry_description(&mut self, t: &Theme, cx: &mut EventCx) {
+        self.search_failed = None;
+        self.ask_search(t, cx);
     }
 
     fn open_search(&mut self, t: &Theme) {
@@ -1664,34 +1789,58 @@ impl Screen for Catalog {
             }
             return Action::None;
         }
-        if self.top.on_gesture(&g) {
-            return self.back(t);
-        }
         if self.searching.is_some() {
-            let mut submit = false;
-            if self.searching.as_ref().is_some_and(|s| s.keyboard.visible) {
+            // The keyboard consumes touches that started on it (`None`
+            // input is a press in flight — Down, drag, shift, symbols —
+            // never a submit); only the explicit *Done* key submits.
+            // Consuming without a relayout keeps an armed key press
+            // alive. A touch outside the keyboard on the field raises
+            // it; Back (or a Cancel gesture) closes search without
+            // submitting.
+            let keyboard_visible = self.searching.as_ref().is_some_and(|search| search.keyboard.visible);
+            if keyboard_visible {
                 let input = match &mut self.searching {
                     Some(search) => search.keyboard.on_gesture_inside(&g, t),
                     None => None,
                 };
                 match input {
-                    Some(Some(TextInput::Submit)) => submit = true,
+                    Some(Some(TextInput::Submit)) => {
+                        self.submit_search(t);
+                        return Action::None;
+                    }
+                    Some(Some(TextInput::Dismiss)) => {
+                        self.searching = None;
+                        self.place(t);
+                        return Action::None;
+                    }
                     Some(Some(input)) => {
                         if let Some(search) = &mut self.searching {
                             search.field.edit(&input);
                         }
                     }
-                    Some(None) => submit = true,
-                    None => {}
+                    Some(None) => {}
+                    None => {
+                        if self.top.on_gesture(&g) {
+                            self.searching = None;
+                            self.place(t);
+                            return Action::None;
+                        }
+                        if matches!(g, Gesture::Cancel(_)) {
+                            if let Some(search) = &mut self.searching {
+                                search.keyboard.visible = false;
+                                search.field.focused = false;
+                            }
+                            self.place(t);
+                            return Action::None;
+                        }
+                        if self.searching.as_mut().is_some_and(|search| search.field.on_gesture(&g)) {
+                            return Action::None;
+                        }
+                    }
                 }
-                if submit {
-                    self.submit_search(t);
-                    return Action::None;
-                }
-                self.place(t);
                 return Action::None;
             }
-            if self.searching.as_mut().is_some_and(|s| s.field.on_gesture(&g)) {
+            if self.searching.as_mut().is_some_and(|search| search.field.on_gesture(&g)) {
                 if let Some(search) = &mut self.searching {
                     search.keyboard.visible = true;
                     search.field.focused = true;
@@ -1699,15 +1848,31 @@ impl Screen for Catalog {
                 self.place(t);
                 return Action::None;
             }
+            if self.top.on_gesture(&g) {
+                self.searching = None;
+                self.place(t);
+                return Action::None;
+            }
+            if matches!(g, Gesture::Cancel(_)) {
+                self.searching = None;
+                self.place(t);
+                return Action::None;
+            }
             return Action::None;
+        }
+        if self.top.on_gesture(&g) {
+            return self.back(t);
         }
         if self.searchable() && self.pending_description.is_none() && self.search_button.on_gesture(&g) {
             self.ask_search(t, cx);
             return Action::None;
         }
+        if self.search_failed.is_some() && self.search_retry_button.on_gesture(&g) {
+            self.retry_description(t, cx);
+            return Action::None;
+        }
         if matches!(self.showing, Showing::Failed(_)) && self.retry_button.on_gesture(&g) {
-            let url = self.stack.last().map_or_else(String::new, |v| v.url.clone());
-            self.fetch(url, t);
+            self.fetch_top(t);
             return Action::None;
         }
         let (has_prev, has_next) = self.neighbours();
@@ -1766,6 +1931,8 @@ impl Screen for Catalog {
             return Action::None;
         }
         if self.searching.is_some() {
+            // Page-turn keys do nothing while typing; the keyboard owns
+            // the screen. Back is a gesture, not a key here.
             return Action::None;
         }
         if !matches!(self.showing, Showing::Feed(_)) {
@@ -1791,13 +1958,19 @@ impl Screen for Catalog {
     }
 
     fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        let Some(search) = &mut self.searching else { return false };
+        if self.searching.is_none() {
+            return false;
+        }
         match input {
-            TextInput::Submit | TextInput::Dismiss => {
-                self.submit_search(cx.theme);
+            TextInput::Submit => self.submit_search(cx.theme),
+            TextInput::Dismiss => {
+                self.searching = None;
+                self.place(cx.theme);
             }
             _ => {
-                search.field.edit(input);
+                if let Some(search) = &mut self.searching {
+                    search.field.edit(input);
+                }
             }
         }
         cx.redraw();
@@ -1839,12 +2012,11 @@ impl Screen for Catalog {
 impl Catalog {
     /// The footer under the rows: the local pager (when the feed's entries
     /// paginate), *Previous* and *Next* where the server links them, and
-    /// the server's *n of m* between them when its total is known.
+    /// the server's *n of m* between them when its total is known. A feed
+    /// cut at the entry cap says so above the pager, and a failed
+    /// description fetch shows its note with *Try again*.
     fn draw_footer(&mut self, cx: &mut DrawCx) {
         let t = cx.theme;
-        if self.pager.visible() {
-            self.pager.draw(cx);
-        }
         let (has_prev, has_next) = self.neighbours();
         if has_prev {
             self.prev_button.draw(cx);
@@ -1861,6 +2033,33 @@ impl Catalog {
             );
             let line = Rect::new(footer.x + footer.w / 3, footer.y, footer.w / 3, footer.h);
             cx.line(&counter, t.small.gray(INK2), line, HAlign::Center);
+        }
+        if self.pager.visible() {
+            self.pager.draw(cx);
+        }
+        if let Showing::Feed(feed) = &self.showing
+            && feed.truncated
+        {
+            let note = cx.l10n.fmt("catalog-truncated", &[("limit", ENTRY_LIMIT.into())]);
+            let y = if self.pager.visible() {
+                self.pager.rect().y - t.mm(2.0) - t.row
+            } else {
+                self.list_rect.bottom() + t.mm(2.0)
+            };
+            let rect = Rect::new(self.screen.x + t.margin, y, self.screen.w - 2 * t.margin, t.row);
+            cx.line(&note, t.small.gray(INK2), rect, HAlign::Left);
+        }
+        if let Some(fail) = &self.search_failed {
+            let note = fail.message(cx.l10n);
+            let btn = self.search_retry_button.rect();
+            let label = Rect::new(
+                btn.right() + t.mm(2.0),
+                btn.y,
+                (self.screen.x + self.screen.w - t.margin - (btn.right() + t.mm(2.0))).max(0),
+                t.button_h,
+            );
+            self.search_retry_button.draw(cx);
+            cx.line(&note, t.small.gray(INK2), label, HAlign::Left);
         }
     }
 }
