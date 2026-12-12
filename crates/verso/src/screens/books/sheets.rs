@@ -118,7 +118,7 @@ impl NameSheet {
 /// A synopsis as HTML for the styled text reader. Plain text (no tags) keeps
 /// its paragraphs, which HTML would run together: blank lines part
 /// paragraphs, single newlines break lines.
-pub(super) fn synopsis_html(text: &str) -> String {
+pub(crate) fn synopsis_html(text: &str) -> String {
     let markup = text
         .match_indices('<')
         .any(|(i, _)| text[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'));

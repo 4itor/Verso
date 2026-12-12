@@ -75,6 +75,7 @@ mod sheets;
 mod text;
 mod thumbnails;
 use browse::GroupTile;
+pub(crate) use cover_draw::cover_title_style;
 use cover_draw::{
     FINISHED_TITLE, LIBRARY_HEADER_GAP_MM, LIBRARY_HEADER_H_MM, LIBRARY_HEADER_TOP_MM, cover_outline, draw_cover,
     draw_finished_badge, draw_number_badge, draw_pinned_badge, folder_title_style, grid_cover_rect, grid_folder_rect,
@@ -88,10 +89,8 @@ use rows::library_grid;
 use selection::Selection;
 #[cfg(test)]
 pub(super) use sheets::fit_samples;
-pub(crate) use sheets::{ConfirmDelete, Details};
-use sheets::{
-    ConfirmRequest, JumpEvent, NameEvent, NameOperation, NameSheet, PageJump, refresh_sheet_page, synopsis_html,
-};
+pub(crate) use sheets::{ConfirmDelete, Details, synopsis_html};
+use sheets::{ConfirmRequest, JumpEvent, NameEvent, NameOperation, NameSheet, PageJump, refresh_sheet_page};
 use text::{
     CountNoun, counted, folder_delete_message, folder_subtitle, missing_message, path_tail, smart_counts, status,
 };

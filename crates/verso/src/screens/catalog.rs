@@ -1,15 +1,21 @@
 //! One catalogue open: its feeds as text rows — sections to tap into, books
-//! whose sheet arrives with downloads — paging through the feed's entries
-//! locally and through the server's *Previous* and *Next* links, Back up the
+//! opening a sheet with the cover, details, summary and one *Download*
+//! button per readable format — paging through the feed's entries locally
+//! and through the server's *Previous* and *Next* links, Back up the
 //! visited stack, and 🔍 where the server offers search. Fetches run on
 //! short-lived threads through [`CatalogueClient`], at most three at a time,
 //! each worker with its own mailbox so a description fetch never cancels a
-//! feed fetch; only the newest request's reply arrives, by generation, so a
-//! stale reply after Back is dropped. Parsing happens on the thread; the UI
-//! gets a finished [`Feed`]. An open catalogue holds Wi-Fi in Automatic
-//! mode, like an open Wikipedia tab, dropping the hold on sleep and taking
-//! it again on wake; with Automatic mode off and Wi-Fi off nothing is
-//! requested and the page shows lookup's Wi-Fi-off note.
+//! feed fetch and a cover fetch never cancels either; only the newest
+//! request's reply arrives, by generation, so a stale reply after Back is
+//! dropped. Parsing and cover decoding happen on the thread; the UI gets a
+//! finished [`Feed`] or a scaled cover. Downloads run on
+//! [`crate::opds::downloads::Downloads`], shared through the store; opening
+//! the page activates it (with the page's waker) so the cold records load on
+//! its thread, and rows and the sheet follow its `Status::revision`. An
+//! open catalogue holds Wi-Fi in Automatic mode, like an open Wikipedia
+//! tab, dropping the hold on sleep and taking it again on wake; with
+//! Automatic mode off and Wi-Fi off nothing is requested and the page shows
+//! lookup's Wi-Fi-off note.
 //!
 //! The stack keeps its parsed feeds until they would pass [`STACK_BYTES`];
 //! beyond that only the URL (and the page's local list page, and its server
@@ -20,23 +26,36 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::geom::Rect;
-use crate::gfx::{HAlign, Icon};
+use crate::gfx::{ColorMode, HAlign, Icon};
 use crate::i18n::L10n;
+use crate::library::covers::{self, CoverImage};
 use crate::library::format::BookFormat;
 use crate::lock::MutexExt;
 use crate::net::FetchError;
 use crate::opds::atom::{self, FEED_LIMIT};
 use crate::opds::client::{Auth, CatalogueClient, ClientError, log_host};
-use crate::opds::feed::{Acquisition, EntryKind, Feed, Search};
+use crate::opds::downloads::{Download, DownloadError, Downloads, Key, Status, Step};
+use crate::opds::feed::{Access, Acquisition, Entry, EntryKind, Feed, Search};
 use crate::opds::opensearch::{DESCRIPTION_LIMIT, Template};
 use crate::platform::wifi::{Hold, Keeper, Link, Wait};
 use crate::platform::{KeyAction, TextInput, Waker};
+use crate::screens::books::{cover_title_style, synopsis_html};
+use crate::screens::dictionary::styled_blocks;
+use crate::screens::paged_text::PagedText;
 use crate::screens::{Action, EventCx, Screen};
 use crate::store::{Catalog as SavedCatalog, Store};
 use crate::ui::gesture::{Direction, Gesture};
-use crate::ui::theme::{INK2, Theme};
+use crate::ui::theme::{INK, INK2, PAPER, Theme};
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{Button, ButtonKind, IconButton, Keyboard, List, ListEvent, Pager, TextField, TopBar};
+use crate::ui::widgets::{Button, ButtonKind, IconButton, Keyboard, List, ListEvent, Pager, Sheet, TextField, TopBar};
+
+/// The most bytes one cover fetch may hold (the thumbnail link preferred).
+const COVER_LIMIT: u64 = 2 * 1024 * 1024;
+/// The most pixels a cover may decode to (about 4 MP, as the plan bounds).
+const COVER_PIXELS: u64 = 4 * 1024 * 1024;
+/// The cover slot in the book sheet, on a monochrome screen.
+const COVER_W: u32 = covers::WIDTH;
+const COVER_H: u32 = covers::HEIGHT;
 
 /// The most parsed-feed bytes the Back stack keeps: titles, entries and the
 /// links they retain, as the plan counts them.
@@ -114,21 +133,26 @@ impl From<ClientError> for FetchFail {
     }
 }
 
-/// What one fetch thread was asked for: a feed at `url`, or the OpenSearch
-/// description a feed's search still needs. The id is the mailbox's
-/// generation, so a reply for a superseded request is dropped.
+/// What one fetch thread was asked for: a feed at `url`, the OpenSearch
+/// description a feed's search still needs, or a book's cover. The id is
+/// the mailbox's generation, so a reply for a superseded request is
+/// dropped.
 #[derive(Clone, Debug)]
 enum Ask {
     Feed(String),
     Description(String),
+    Cover(String),
 }
 
-/// What a fetch thread answers.
+/// What a fetch thread answers. A cover that fails to fetch, or decodes
+/// past the pixel cap, or isn't an image at all, is `Ok(None)`: the sheet
+/// shows its placeholder, as it does for a book with no cover link.
 #[derive(Clone, Debug)]
 enum Got {
     Feed(Box<Feed>),
     /// The description's template, when it yields one. `None` hides 🔍.
     Description(Option<Template>),
+    Cover(Option<CoverImage>),
 }
 
 struct Mailbox {
@@ -152,6 +176,8 @@ struct Service {
     wait: Duration,
     auth: Arc<Auth>,
     address: String,
+    /// The colour mode covers decode to.
+    color: ColorMode,
     queue: Mutex<Queue>,
 }
 
@@ -192,6 +218,7 @@ impl Service {
             WIFI_WAIT,
             store.catalog_auth(catalog),
             catalog.url.clone(),
+            store.color_mode(),
         )
     }
 
@@ -203,7 +230,7 @@ impl Service {
         catalog: &SavedCatalog,
         auth: Arc<Auth>,
     ) -> Arc<Self> {
-        Self::with(keeper, link, wait, auth, catalog.url.clone())
+        Self::with(keeper, link, wait, auth, catalog.url.clone(), ColorMode::Gray8)
     }
 
     fn with(
@@ -212,8 +239,9 @@ impl Service {
         wait: Duration,
         auth: Arc<Auth>,
         address: String,
+        color: ColorMode,
     ) -> Arc<Self> {
-        Arc::new(Self { keeper, link, wait, auth, address, queue: Mutex::default() })
+        Arc::new(Self { keeper, link, wait, auth, address, color, queue: Mutex::default() })
     }
 
     /// Holds Wi-Fi in Automatic mode while the catalogue page is open:
@@ -326,8 +354,42 @@ impl Service {
                 let template = crate::opds::opensearch::parse(&answer.body, &answer.final_url).ok().flatten();
                 Ok(Got::Description(template))
             }
+            Ask::Cover(url) => {
+                // A failed or undecodable cover is no cover, never an
+                // error the sheet must explain: the placeholder stands.
+                let cover = client.get(url, COVER_LIMIT).ok().and_then(|answer| scale_cover(&answer.body, self.color));
+                Ok(Got::Cover(cover))
+            }
         }
     }
+}
+
+/// Decodes a fetched cover to the sheet's slot, on white: the byte cap
+/// is the fetch's, the pixel cap (about 4 MP) is checked on the
+/// decoder's dimensions before any pixel is decoded, so a small file
+/// claiming a huge image is refused cheaply. SVG covers go through the
+/// library's renderer (`covers::from_bytes`), which bounds them itself.
+fn scale_cover(bytes: &[u8], color: ColorMode) -> Option<CoverImage> {
+    use image::{ImageDecoder, ImageReader};
+    use std::io::Cursor;
+    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let is_svg = bytes.iter().take(1024).any(|b| *b == b'<') && bytes.windows(4).take(64).any(|w| w == b"<svg");
+    if !is_svg {
+        if !matches!(
+            reader.format(),
+            Some(
+                image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP | image::ImageFormat::Gif
+            )
+        ) {
+            return None;
+        }
+        let decoder = reader.into_decoder().ok()?;
+        let (w, h) = decoder.dimensions();
+        if w == 0 || h == 0 || w as u64 * h as u64 > COVER_PIXELS {
+            return None;
+        }
+    }
+    covers::from_bytes(bytes, COVER_W, COVER_H, color).ok()
 }
 
 /// One worker's requests (feeds, or descriptions). Only the newest one's
@@ -449,6 +511,400 @@ struct SearchBox {
     keyboard: Keyboard,
 }
 
+/// What the book sheet shows, from the download service's status: the
+/// book is in the library, a download is queued or running, it failed
+/// (with why), or nothing yet.
+#[derive(Clone, Debug, PartialEq)]
+enum BookState {
+    Available,
+    InLibrary,
+    Waiting,
+    Working(Step),
+    Failed(DownloadError),
+}
+
+impl BookState {
+    fn from_status(status: &Status, catalog_id: &str, entry_id: &str) -> Self {
+        let key = Key { catalog: catalog_id.to_owned(), entry: entry_id.to_owned() };
+        if status.book(catalog_id, entry_id).is_some() {
+            return BookState::InLibrary;
+        }
+        if let Some((working, step)) = &status.working
+            && *working == key
+        {
+            return BookState::Working(step.clone());
+        }
+        if status.queued.contains(&key) {
+            return BookState::Waiting;
+        }
+        if let Some((_, error)) = status.failed.iter().find(|(failed, _)| *failed == key) {
+            return BookState::Failed(error.clone());
+        }
+        BookState::Available
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self, BookState::Waiting | BookState::Working(_))
+    }
+}
+
+/// One format button in the sheet: the acquisition it downloads (an index
+/// into the entry's acquisitions), its label, and whether it's a sample.
+#[derive(Clone, Debug)]
+struct FormatButton {
+    acquisition: usize,
+    label: String,
+    sample: bool,
+}
+
+/// The sheet's format buttons: one per readable format (the first free
+/// file of each, EPUB first, then the format rank — a second file in the
+/// same format, which some servers list twice, gets no second button
+/// saying the same thing), plus a *Sample* button for a sample file.
+/// A format Verso doesn't read, and a buy/borrow link, get no button;
+/// with none at all the sheet shows *Not available in Verso*.
+fn format_buttons(entry: &Entry, l10n: L10n) -> Vec<FormatButton> {
+    let mut buttons: Vec<FormatButton> = Vec::new();
+    let mut seen: Vec<BookFormat> = Vec::new();
+    for (i, a) in entry.acquisitions().iter().enumerate() {
+        if !a.downloadable() {
+            continue;
+        }
+        let format = a.format.expect("downloadable has a format");
+        let sample = a.access == Access::Sample;
+        if !sample && seen.contains(&format) {
+            continue;
+        }
+        if !sample {
+            seen.push(format);
+        }
+        let label = if sample {
+            l10n.fmt("catalog-sample", &[])
+        } else if entry.acquisitions().iter().filter(|x| x.downloadable()).count() == 1 {
+            l10n.t("catalog-download").into_owned()
+        } else {
+            l10n.fmt("catalog-download-format", &[("format", format_name(format).into())])
+        };
+        buttons.push(FormatButton { acquisition: i, label, sample });
+    }
+    buttons.sort_by_key(|b| {
+        let a = &entry.acquisitions()[b.acquisition];
+        (format_rank(a.format.unwrap_or(BookFormat::Text)), u8::from(b.sample), b.acquisition)
+    });
+    buttons
+}
+
+/// The book sheet: the cover, the details and the paged summary, and
+/// below them the format buttons, progress with *Cancel*, or *Open*
+/// (Phase 11 fills *Open*; here it is inert — the sheet still shows the
+/// book as downloaded).
+struct BookSheet {
+    entry: Entry,
+    cover: Option<CoverImage>,
+    pending_cover: bool,
+    text: PagedText,
+    sheet: Sheet,
+    format_buttons: Vec<(Button, usize)>,
+    cancel_button: Button,
+    open_button: Button,
+    note: Option<String>,
+    note_rect: Rect,
+    cover_rect: Rect,
+    text_rect: Rect,
+    buttons_rect: Rect,
+    state: BookState,
+}
+
+impl BookSheet {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        t: &Theme,
+        screen: Rect,
+        entry: &Entry,
+        catalog_id: &str,
+        status: &Status,
+        cover: Option<CoverImage>,
+        pending_cover: bool,
+        l10n: L10n,
+    ) -> Self {
+        let state = BookState::from_status(status, catalog_id, &entry.id);
+        let mut details = String::new();
+        if !entry.authors.is_empty() {
+            details.push_str(&l10n.fmt("book-details-author", &[("author", entry.authors.join(", ").into())]));
+        }
+        if let Some(series) = &entry.series
+            && !series.trim().is_empty()
+        {
+            if !details.is_empty() {
+                details.push_str("\n\n");
+            }
+            details.push_str(&l10n.fmt("book-details-series", &[("series", series.clone().into())]));
+        }
+        if let Some(language) = &entry.language
+            && !language.trim().is_empty()
+        {
+            if !details.is_empty() {
+                details.push_str("\n\n");
+            }
+            let name = crate::screens::format::language_label(language, l10n).into_owned();
+            details.push_str(&l10n.fmt("book-details-language", &[("language", name.into())]));
+        }
+        let formats = format_list(entry.acquisitions());
+        if !formats.is_empty() {
+            if !details.is_empty() {
+                details.push_str("\n\n");
+            }
+            details.push_str(&formats);
+        }
+        let summary = entry.summary.as_deref().unwrap_or("").trim();
+        let html = if summary.is_empty() {
+            String::new()
+        } else {
+            let markup = summary
+                .match_indices('<')
+                .any(|(i, _)| summary[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'));
+            if markup { summary.to_owned() } else { synopsis_html(summary) }
+        };
+        let mut blocks: Vec<_> = styled_blocks(&crate::dictionary::html_blocks(&html), t, l10n).collect();
+        if blocks.iter().all(|b| !matches!(b, crate::gfx::StyledBlock::Paragraph(p) if !p.text.trim().is_empty())) {
+            blocks = styled_blocks(&[crate::dictionary::Block::plain(l10n.t("catalog-loading"))], t, l10n).collect();
+        }
+        // The details lead the paged text, so they never share its lines.
+        let mut lead: Vec<_> = styled_blocks(&[crate::dictionary::Block::plain(details.clone())], t, l10n).collect();
+        lead.extend(blocks);
+        let blocks = lead;
+        let text = PagedText::new(blocks, "catalogue summary");
+        let height = if screen.w > screen.h { screen.h } else { screen.h * 3 / 4 };
+        let sheet = crate::screens::update::sheet(entry.title.clone(), height, screen, t);
+        let mut this = Self {
+            entry: entry.clone(),
+            cover,
+            pending_cover,
+            text,
+            sheet,
+            format_buttons: Vec::new(),
+            cancel_button: Button::new(l10n.t("common-cancel"), ButtonKind::Secondary),
+            open_button: Button::new(l10n.t("library-action-open"), ButtonKind::Primary),
+            note: None,
+            note_rect: Rect::default(),
+            cover_rect: Rect::default(),
+            text_rect: Rect::default(),
+            buttons_rect: Rect::default(),
+            state: BookState::Available,
+        };
+        this.set_state(state, status, t, l10n);
+        let _ = (catalog_id, pending_cover);
+        this
+    }
+
+    /// Rebuilds the buttons for `state` (the format buttons, progress
+    /// with *Cancel*, or *Open*) and lays the sheet out again.
+    fn set_state(&mut self, state: BookState, status: &Status, t: &Theme, l10n: L10n) {
+        self.state = state.clone();
+        self.note = match &state {
+            BookState::Available => {
+                if format_buttons(&self.entry, l10n).is_empty() {
+                    Some(l10n.t("catalog-not-available").into_owned())
+                } else {
+                    None
+                }
+            }
+            BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
+            BookState::Waiting => Some(l10n.t("catalog-state-waiting").into_owned()),
+            BookState::Working(step) => Some(state_line(step, l10n)),
+            BookState::Failed(error) => Some(download_error_line(error, l10n)),
+        };
+        let _ = status;
+        self.place(t, l10n);
+    }
+
+    fn place(&mut self, t: &Theme, l10n: L10n) {
+        let c = self.sheet.content(t);
+        let gap = t.mm(3.0);
+        let bottom = t.mm(3.0);
+        // Buttons at the bottom: the format buttons in a column, else
+        // Cancel (while busy) or Open (in the library) at the right.
+        let buttons_h = if self.state.busy() || self.state == BookState::InLibrary {
+            t.button_h
+        } else {
+            let n = format_buttons(&self.entry, l10n).len().max(1);
+            n as i32 * t.button_h + (n as i32 - 1) * gap
+        };
+        self.buttons_rect = Rect::new(c.x, c.bottom() - bottom - buttons_h, c.w, buttons_h);
+        let y = self.buttons_rect.y;
+        self.format_buttons.clear();
+        if !self.state.busy() && self.state != BookState::InLibrary {
+            let buttons = format_buttons(&self.entry, l10n);
+            for (k, b) in buttons.iter().enumerate() {
+                let kind = if k == 0 && !b.sample { ButtonKind::Primary } else { ButtonKind::Secondary };
+                let mut button = Button::new(b.label.clone(), kind);
+                button.place(Rect::new(c.x, y + k as i32 * (t.button_h + gap), c.w, t.button_h), t);
+                self.format_buttons.push((button, b.acquisition));
+            }
+        }
+        let half = (c.w - gap) / 2;
+        self.cancel_button.place(Rect::new(c.x, y, half, t.button_h), t);
+        self.cancel_button.enabled = self.state.busy();
+        self.open_button.place(Rect::new(c.right() - half, y, half, t.button_h), t);
+        self.open_button.enabled = self.state == BookState::InLibrary;
+        // The note (progress, failure, …) over the buttons.
+        self.note_rect = Rect::new(c.x, y - gap - t.row, c.w, t.row);
+        // The cover at the top left; the paged text (details first, then
+        // the summary) beside it, running down past the cover's bottom,
+        // so a tall cover never squeezes it into a strip. With no cover
+        // slot the text takes the full width.
+        let cover_w = (COVER_W as i32).min(c.w / 3).max(t.mm(20.0));
+        let cover_h = cover_w * 3 / 2;
+        self.cover_rect = Rect::new(c.x, c.y, cover_w, cover_h);
+        let has_side = self.cover.is_some() || self.pending_cover;
+        let floor = self.note_rect.y - gap;
+        self.text_rect = if has_side {
+            let x = self.cover_rect.right() + gap;
+            Rect::new(x, c.y, c.right() - x, (floor - c.y).max(1))
+        } else {
+            Rect::new(c.x, c.y, c.w, (floor - c.y).max(1))
+        };
+        self.text.place(self.text_rect, t);
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let t = cx.theme;
+        self.sheet.draw(cx);
+        if let Some(cover) = &self.cover {
+            cover.blit(cx.canvas, self.cover_rect);
+            cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
+        } else {
+            cx.canvas.fill_rounded_rect(self.cover_rect, t.radius, PAPER);
+            cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
+            let inset = t.mm(2.0).min(self.cover_rect.w / 12);
+            let title = Rect::new(
+                self.cover_rect.x + inset,
+                self.cover_rect.y + self.cover_rect.h / 8,
+                self.cover_rect.w - 2 * inset,
+                self.cover_rect.h * 3 / 5,
+            );
+            let style = cover_title_style(cx.text, &self.entry.title, title.w, t);
+            cx.paragraph(&self.entry.title, style, title, HAlign::Center);
+            cx.hline(
+                self.cover_rect.y + self.cover_rect.h * 3 / 4,
+                self.cover_rect.x + self.cover_rect.w * 2 / 5,
+                self.cover_rect.x + self.cover_rect.w * 3 / 5,
+                t.hairline,
+                INK,
+            );
+            if !self.entry.authors.is_empty() {
+                cx.line(
+                    &self.entry.authors.join(", "),
+                    t.caption.gray(INK2),
+                    Rect::new(
+                        self.cover_rect.x + inset,
+                        self.cover_rect.bottom() - self.cover_rect.h / 6,
+                        self.cover_rect.w - 2 * inset,
+                        self.cover_rect.h / 8,
+                    ),
+                    HAlign::Center,
+                );
+            }
+        }
+        self.text.draw(cx);
+        if let Some(note) = &self.note {
+            cx.line(
+                note,
+                t.small.gray(if matches!(self.state, BookState::Failed(_)) { INK } else { INK2 }),
+                self.note_rect,
+                HAlign::Left,
+            );
+        }
+        for (button, _) in &self.format_buttons {
+            button.draw(cx);
+        }
+        if self.state.busy() {
+            self.cancel_button.draw(cx);
+        }
+        if self.state == BookState::InLibrary {
+            self.open_button.draw(cx);
+        }
+    }
+
+    /// The format button tapped, as its acquisition's index; `None` for
+    /// *Cancel*, *Open* (Phase 11) or a tap elsewhere. `Close` closes.
+    fn on_gesture(&mut self, g: &Gesture) -> Option<SheetChoice> {
+        if self.sheet.on_gesture(g) {
+            return Some(SheetChoice::Close);
+        }
+        for (button, acquisition) in &mut self.format_buttons {
+            if button.on_gesture(g) {
+                return Some(SheetChoice::Download(*acquisition));
+            }
+        }
+        if self.state.busy() && self.cancel_button.on_gesture(g) {
+            return Some(SheetChoice::Cancel);
+        }
+        if self.state == BookState::InLibrary && self.open_button.on_gesture(g) {
+            // Phase 11 carries `Action::OpenBook(Book)`; until then the
+            // tap does nothing (the sheet still shows the book).
+            return Some(SheetChoice::Open);
+        }
+        self.text.on_gesture(g);
+        None
+    }
+
+    fn on_key(&mut self, key: KeyAction) -> bool {
+        self.text.on_key(key)
+    }
+}
+
+/// What a tap on the book sheet asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SheetChoice {
+    Close,
+    Download(usize),
+    Cancel,
+    Open,
+}
+
+/// A working step as the sheet's note.
+fn state_line(step: &Step, l10n: L10n) -> String {
+    match step {
+        Step::Preparing => l10n.t("catalog-state-preparing").into_owned(),
+        Step::Downloading { done, total } => {
+            l10n.fmt("catalog-state-downloading", &[("percent", (*done * 100 / (*total).max(1)).into())])
+        }
+        Step::Finishing => l10n.t("catalog-state-finishing").into_owned(),
+    }
+}
+
+/// A download failure as the sheet shows it. `Invalid` and `HiddenText`
+/// carry intake's own wording; the rest map onto the catalogue's words.
+fn download_error_line(error: &DownloadError, l10n: L10n) -> String {
+    use crate::update::CheckError;
+    match error {
+        DownloadError::Network(CheckError::WifiOff) => l10n.t("catalog-err-wifi-off").into_owned(),
+        DownloadError::Network(CheckError::NotConnected) => l10n.t("catalog-err-not-connected").into_owned(),
+        DownloadError::Network(_) => l10n.t("catalog-err-no-connection").into_owned(),
+        DownloadError::Login => l10n.t("catalog-err-login").into_owned(),
+        DownloadError::Forbidden => l10n.t("catalog-err-forbidden").into_owned(),
+        DownloadError::NotFound => l10n.t("catalog-err-not-found").into_owned(),
+        DownloadError::Status(code) => l10n.fmt("catalog-err-status", &[("code", (*code).into())]),
+        DownloadError::Fetch(e) => match e {
+            FetchError::Timeout => l10n.t("catalog-err-timeout").into_owned(),
+            FetchError::Status(429) => l10n.t("catalog-err-busy").into_owned(),
+            FetchError::Status(code) => l10n.fmt("catalog-err-status", &[("code", (*code).into())]),
+            FetchError::TooLarge(_) => l10n.t("catalog-err-too-large").into_owned(),
+            _ => l10n.t("catalog-err-unreachable").into_owned(),
+        },
+        DownloadError::TooLarge => l10n.t("catalog-err-too-large").into_owned(),
+        DownloadError::SpaceFull => l10n.fmt("catalog-err-space", &[("device", crate::platform::device_name().into())]),
+        DownloadError::Invalid(msg) => l10n.fmt("catalog-sheet-error", &[("error", msg.clone().into())]),
+        DownloadError::HiddenText(msg) => l10n.fmt("catalog-sheet-error", &[("error", msg.clone().into())]),
+        DownloadError::Io(_) => l10n.t("catalog-err-disk").into_owned(),
+        DownloadError::LiveDataEdited => l10n.t("catalog-err-live-edited").into_owned(),
+        DownloadError::UnsupportedFormat => l10n.t("catalog-err-unsupported").into_owned(),
+        DownloadError::UnknownCatalog => l10n.t("catalog-err-unknown-catalog").into_owned(),
+        DownloadError::Cancelled => l10n.t("common-cancel").into_owned(),
+    }
+}
+
 /// The catalogue page. `new` opens the catalogue's own address; a section
 /// or a paging link pushes another visited feed onto the stack.
 pub struct Catalog {
@@ -458,6 +914,14 @@ pub struct Catalog {
     service: Arc<Service>,
     feeds: Worker,
     descriptions: Worker,
+    covers: Worker,
+    /// The catalogue whose page this is (its id keys downloads).
+    catalog_id: String,
+    /// Book downloads, shared through the store.
+    downloads: Arc<Downloads>,
+    /// The last [`Status`] revision the rows and sheet were laid out
+    /// for; the page refreshes when it moves.
+    seen_revision: u64,
     /// The visited stack, bottom first; the last is showing.
     stack: Vec<Visited>,
     showing: Showing,
@@ -465,10 +929,14 @@ pub struct Catalog {
     pending_feed: Option<u64>,
     /// A description fetch in flight for the showing feed, if any.
     pending_description: Option<u64>,
+    /// A cover fetch in flight for the open sheet, if any.
+    pending_cover: Option<u64>,
     /// 🔍 was tapped while its description was still fetched.
     search_asked: bool,
     /// Search's field, while the keyboard is up.
     searching: Option<SearchBox>,
+    /// The book sheet, while a book is open.
+    sheet: Option<BookSheet>,
     top: TopBar,
     search_button: IconButton,
     list: List,
@@ -480,6 +948,8 @@ pub struct Catalog {
     retry_button: Button,
     /// The Wi-Fi hold while the page is open (dropped on sleep).
     hold: Option<Hold>,
+    /// The waker the workers and downloads wake the page with.
+    waker: Waker,
 }
 
 impl Catalog {
@@ -496,24 +966,45 @@ impl Catalog {
         service: Arc<Service>,
         catalog: SavedCatalog,
     ) -> Self {
+        Self::with_downloads(t, screen, store, waker, service, catalog, None)
+    }
+
+    fn with_downloads(
+        t: &Theme,
+        screen: Rect,
+        store: Store,
+        waker: Waker,
+        service: Arc<Service>,
+        catalog: SavedCatalog,
+        downloads: Option<Arc<Downloads>>,
+    ) -> Self {
         let l10n = store.l10n();
         let mut top = TopBar::new(catalog.name.clone(), true);
         if top.title.trim().is_empty() {
             top.title = catalog.url.clone();
         }
         top.place(screen, t);
+        let downloads = downloads.unwrap_or_else(|| store.catalog_downloads());
+        let seen_revision = downloads.revision();
+        let covers = Worker::new(service.clone(), waker.clone());
         let mut this = Self {
             screen,
             store,
             service: service.clone(),
             feeds: Worker::new(service.clone(), waker.clone()),
-            descriptions: Worker::new(service, waker),
+            descriptions: Worker::new(service, waker.clone()),
+            covers,
+            catalog_id: catalog.id.clone(),
+            downloads: downloads.clone(),
+            seen_revision,
             stack: vec![Visited::new(catalog.url.trim().to_owned())],
             showing: Showing::Loading,
             pending_feed: None,
             pending_description: None,
+            pending_cover: None,
             search_asked: false,
             searching: None,
+            sheet: None,
             top,
             search_button: IconButton::new(Icon::Search),
             list: List::new(Vec::new()),
@@ -523,7 +1014,10 @@ impl Catalog {
             next_button: Button::new(l10n.t("catalog-next"), ButtonKind::Secondary),
             retry_button: Button::new(l10n.t("common-try-again"), ButtonKind::Primary),
             hold: None,
+            waker: waker.clone(),
         };
+        // The cold records load on the download thread, woken here.
+        downloads.activate(&waker);
         this.hold = this.service.hold_wifi();
         this.place(t);
         let url = this.stack[0].url.clone();
@@ -691,17 +1185,108 @@ impl Catalog {
     /// The rows for the showing feed: sections with a chevron, books with
     /// their authors and formats. A tap's index is the feed entry's.
     fn reload_rows(&mut self, t: &Theme) {
+        let status = self.downloads.status();
+        let l10n = self.store.l10n();
         let rows = match &self.showing {
-            Showing::Feed(feed) => feed.entries.iter().map(row_for).collect(),
+            Showing::Feed(feed) => feed.entries.iter().map(|e| row_for(e, &self.catalog_id, &status, l10n)).collect(),
             _ => Vec::new(),
         };
         let moved = rows.len() != self.list.rows.len()
-            || rows.iter().zip(&self.list.rows).any(|(new, old)| new.label != old.label);
+            || rows
+                .iter()
+                .zip(&self.list.rows)
+                .any(|(new, old)| new.label != old.label || new.sub != old.sub || new.value != old.value);
         if moved {
             self.list.cancel_press();
         }
         self.list.rows = rows;
         self.list.place(self.list_rect, t.row2, t.margin);
+    }
+
+    /// Takes a download-status change in: rows and the open sheet follow
+    /// the new revision. Returns whether anything changed.
+    fn receive_status(&mut self, t: &Theme) -> bool {
+        let status = self.downloads.status();
+        if status.revision == self.seen_revision {
+            return false;
+        }
+        self.seen_revision = status.revision;
+        let l10n = self.store.l10n();
+        if let Some(sheet) = &mut self.sheet {
+            let entry_id = sheet.entry.id.clone();
+            let state = BookState::from_status(&status, &self.catalog_id, &entry_id);
+            sheet.set_state(state, &status, t, l10n);
+        }
+        self.place(t);
+        true
+    }
+
+    /// Opens the book sheet for `entry`: its cover fetch starts (the
+    /// thumbnail preferred), and the sheet follows the download status.
+    fn open_sheet(&mut self, entry: &Entry, t: &Theme) {
+        let url = entry.thumbnail.clone().or_else(|| entry.cover.clone());
+        self.pending_cover = url.map(|u| self.covers.request(Ask::Cover(u)));
+        let status = self.downloads.status();
+        let l10n = self.store.l10n();
+        let mut sheet =
+            BookSheet::new(t, self.screen, entry, &self.catalog_id, &status, None, self.pending_cover.is_some(), l10n);
+        sheet.place(t, l10n);
+        self.sheet = Some(sheet);
+    }
+
+    fn close_sheet(&mut self) {
+        self.sheet = None;
+        self.covers.cancel();
+        self.pending_cover = None;
+    }
+
+    /// Queues `entry`'s `acquisition` for download.
+    fn start_download(&mut self, entry: &Entry, acquisition: usize, waker: &Waker) {
+        let Some(job_entry) = entry.acquisitions().get(acquisition) else { return };
+        let job = Download::from_entry(&self.catalog_id, entry, job_entry);
+        self.downloads.download(job, waker);
+    }
+
+    /// A tap on the open sheet: download, cancel a queued or running
+    /// download, or close.
+    fn sheet_choice(&mut self, choice: SheetChoice, _cx: &mut EventCx) {
+        match choice {
+            SheetChoice::Close => self.close_sheet(),
+            SheetChoice::Download(acquisition) => {
+                let entry = self.sheet.as_ref().map(|s| s.entry.clone());
+                if let Some(entry) = entry {
+                    let waker = self.waker.clone();
+                    self.start_download(&entry, acquisition, &waker);
+                }
+            }
+            SheetChoice::Cancel => {
+                if let Some(sheet) = &self.sheet {
+                    let key = Key { catalog: self.catalog_id.clone(), entry: sheet.entry.id.clone() };
+                    self.downloads.cancel(&key);
+                }
+            }
+            SheetChoice::Open => {}
+        }
+    }
+
+    /// Takes a cover reply in: the sheet's picture lands, or stays the
+    /// placeholder when the fetch or decode failed.
+    fn receive_cover(&mut self, t: &Theme) -> bool {
+        let Some((id, result)) = self.covers.receive() else { return false };
+        if self.pending_cover != Some(id) {
+            return false;
+        }
+        self.pending_cover = None;
+        let cover = match result {
+            Ok(Got::Cover(cover)) => cover,
+            _ => None,
+        };
+        let Some(sheet) = &mut self.sheet else { return true };
+        sheet.cover = cover;
+        sheet.pending_cover = false;
+        let l10n = self.store.l10n();
+        sheet.place(t, l10n);
+        true
     }
 
     /// The server neighbours of the showing feed (its own links, or the
@@ -848,16 +1433,16 @@ impl Catalog {
         }
     }
 
-    /// A row tapped: a section pushes its feed. A book's sheet arrives with
-    /// downloads, so a book row does nothing yet.
+    /// A row tapped: a section pushes its feed, a book opens its sheet.
     fn tapped(&mut self, index: usize, t: &Theme) {
-        let href = match &self.showing {
-            Showing::Feed(feed) => feed.entries.get(index).and_then(|e| e.navigation_href().map(str::to_owned)),
-            _ => None,
-        };
-        if let Some(href) = href {
+        let Showing::Feed(feed) = &self.showing else { return };
+        let Some(entry) = feed.entries.get(index).cloned() else { return };
+        if let Some(href) = entry.navigation_href() {
+            let href = href.to_owned();
             self.follow(&href, t);
+            return;
         }
+        self.open_sheet(&entry, t);
     }
 
     /// The showing feed's server link for `next`.
@@ -876,8 +1461,14 @@ impl Catalog {
 }
 
 /// One feed entry as a row: a section (chevron, its summary as text) or a
-/// book (authors and formats under its title).
-fn row_for(entry: &crate::opds::feed::Entry) -> crate::ui::widgets::list::Row {
+/// book (authors and formats under its title, and its download state on
+/// the right: progress while it downloads, *In library* once it has).
+fn row_for(
+    entry: &crate::opds::feed::Entry,
+    catalog_id: &str,
+    status: &Status,
+    l10n: L10n,
+) -> crate::ui::widgets::list::Row {
     let mut row = crate::ui::widgets::list::Row::new(entry.title.clone());
     match &entry.kind {
         EntryKind::Navigation { .. } => {
@@ -900,6 +1491,18 @@ fn row_for(entry: &crate::opds::feed::Entry) -> crate::ui::widgets::list::Row {
             }
             if !sub.is_empty() {
                 row = row.sub(sub);
+            }
+            match BookState::from_status(status, catalog_id, &entry.id) {
+                BookState::Available | BookState::Failed(_) => {}
+                BookState::InLibrary => {
+                    row = row.value(l10n.t("catalog-in-library").into_owned());
+                }
+                BookState::Waiting => {
+                    row = row.value(l10n.t("catalog-state-waiting").into_owned());
+                }
+                BookState::Working(step) => {
+                    row = row.value(state_line(&step, l10n));
+                }
             }
         }
     }
@@ -966,8 +1569,12 @@ impl Screen for Catalog {
     fn draw(&mut self, cx: &mut DrawCx) {
         let t = cx.theme;
         self.top.draw(cx);
-        if self.searchable() && self.searching.is_none() {
+        if self.searchable() && self.searching.is_none() && self.sheet.is_none() {
             self.search_button.draw(cx);
+        }
+        if let Some(sheet) = &mut self.sheet {
+            sheet.draw(cx);
+            return;
         }
         match &self.showing {
             Showing::Loading => {
@@ -1006,6 +1613,13 @@ impl Screen for Catalog {
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         cx.redraw();
         let t = cx.theme;
+        if self.sheet.is_some() {
+            let choice = self.sheet.as_mut().unwrap().on_gesture(&g);
+            if let Some(choice) = choice {
+                self.sheet_choice(choice, cx);
+            }
+            return Action::None;
+        }
         if self.top.on_gesture(&g) {
             return self.back(t);
         }
@@ -1103,6 +1717,10 @@ impl Screen for Catalog {
 
     fn on_key(&mut self, key: KeyAction, cx: &mut EventCx) -> Action {
         cx.redraw();
+        if let Some(sheet) = &mut self.sheet {
+            sheet.on_key(key);
+            return Action::None;
+        }
         if self.searching.is_some() {
             return Action::None;
         }
@@ -1145,6 +1763,8 @@ impl Screen for Catalog {
     fn on_background(&mut self, cx: &mut EventCx) {
         let mut changed = self.receive_feed(cx.theme);
         changed |= self.receive_description(cx.theme);
+        changed |= self.receive_cover(cx.theme);
+        changed |= self.receive_status(cx.theme);
         // A description that landed with a template opens the keyboard the
         // reader asked for when they tapped 🔍.
         if self.search_asked && self.pending_description.is_none() && self.template().is_some() {
@@ -1158,7 +1778,7 @@ impl Screen for Catalog {
     }
 
     fn busy(&self) -> bool {
-        self.pending_feed.is_some() || self.pending_description.is_some()
+        self.pending_feed.is_some() || self.pending_description.is_some() || self.pending_cover.is_some()
     }
 
     fn on_sleep(&mut self) {

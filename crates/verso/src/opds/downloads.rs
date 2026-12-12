@@ -70,7 +70,6 @@ pub struct Download {
 
 impl Download {
     /// The job for one file of `entry` in catalogue `catalog_id`.
-    #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn from_entry(catalog_id: &str, entry: &Entry, acquisition: &Acquisition) -> Self {
         Self {
             catalog: catalog_id.to_owned(),
@@ -371,7 +370,6 @@ enum Work {
 }
 
 impl Downloads {
-    #[allow(dead_code)] // reached through `Store::catalog_downloads` (Phase 10)
     pub fn new(store: &Store) -> Arc<Self> {
         let updates = store.updates();
         let device =
@@ -408,14 +406,12 @@ impl Downloads {
         self.lock().status.clone()
     }
 
-    #[allow(dead_code)] // the catalogue page and sheet (Phase 10)
     pub fn revision(&self) -> u64 {
         self.lock().status.revision
     }
 
     /// Downloads `job`'s book in the background, unless it's already
     /// queued or running.
-    #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn download(self: &Arc<Self>, job: Download, waker: &Waker) {
         if let Some(queued) = self.enqueue(job) {
             self.queue(Work::Job(queued), waker);
@@ -429,7 +425,6 @@ impl Downloads {
     /// service's one thread, ahead of the first job it handles, and
     /// the page is woken when the map lands. Once loaded, this does
     /// nothing.
-    #[allow(dead_code)] // the catalogue page and sheet (Phase 10)
     pub fn activate(self: &Arc<Self>, waker: &Waker) {
         let queued = {
             let mut state = self.lock();
@@ -509,7 +504,6 @@ impl Downloads {
     /// Sends `work` to the download thread, starting it on first use,
     /// and stores `waker` as the page to wake. The thread holds only a
     /// weak reference, and ends when `Downloads` is dropped.
-    #[allow(dead_code)] // reached through `download`/`activate` (Phase 10)
     fn queue(self: &Arc<Self>, work: Work, waker: &Waker) {
         self.lock().waker = Some(waker.clone());
         let _ = self.ensure_thread(work);

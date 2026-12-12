@@ -125,7 +125,7 @@ pub(super) fn folder_title_style(t: &Theme, screen: Rect) -> TextStyle {
 /// The title style on a cover drawn without an image: 10 pt Literata, or
 /// smaller on small covers (6" grids), so no word of the title breaks
 /// mid-word. Never below 5.5 pt.
-pub(super) fn cover_title_style(text: &mut crate::gfx::TextRenderer, title: &str, width: i32, t: &Theme) -> TextStyle {
+pub(crate) fn cover_title_style(text: &mut crate::gfx::TextRenderer, title: &str, width: i32, t: &Theme) -> TextStyle {
     let mut style = TextStyle { family: Family::Serif, ..t.heading };
     let longest = text.longest_word(title, style);
     // A little slack for hinting at the smaller size.

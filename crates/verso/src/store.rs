@@ -1053,7 +1053,6 @@ impl Store {
         self.dictionary_downloads.get_or_init(|| crate::dictionary::downloads::Downloads::new(self)).clone()
     }
     /// Catalogue book downloads and the `verso-opds-download` thread.
-    #[allow(dead_code)] // the book sheet (Phase 10)
     pub fn catalog_downloads(&self) -> std::sync::Arc<crate::opds::downloads::Downloads> {
         self.catalog_downloads.get_or_init(|| crate::opds::downloads::Downloads::new(self)).clone()
     }
