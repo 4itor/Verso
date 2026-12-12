@@ -222,6 +222,18 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
         )?;
     }
     store.rebuild_home_summary(&index)?;
+    // One catalogue saved, so the Catalogs icon is in the tray throughout
+    // the sweep below.
+    store.update_catalogs(|catalogs| {
+        catalogs.push(crate::store::Catalog {
+            id: "fit".into(),
+            name: "Fit catalogue".into(),
+            url: "http://127.0.0.1/opds".into(),
+            username: String::new(),
+            password: String::new(),
+            preset: "other".into(),
+        })
+    })?;
     let offer = Offer {
         version: "0.9.0".parse()?,
         released: "2026-12-01".into(),
@@ -245,9 +257,28 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
         assert!(books.title_rect.right() <= books.battery_rect.x, "{w}x{h}");
         assert!(books.battery_rect.right() <= books.search_action.rect().x, "{w}x{h}");
         assert!(books.search_action.rect().right() <= books.rescan_action.rect().x, "{w}x{h}");
-        assert!(books.rescan_action.rect().right() < books.transfer_action.rect().x, "{w}x{h}: gap before Wi-Fi");
+        assert!(books.rescan_action.rect().right() <= books.catalogs_action.rect().x, "{w}x{h}: rescan|Catalogs");
+        // Wide screens keep a real gap before Wi-Fi transfer; on a narrow
+        // screen the icon's centre sits one touch target left of Wi-Fi's.
+        if w < t.mm(100.0) {
+            assert!(
+                books.transfer_action.rect().center().x - books.catalogs_action.rect().center().x >= t.target - 1,
+                "{w}x{h}: touch target before Wi-Fi"
+            );
+        } else {
+            assert!(books.catalogs_action.rect().right() < books.transfer_action.rect().x, "{w}x{h}: gap before Wi-Fi");
+        }
         assert!(books.transfer_action.rect().right() <= books.settings_action.rect().x, "{w}x{h}");
-        assert!(books.settings_action.rect().right() < books.exit.rect().x, "{w}x{h}: gap before Exit");
+        // As before Wi-Fi: a real gap wide, one touch target (centre to
+        // centre) on a narrow screen with the Catalogs icon.
+        if w < t.mm(100.0) {
+            assert!(
+                books.exit.rect().center().x - books.settings_action.rect().center().x >= t.target - 1,
+                "{w}x{h}: touch target before Exit"
+            );
+        } else {
+            assert!(books.settings_action.rect().right() < books.exit.rect().x, "{w}x{h}: gap before Exit");
+        }
         assert!(books.home_action.rect().right() <= books.battery_rect.x, "{w}x{h}");
         assert!(books.exit.rect().right() <= screen.right(), "{w}x{h}");
         // The titles there fit left of the battery in every language.

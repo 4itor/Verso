@@ -205,6 +205,9 @@ impl Screen for Books {
             cx.battery_indicator(self.battery_rect);
             self.search_action.draw(cx);
             self.rescan_action.draw(cx);
+            if self.has_catalogs {
+                self.catalogs_action.draw(cx);
+            }
             self.transfer_action.draw(cx);
             self.settings_action.draw(cx);
             if self.update_dot {
@@ -465,7 +468,9 @@ impl Screen for Books {
             }
         }
         match &mut self.overlay {
-            Some(Overlay::Menu(_, menu) | Overlay::Sort(menu) | Overlay::Browse(menu)) => menu.draw(cx),
+            Some(Overlay::Menu(_, menu) | Overlay::Sort(menu) | Overlay::Browse(menu) | Overlay::Catalogs(_, menu)) => {
+                menu.draw(cx)
+            }
             Some(Overlay::Details(details)) => details.draw(cx),
             Some(Overlay::Synopsis(synopsis)) => synopsis.draw(cx),
             Some(Overlay::Confirm(confirm)) => confirm.draw(cx),
@@ -665,6 +670,7 @@ impl Screen for Books {
     /// Back from Settings or Wi-Fi transfer: take in the KOReader import's
     /// states, and leave a book whose file the transfer deleted.
     fn on_return(&mut self, cx: &mut EventCx) {
+        self.sync_catalogs_action(cx);
         self.reload_bulk_states(cx);
         self.reload_stats_card();
         while let Some(result) = self.library.take_mark_finished() {

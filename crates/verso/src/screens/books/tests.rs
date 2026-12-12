@@ -7,6 +7,7 @@ use crate::library::selection_tests::book;
 use crate::platform::KeyAction;
 
 mod book_actions;
+mod catalogs;
 mod covers_warm;
 mod fits;
 mod home;
@@ -32,6 +33,12 @@ impl Books {
     pub(super) fn browse_menu(&self) -> Option<&PopupMenu> {
         match &self.overlay {
             Some(Overlay::Browse(it)) => Some(it),
+            _ => None,
+        }
+    }
+    pub(super) fn catalogs_menu(&self) -> Option<&PopupMenu> {
+        match &self.overlay {
+            Some(Overlay::Catalogs(_, it)) => Some(it),
             _ => None,
         }
     }

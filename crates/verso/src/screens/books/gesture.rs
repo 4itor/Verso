@@ -11,6 +11,7 @@ impl Books {
         let header = [
             &self.settings_action,
             &self.transfer_action,
+            &self.catalogs_action,
             &self.search_action,
             &self.exit,
             &self.rescan_action,
@@ -32,6 +33,52 @@ impl Books {
         }
     }
 
+    /// The Catalogs icon tapped: one catalogue opens it directly, several
+    /// open the chooser naming each (its address where it has no name).
+    fn open_catalogs(&mut self, cx: &mut EventCx) -> Action {
+        self.sync_catalogs_action(cx);
+        if !self.has_catalogs {
+            return Action::None;
+        }
+        let catalogs = self.store.catalogs();
+        match catalogs.len() {
+            0 => Action::None,
+            1 => {
+                let only = catalogs.into_iter().next().unwrap();
+                self.open_catalog(cx, only)
+            }
+            _ => {
+                let t = cx.theme;
+                let items = catalogs
+                    .iter()
+                    .map(|c| {
+                        let label = if c.name.trim().is_empty() { c.url.clone() } else { c.name.clone() };
+                        (None, label)
+                    })
+                    .collect();
+                let area = Rect { y: self.screen.y + t.top_bar, h: self.screen.h - t.top_bar, ..self.screen };
+                let rect = self.catalogs_action.rect();
+                let anchor = Point::new(rect.center().x, rect.bottom());
+                let menu = PopupMenu::open(items, anchor, area, t);
+                self.overlay = Some(Overlay::Catalogs(catalogs, menu));
+                Action::None
+            }
+        }
+    }
+
+    /// Pushes one catalogue's page, flushing pending navigation first as
+    /// the other screens pushed from here do.
+    fn open_catalog(&mut self, cx: &mut EventCx, catalog: crate::store::Catalog) -> Action {
+        self.flush_navigation();
+        Action::Push(Box::new(crate::screens::catalog::Catalog::new(
+            cx.theme,
+            self.screen,
+            self.store.clone(),
+            self.worker.waker(),
+            catalog,
+        )))
+    }
+
     fn normal_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> Action {
         if self.allows_top_drawer() && self.battery_press.on_gesture(g, self.battery_rect) == Some(PressEvent::Tap) {
             return Action::OpenTopDrawer;
@@ -42,6 +89,9 @@ impl Books {
         if self.selection.is_none() && self.settings_action.on_gesture(g) {
             self.flush_navigation();
             return Action::OpenSettings(None);
+        }
+        if self.has_catalogs && self.selection.is_none() && self.catalogs_action.on_gesture(g) {
+            return self.open_catalogs(cx);
         }
         if self.selection.is_none() && self.transfer_action.on_gesture(g) {
             self.flush_navigation();
@@ -425,6 +475,26 @@ impl Books {
                     self.set_browse(library::groups::Browse::ALL[i], cx);
                 }
                 cx.redraw();
+            } else if menu.is_pressed() != before {
+                cx.redraw();
+            }
+        } else if let Some(Overlay::Catalogs(_displayed, menu)) = &mut self.overlay {
+            let before = menu.is_pressed();
+            let event = menu.on_gesture(&g, cx.theme);
+            if let Some(event) = event {
+                let Some(Overlay::Catalogs(saved, _)) = self.overlay.take() else { unreachable!() };
+                let chosen = match event {
+                    MenuEvent::Chosen(i) => saved.get(i).cloned(),
+                    _ => None,
+                };
+                let action = match chosen {
+                    Some(catalog) => self.open_catalog(cx, catalog),
+                    None => Action::None,
+                };
+                cx.redraw();
+                if !matches!(action, Action::None) {
+                    return action;
+                }
             } else if menu.is_pressed() != before {
                 cx.redraw();
             }

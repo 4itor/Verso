@@ -136,7 +136,7 @@ impl SearchSession {
 #[derive(PartialEq)]
 struct NormalVisual {
     /// The top bar's and Library header's icon buttons, pressed.
-    header: [bool; 9],
+    header: [bool; 10],
     browse: bool,
     home: [bool; 6],
     scanning: bool,
@@ -205,6 +205,8 @@ enum Overlay {
     Menu(MenuTarget, PopupMenu),
     Sort(PopupMenu),
     Browse(PopupMenu),
+    /// Which catalogue to open, when several exist.
+    Catalogs(Vec<crate::store::Catalog>, PopupMenu),
     Jump(PageJump),
     Details(Details),
     /// A book's synopsis, opened from its menu.
@@ -312,6 +314,13 @@ pub struct Books {
     settings_action: IconButton,
     /// Opens Wi-Fi transfer ("Add books over Wi-Fi").
     transfer_action: IconButton,
+    /// Opens a catalogue (or the chooser, with several); shown only while
+    /// a catalogue exists, just left of Wi-Fi transfer.
+    catalogs_action: IconButton,
+    /// Whether any catalogue exists, as last laid out (see `has_catalogs`).
+    has_catalogs: bool,
+    /// `Store::catalog_saves` when `has_catalogs` was last checked.
+    catalogs_seen: u64,
     search: Option<SearchSession>,
     grid: Grid,
     pager: Pager,
@@ -436,7 +445,18 @@ impl Books {
         let navigation_writer = NavigationWriter::new(store.clone(), worker.waker());
         let cy = t.top_bar / 2;
         let narrow = screen.w < t.mm(100.0);
-        let (group_step, exit_step) = if narrow { (t.mm(10.0), t.mm(10.0)) } else { (t.mm(12.2), t.mm(10.5)) };
+        // Read before the tray is placed: on a narrow screen the Catalogs
+        // icon also tightens Exit's gap (see the catalogs block below).
+        let has_catalogs = store.has_catalogs();
+        let catalogs_seen = store.catalog_saves();
+        let narrow_catalogs = narrow && has_catalogs;
+        let (group_step, exit_step) = if narrow_catalogs {
+            (t.mm(10.0), t.target)
+        } else if narrow {
+            (t.mm(10.0), t.mm(10.0))
+        } else {
+            (t.mm(12.2), t.mm(10.5))
+        };
         let mut exit = IconButton::new(Icon::Exit);
         let exit_cx = screen.right() - t.margin - t.icon / 2;
         exit.place_at(Point::new(exit_cx, cy), t);
@@ -452,10 +472,48 @@ impl Books {
         let mut search_action = IconButton::new(Icon::Search);
         let search_cx = refresh_cx - t.target;
         search_action.place_at(Point::new(search_cx, cy), t);
+        // The Catalogs icon sits just left of Wi-Fi transfer, under the same
+        // `group_step` gap the rescan button keeps from it, so the tray
+        // flows one button wider when a catalogue exists. On a narrow
+        // screen the title is already as wide as it gets, so there the
+        // gaps the icon adds are taken from the wider inter-group gaps and
+        // the battery slot instead (see `layout_catalogs_action`).
+        let mut catalogs_action = IconButton::new(Icon::Library);
+        catalogs_action.enabled = has_catalogs;
+        if has_catalogs && !narrow {
+            let catalogs_cx = transfer_cx - group_step;
+            catalogs_action.place_at(Point::new(catalogs_cx, cy), t);
+            // The rest of the tray flows left by the same step, keeping
+            // `t.target` between neighbours.
+            rescan_action.place_at(Point::new(catalogs_cx - t.target, cy), t);
+            search_action.place_at(Point::new(catalogs_cx - 2 * t.target, cy), t);
+        } else if has_catalogs {
+            // Narrow: rescan and Catalogs keep touch-target gaps to their
+            // neighbours and to Wi-Fi transfer, whose place is kept, and
+            // search follows at a touch target. The battery slot below
+            // takes what the title would otherwise lose.
+            let catalogs_cx = transfer_cx - t.target;
+            catalogs_action.place_at(Point::new(catalogs_cx, cy), t);
+            rescan_action.place_at(Point::new(catalogs_cx - t.target, cy), t);
+            search_action.place_at(Point::new(catalogs_cx - 2 * t.target, cy), t);
+        }
         let mut home_action = IconButton::new(Icon::Home);
         home_action.place_at(Point::new(t.margin + t.icon / 2, cy), t);
         let search_left = search_action.rect().x;
-        let battery_rect = if narrow {
+        // On a narrow screen with the Catalogs icon, the battery slot
+        // gives up the room the icon took from the title, down to its
+        // icon, so the titles keep the width they have without it.
+        let battery_rect = if narrow_catalogs {
+            // The title keeps its width by starting the battery slot
+            // 1.5 mm later; the slot itself (capped by what's left, and
+            // down to its icon) gives that room up, and Exit's tighter
+            // gap above buys some of it back.
+            let title_end = t.margin + t.mm(18.0);
+            let avail = (search_left - title_end - t.mm(0.5)).max(0);
+            let slot_w = t.mm(14.5).min(avail).max(t.icon).min(avail);
+            let x = title_end + (avail - slot_w) / 2;
+            Rect::new(x, 0, slot_w, t.top_bar)
+        } else if narrow {
             let title_end = t.margin + t.mm(16.5);
             let avail = (search_left - title_end - t.mm(1.5)).max(0);
             let slot_w = t.mm(14.5).min(avail);
@@ -539,6 +597,9 @@ impl Books {
             rescan_action,
             settings_action,
             transfer_action,
+            catalogs_action,
+            has_catalogs,
+            catalogs_seen,
             search: None,
             grid: Grid::new(0, 4, 3),
             pager,
