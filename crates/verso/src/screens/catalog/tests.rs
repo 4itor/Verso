@@ -901,7 +901,8 @@ fn open_right_after_a_download_returns_the_book_add_book_returned() {
         Action::OpenBook(book) => assert_eq!(*book, added, "the book add_book returned opens"),
         _ => panic!("*Open* asks to open the downloaded book"),
     }
-    assert!(page.sheet.is_none(), "the sheet closes as the book opens");
+    let sheet = page.sheet.as_ref().expect("the sheet stays open pending App's acceptance");
+    assert_eq!(sheet.state, BookState::InLibrary);
 }
 
 /// A recorded book from an earlier session (its id in the records, no

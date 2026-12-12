@@ -1589,6 +1589,12 @@ impl Catalog {
     /// what `receive_status` (and any fresh *Open* tap) resolves
     /// against, and a book Books can't open pops back here with the
     /// gone toast if it truly has vanished by then.
+    ///
+    /// Returning the book leaves the sheet open: `App` accepts or
+    /// refuses it (`App::open_downloaded` truncates the stack —
+    /// disposing this page and its sheet — only on success), so a
+    /// refusal, e.g. an unreadable saved state, finds the sheet as
+    /// it was.
     fn open_downloaded(&mut self, cx: &mut EventCx) -> Action {
         let Some(sheet) = &self.sheet else { return Action::None };
         let t = cx.theme;
@@ -1609,10 +1615,7 @@ impl Catalog {
             None => status.downloaded_book(&self.catalog_id, &entry_id).cloned(),
         };
         match book {
-            Some(book) => {
-                self.close_sheet();
-                Action::OpenBook(Box::new(book))
-            }
+            Some(book) => Action::OpenBook(Box::new(book)),
             None if is_published => {
                 // Published, and the book isn't in it: gone.
                 let key = Key { catalog: self.catalog_id.clone(), entry: entry_id };
