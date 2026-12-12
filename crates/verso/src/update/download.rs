@@ -307,7 +307,7 @@ fn stage_files(
     };
     let name = |file: &FileInfo| file.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     // Read-only checks first: a staged update that was waiting survives
-    // files that changed or went.
+    // files that changed or went, and too little space.
     if !unchanged(files.zip) {
         return Err(DownloadError::FilesChanged);
     }
@@ -318,18 +318,18 @@ fn stage_files(
             _ => return Err(DownloadError::FilesChanged),
         }
     }
+    // Nothing is copied before unpacking, so the archives' sizes don't count.
+    let needed = components.iter().flat_map(|c| &c.files).map(|f| f.size).sum::<u64>() + space_margin();
+    let free = (job.free_space)(job.root).map_err(storage)?;
+    if free < needed {
+        return Err(DownloadError::NotEnoughSpace { needed, free });
+    }
     // From here the staging folder is ours: removed again on failure.
     let mut replace = || -> Result<(), DownloadError> {
         // A staged update from before is replaced, even if it was complete.
         match fs::remove_dir_all(staged) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(storage(e)),
             _ => {}
-        }
-        // Nothing is copied before unpacking, so the archives' sizes don't count.
-        let needed = components.iter().flat_map(|c| &c.files).map(|f| f.size).sum::<u64>() + space_margin();
-        let free = (job.free_space)(job.root).map_err(storage)?;
-        if free < needed {
-            return Err(DownloadError::NotEnoughSpace { needed, free });
         }
         fs::create_dir_all(staged).map_err(storage)?;
         for (i, c) in components.iter().enumerate() {

@@ -336,7 +336,8 @@ pictures are in `sleep/`; prepared copies and the last shown are in
   `Job::UpdateFromFiles` never uses Wi-Fi. Staging keeps the verified manifest
   in `release/<version>/` and records the files in `from-files.json`; they are
   deleted only once `installed.json` carries the staged hashes, while idle
-  (`Inner.settling` makes `start` refuse meanwhile).
+  (`Inner.settling` makes `start` refuse meanwhile). The settle never writes
+  `state.json`: hints (`Updates::offers`) come only from online checks.
 
 ### Dictionary catalog and installer (`verso-update`, `dictionary/downloads.rs`, `verso-dict`)
 

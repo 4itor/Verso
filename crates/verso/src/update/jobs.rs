@@ -132,16 +132,13 @@ impl Updates {
         let candidate = found.update.as_ref().ok_or(DownloadError::FilesChanged)?;
         self.ensure_read()?;
         let _awake = self.prepare(battery, false, report)?;
-        let (installed, checked) = {
-            let inner = self.lock();
-            (inner.installed.clone().flatten(), inner.state.checked)
-        };
+        let installed = self.lock().installed.clone().flatten();
         // The update this one replaces may have left its record: its files
         // go now, if installed, before the new record overwrites it. Not
         // while an update is staged or on trial: its files are still needed,
         // and the record is overwritten on success.
         if !self.staged_or_on_trial() {
-            self.settle_record(installed.as_ref(), checked);
+            self.settle_record(installed.as_ref());
         }
         let mut ids = candidate.offer.components.clone();
         // As online: a part needing a newer app than the update leaves is left out.

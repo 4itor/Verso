@@ -205,17 +205,13 @@ def launcher_then_settings(name, kobo, play, shots):
     shutil.rmtree(root / 'verso/update/trial', ignore_errors=True)
     kept = {p.name: p.read_bytes() for p in drive.iterdir() if p.is_file() and p.name not in used}
     before = read(root / 'verso/update/state.json')
-    had = [m['id'] for m in json.loads(before or b'{}').get('modules', [])]
-    check('fonts-serif' not in had, f'{label}: state.json modules lacks fonts-serif before (got {had})')
     sim.run(OUT / f'{name}-after-install.png', ['--settle'], data, books, device=dev, screen='settings/updates', env=e,
             quiet=False)
     check(not any((drive / n).exists() for n in used), f'{label}: the zip and the part file are gone')
     check(not (root / 'verso/update/from-files.json').exists(), f'{label}: from-files.json is gone')
     check((root / f'verso/update/release/{NEW}').is_dir(), f'{label}: verso/update/release/{NEW}/ is kept')
-    state = sim.read_json(root / 'verso/update/state.json')
-    modules = [m['id'] for m in state.get('modules', [])]
-    check('fonts-serif' in modules, f'{label}: state.json modules lists fonts-serif (got {modules}; before: '
-                                    f'{"absent" if before is None else "present"})')
+    check(read(root / 'verso/update/state.json') == before,
+          f'{label}: state.json unchanged by the settle ({"absent" if before is None else "present"} before)')
     check(kept == {p.name: p.read_bytes() for p in drive.iterdir() if p.is_file()},
           f'{label}: the other files on the drive are untouched ({sorted(kept)})')
 

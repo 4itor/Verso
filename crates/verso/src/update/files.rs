@@ -11,8 +11,8 @@
 //! from files writes `from-files.json` (the staged components' hashes and
 //! the files used, by folder key, bare name, size and time). Once
 //! `installed.json` carries those hashes, after the trial, the files that
-//! still look as recorded are deleted, `state.modules` comes from the kept
-//! release (`release/<version>/`) and the record goes. Otherwise (a
+//! still look as recorded are deleted and the record goes; `state.json` is not
+//! touched, so hints still come only from online checks. Otherwise (a
 //! rollback, a hand install of something else) the record goes and the files
 //! stay. Only while idle: `Inner::settling` keeps a download from starting
 //! while the disk work runs, which never holds `inner`. The same step prunes
@@ -285,8 +285,8 @@ impl Updates {
             return false;
         }
         // A check never stages, and `settling` keeps downloads out, so only a
-        // download blocks. A check that ends meanwhile has newer modules.
-        let (installed, checked) = {
+        // download blocks.
+        let installed = {
             let mut inner = self.lock();
             let idle =
                 !inner.downloading && !matches!(inner.download, Some(DownloadState::Ready(_))) && !inner.unread();
@@ -294,10 +294,10 @@ impl Updates {
                 return false;
             }
             inner.settling = true;
-            (inner.installed.clone().flatten(), inner.state.checked)
+            inner.installed.clone().flatten()
         };
         let _settling = Settling(self);
-        self.settle_record(installed.as_ref(), checked);
+        self.settle_record(installed.as_ref());
         self.prune_releases(installed.as_ref());
         true
     }
@@ -308,9 +308,8 @@ impl Updates {
         root.join(STAGED_DIR).join(STAGED_FILE).exists() || root.join(launcher::TRIAL_PATH).exists()
     }
 
-    /// Deals with `from-files.json` once the install is known. `checked` is
-    /// the last check's time when settling began.
-    pub(super) fn settle_record(&self, installed: Option<&Installed>, checked: Option<u64>) {
+    /// Deals with `from-files.json` once the install is known.
+    pub(super) fn settle_record(&self, installed: Option<&Installed>) {
         let path = self.paths.root.join(FROM_FILES);
         let bytes = match read_capped(&path, RECORD_MAX) {
             Ok(bytes) => bytes,
@@ -335,9 +334,6 @@ impl Updates {
         if !carries {
             log::info!("update files: {} isn't what is installed, keeping its files", record.version);
             return forget_record(&self.paths.root);
-        }
-        if let Some(installed) = installed {
-            self.modules_from_release(&installed.version, checked);
         }
         for file in &record.files {
             self.remove_recorded(file);
@@ -370,39 +366,6 @@ impl Updates {
         match std::fs::remove_file(&path) {
             Ok(()) => log::info!("update files: deleted {}, installed", path.display()),
             Err(e) => log::warn!("update files: deleting {}: {e}", path.display()),
-        }
-    }
-
-    /// Sets `state.modules` from the kept release of `version`, verified
-    /// again: the installed release's parts now come from it, as an online
-    /// download's do. Nothing else of `state.json` changes.
-    /// A check running meanwhile is no reason to wait: one that ends first
-    /// has fresher modules (`checked` changed), one that ends later
-    /// overwrites these.
-    fn modules_from_release(&self, version: &Version, checked: Option<u64>) {
-        let dir = self.paths.root.join(RELEASE_DIR).join(version.to_string());
-        let read =
-            |name: &str, max: usize| read_capped(&dir.join(name), max).map_err(|e| format!("reading {name}: {e}"));
-        let keys: Vec<&str> = self.source.keys.iter().map(String::as_str).collect();
-        let manifest = read("latest.json", verso_update::MAX_MANIFEST_BYTES)
-            .and_then(|bytes| {
-                let signature = String::from_utf8(read("latest.json.minisig", verso_update::MAX_SIGNATURE_BYTES)?)
-                    .map_err(|e| e.to_string())?;
-                verso_update::verify_manifest(&bytes, &signature, &keys, self.paths.platform).map_err(|e| e.to_string())
-            })
-            .and_then(|m| if m.version == *version { Ok(m) } else { Err("another version".to_owned()) });
-        let manifest = match manifest {
-            Ok(manifest) => manifest,
-            Err(e) => {
-                return log::warn!("update files: no modules from the release {version}: {e}");
-            }
-        };
-        let mut inner = self.lock();
-        // A check that ended meanwhile has newer modules of its own.
-        if inner.state.checked == checked && !inner.unread() {
-            inner.state.set_modules(&manifest);
-            self.bump();
-            self.save(inner);
         }
     }
 

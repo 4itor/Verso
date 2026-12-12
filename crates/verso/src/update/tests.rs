@@ -1217,6 +1217,14 @@ fn a_file_update_needs_no_wifi_and_never_goes_online() {
     assert_eq!(failed, DownloadState::Failed(DownloadError::FilesChanged));
     assert_eq!(z.b.server.paths().len(), before, "no request");
     assert_eq!(z.b.staged().unwrap().version, v("0.4.0"));
+    // Too little space for the file found now fails the same way, before
+    // the update staged is removed.
+    let job = z.files_job();
+    z.b.free.store(0, Ordering::Relaxed);
+    let failed = z.b.run_job(job, CHARGED);
+    assert!(matches!(failed, DownloadState::Failed(DownloadError::NotEnoughSpace { .. })), "{failed:?}");
+    assert_eq!(z.b.staged().unwrap().version, v("0.4.0"));
+    assert_eq!(std::fs::read(z.b.staged_dir().join("app/verso")).unwrap().len(), 6);
 }
 
 #[test]
@@ -1408,13 +1416,14 @@ fn the_files_go_only_once_installed_carries_the_staged_hashes_and_verso_is_idle(
     assert!(!z.recorded());
 }
 
-/// Installed from files, with the kept release's manifest swapped for a pipe,
-/// so a settle on another thread waits at the modules step until the pipe is
-/// written. Returns the thread and the pipe's path.
-fn blocked_settle(z: &Zips) -> (std::thread::JoinHandle<()>, PathBuf) {
+/// Installed from files, with the record swapped for a pipe, so a settle on
+/// another thread waits at reading it until the pipe is written. Returns the
+/// thread, the pipe's path and the record's bytes.
+fn blocked_settle(z: &Zips) -> (std::thread::JoinHandle<()>, PathBuf, Vec<u8>) {
     let staged = z.stage_files(true);
     z.install(&staged);
-    let pipe = z.path("verso/update/release/0.4.0/latest.json");
+    let pipe = z.path(FROM_FILES_PATH);
+    let record = std::fs::read(&pipe).unwrap();
     std::fs::remove_file(&pipe).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
     let updates = z.b.updates.clone();
@@ -1426,37 +1435,22 @@ fn blocked_settle(z: &Zips) -> (std::thread::JoinHandle<()>, PathBuf) {
         assert!(Instant::now() < deadline, "never settling");
         std::thread::sleep(Duration::from_millis(5));
     }
-    (thread, pipe)
+    (thread, pipe, record)
 }
 
 #[test]
 fn start_refuses_while_settling_and_succeeds_once_it_ends() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
-    let (thread, pipe) = blocked_settle(&z);
+    let (thread, pipe, record) = blocked_settle(&z);
     let waker = Waker::new(|| {});
     let job = Job::RemoveModule("nothing".into());
     assert!(!z.b.updates.start(job.clone(), None, &waker));
-    write_pipe(&pipe);
+    std::fs::write(&pipe, record).unwrap();
     thread.join().unwrap();
     assert!(!z.b.updates.inner.lock().unwrap().settling);
     assert!(!z.path("verso-0.4.0.zip").exists(), "settled");
     assert!(z.b.updates.start(job, None, &waker));
-}
-
-fn write_pipe(pipe: &Path) {
-    std::fs::write(pipe, "not a manifest").unwrap();
-}
-
-#[test]
-fn a_check_that_ended_during_the_settle_keeps_its_modules() {
-    let z = zips(serve(MANIFEST, SIG));
-    z.b.install("0.1.0", false, &[]);
-    let (thread, pipe) = blocked_settle(&z);
-    z.b.updates.inner.lock().unwrap().state.checked = Some(START + 5);
-    write_pipe(&pipe);
-    thread.join().unwrap();
-    assert!(z.b.updates.status().state.modules.is_empty() && !z.path("verso-0.4.0.zip").exists());
 }
 
 #[test]
@@ -1469,7 +1463,6 @@ fn a_running_check_does_not_stop_the_settle() {
     z.b.updates.inner.lock().unwrap().running = true;
     z.scan();
     assert!(!z.recorded() && !z.path("verso-0.4.0.zip").exists());
-    assert!(!z.b.saved().modules.is_empty());
 }
 
 #[test]
@@ -1690,24 +1683,22 @@ fn a_record_cannot_name_files_outside_the_drops() {
 }
 
 #[test]
-fn modules_come_from_the_kept_release_once_installed_and_nothing_else_of_state_changes() {
+fn a_settle_leaves_state_json_alone_and_hints_gain_nothing_from_the_file() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
     let path = z.path(check::STATE_PATH);
     mkdir(path.parent().unwrap());
     write(&path, &format!(r#"{{"checked":{START},"newest_seen":"0.5.0","skipped":["0.2.0"]}}"#));
     let staged = z.stage_files(true);
-    z.scan();
-    assert!(z.b.saved().modules.is_empty(), "not at staging");
-    let before = z.b.saved();
     z.install(&staged);
-    z.scan();
-    let after = z.b.saved();
-    assert_eq!(after.modules.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["fonts"]);
-    assert_eq!(State { modules: Vec::new(), ..after.clone() }, before);
-    assert_eq!(after.newest_seen, Some(v("0.5.0")));
-    assert_eq!(after.checked, Some(START));
-    assert_eq!(z.b.updates.status().state.modules, after.modules);
+    let before = std::fs::read(&path).unwrap();
+    let (modules, offers) = (z.b.updates.modules(), z.b.updates.offers());
+    assert!(z.scan());
+    assert!(!z.path("verso-0.4.0.zip").exists() && !z.recorded(), "settled");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "state.json byte for byte");
+    assert_eq!(z.b.updates.modules(), modules);
+    assert_eq!(z.b.updates.offers(), offers);
+    assert!(z.b.updates.status().state.modules.is_empty());
 }
 
 #[test]
