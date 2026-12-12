@@ -67,11 +67,15 @@ pub enum Error {
     /// No destination was given.
     DestinationMissing,
     /// The folder is not inside a configured library root (relative, `..`,
-    /// hidden, `.sdr`, or outside every root).
+    /// or outside every root).
     DestinationOutside,
+    /// The folder is under a root but hidden or a `.sdr` sidecar.
+    DestinationHidden,
+    /// The path exists but is not a folder.
+    DestinationNotFolder,
     /// The folder does not exist.
     DestinationNotFound,
-    /// The folder could not be opened, or is not a folder.
+    /// The folder could not be opened.
     DestinationUnreadable,
     /// The folder is spelled differently from how its parent lists it
     /// (a FAT short name or trailing dots).
@@ -98,6 +102,8 @@ impl std::fmt::Display for Error {
         match self {
             Self::DestinationMissing => write!(f, "no destination folder"),
             Self::DestinationOutside => write!(f, "destination outside the library"),
+            Self::DestinationHidden => write!(f, "destination hidden or a sidecar folder"),
+            Self::DestinationNotFolder => write!(f, "destination is not a folder"),
             Self::DestinationNotFound => write!(f, "destination folder does not exist"),
             Self::DestinationUnreadable => write!(f, "destination folder could not be opened"),
             Self::DestinationAlias => write!(f, "destination not spelled as listed"),
@@ -447,20 +453,20 @@ pub fn validate_destination(
         Err(_) => return Err(Error::DestinationUnreadable),
     };
     if !canon.is_dir() {
-        return Err(Error::DestinationUnreadable);
+        return Err(Error::DestinationNotFolder);
     }
     let roots = collections::distinct_roots(roots);
     for root in &roots {
         let Ok(canon_root) = std::fs::canonicalize(root) else { continue };
         let Ok(rel) = canon.strip_prefix(&canon_root) else { continue };
         if has_hidden_or_sidecar(rel) {
-            return Err(Error::DestinationOutside);
+            return Err(Error::DestinationHidden);
         }
         // Also check the lexical components under the root so a hidden symlink
         // pointing at a visible folder is refused too.
         let raw_rel = collections::normalize(raw).strip_prefix(root).ok().map(Path::to_path_buf);
         if raw_rel.as_deref().is_some_and(has_hidden_or_sidecar) {
-            return Err(Error::DestinationOutside);
+            return Err(Error::DestinationHidden);
         }
         let unlisted = |base: &Path, rel: &Path| -> io::Result<bool> {
             let mut dir = base.to_path_buf();

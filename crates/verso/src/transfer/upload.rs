@@ -84,6 +84,8 @@ pub(super) fn intake_error(e: intake::Error) -> Response {
     match e {
         intake::Error::DestinationMissing => err(400, "Choose a destination folder."),
         intake::Error::DestinationOutside => err(403, "Choose a folder inside your library."),
+        intake::Error::DestinationHidden => err(403, "That folder isn't part of the library."),
+        intake::Error::DestinationNotFolder => err(400, "Choose a folder."),
         intake::Error::DestinationNotFound => err(404, "That folder doesn't exist."),
         intake::Error::DestinationUnreadable => err(400, "Couldn't open that folder."),
         intake::Error::DestinationAlias => err(400, "Use the folder's name as the library lists it."),
