@@ -125,6 +125,10 @@ impl Page for LibraryPage {
                 Row::link("progress_bars", PageId::ProgressBars.title(l10n))
                     .value(PageId::ProgressBars.summary(store))
                     .opens(PageId::ProgressBars),
+                Row::link("catalogs", PageId::Catalogs.title(l10n))
+                    .value(PageId::Catalogs.summary(store))
+                    .keywords(l10n.keywords("catalog-kw-open"))
+                    .opens(PageId::Catalogs),
                 Row::link("koreader", l10n.t("library-koreader-import")).keywords(l10n.keywords("library-kw-koreader")),
             ]),
         ]
@@ -147,6 +151,9 @@ impl Page for LibraryPage {
             }
             ("text_files", RowEvent::Tap) => {
                 return Action::Push(PageId::TextFiles.open(cx.theme, cx.screen, &self.env));
+            }
+            ("catalogs", RowEvent::Tap) => {
+                return Action::Push(PageId::Catalogs.open(cx.theme, cx.screen, &self.env));
             }
             ("koreader", RowEvent::Tap) => {
                 let (store, waker, open) = (store.clone(), self.env.waker.clone(), self.env.open_book.clone());

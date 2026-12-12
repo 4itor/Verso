@@ -15,6 +15,7 @@
 //! that the Top Drawer's About tile opens the About page directly.
 mod about;
 mod advanced;
+mod catalogs;
 mod dark_mode;
 mod display;
 mod drawer;
@@ -91,6 +92,10 @@ pub enum PageId {
     ProgressSyncOptions,
     About,
     Refresh,
+    Catalogs,
+    CatalogOne,
+    CatalogFolder,
+    CatalogPreset,
 }
 
 impl PageId {
@@ -107,7 +112,7 @@ impl PageId {
     ];
 
     /// The categories, then the deeper pages.
-    pub const ALL: [PageId; 33] = [
+    pub const ALL: [PageId; 37] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -141,6 +146,10 @@ impl PageId {
         Self::ProgressSyncOptions,
         Self::About,
         Self::Refresh,
+        Self::Catalogs,
+        Self::CatalogOne,
+        Self::CatalogFolder,
+        Self::CatalogPreset,
     ];
 
     /// Fixed English page name for logs, screen stacks, and diagnostics.
@@ -183,6 +192,10 @@ impl PageId {
             Self::SyncServer => "Server",
             Self::ProgressSyncOptions => "Sync options",
             Self::Refresh => "Full refresh",
+            Self::Catalogs => "Catalogs",
+            Self::CatalogOne => "Catalogue",
+            Self::CatalogFolder => "Save books to",
+            Self::CatalogPreset => "Catalogue preset",
         }
     }
 
@@ -225,6 +238,10 @@ impl PageId {
             Self::SyncServer => "settings-page-sync-server",
             Self::ProgressSyncOptions => "settings-page-sync-options",
             Self::Refresh => "settings-page-refresh",
+            Self::Catalogs => "settings-page-catalogs",
+            Self::CatalogOne => "settings-page-catalog-one",
+            Self::CatalogFolder => "settings-page-catalog-folder",
+            Self::CatalogPreset => "settings-page-catalog-preset",
         };
         l10n.t(key)
     }
@@ -249,7 +266,13 @@ impl PageId {
             Self::Text | Self::InterfaceFont => Icon::TextSize,
             Self::PageLayout => Icon::Layout,
             Self::Display | Self::Refresh => Icon::Sun,
-            Self::Library | Self::LibraryFolders | Self::Covers | Self::ProgressBars | Self::TextFiles => Icon::Folder,
+            Self::Library
+            | Self::LibraryFolders
+            | Self::Covers
+            | Self::ProgressBars
+            | Self::TextFiles
+            | Self::CatalogFolder => Icon::Folder,
+            Self::Catalogs | Self::CatalogOne | Self::CatalogPreset => Icon::Globe,
             Self::Home => Icon::Home,
             Self::Lookup => Icon::TextSize,
             Self::Wifi => Icon::Wifi,
@@ -280,6 +303,9 @@ impl PageId {
             Self::LibraryFolders | Self::Home | Self::Covers | Self::ProgressBars | Self::TextFiles => {
                 Some(Self::Library)
             }
+            Self::Catalogs | Self::CatalogFolder => Some(Self::Library),
+            Self::CatalogOne => Some(Self::Catalogs),
+            Self::CatalogPreset => Some(Self::CatalogOne),
             Self::SyncServer | Self::ProgressSyncOptions => Some(Self::ProgressSync),
             Self::Text | Self::PageLayout | Self::Pages | Self::TapZones | Self::Highlights | Self::ProgressSync => {
                 Some(Self::Reading)
@@ -341,6 +367,10 @@ impl PageId {
             Self::ProgressSyncOptions => "settings-kw-sync-options",
             Self::About => "settings-kw-about",
             Self::Refresh => "settings-kw-refresh",
+            Self::Catalogs => "settings-kw-catalogs",
+            Self::CatalogOne => "settings-kw-catalog-one",
+            Self::CatalogFolder => "settings-kw-catalog-folder",
+            Self::CatalogPreset => "settings-kw-catalog-preset",
             Self::Reading | Self::Advanced => return Vec::new(),
         };
         l10n.keywords(key)
@@ -382,6 +412,10 @@ impl PageId {
             Self::ProgressSyncOptions => "sync-options",
             Self::About => "about",
             Self::Refresh => "refresh",
+            Self::Catalogs => "catalogs",
+            Self::CatalogOne => "catalogue",
+            Self::CatalogFolder => "catalog-folder",
+            Self::CatalogPreset => "catalog-preset",
         }
     }
 
@@ -427,6 +461,10 @@ impl PageId {
             Self::SyncServer => progress_sync::server_summary(&s, l10n),
             Self::ProgressSyncOptions => progress_sync::options_summary(&s, l10n),
             Self::Refresh => refresh::summary(&s, l10n),
+            Self::Catalogs => catalogs::catalogs_summary(store),
+            Self::CatalogOne => l10n.t("settings-page-catalog-one").into_owned(),
+            Self::CatalogFolder => catalogs::catalog_folder_summary(store),
+            Self::CatalogPreset => l10n.t("settings-page-catalog-preset").into_owned(),
         }
     }
 
@@ -481,6 +519,24 @@ impl PageId {
             Self::SyncServer => page!(progress_sync::SyncServerPage::new(screen, env.clone())),
             Self::ProgressSyncOptions => page!(progress_sync::SyncOptionsPage::new(store)),
             Self::Refresh => page!(refresh::RefreshPage::new(store)),
+            Self::Catalogs => page!(catalogs::CatalogsPage::new(env.clone())),
+            // One catalogue's editor needs its id, which `PageId` cannot
+            // carry: opened by id it is the first catalogue's (a blank
+            // one when there is none, so the page still notes itself),
+            // and the list pushes its own by id. `rebuild` restores it
+            // by `SettingsScreen::Catalog`.
+            Self::CatalogOne => {
+                let id = env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default();
+                Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id))
+            }
+            Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store)),
+            // The preset picker for the first catalogue when opened by
+            // id (a blank one when there is none); the editor pushes
+            // its own by id (see `CatalogScreen`).
+            Self::CatalogPreset => {
+                let id = env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default();
+                Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id))
+            }
         }
     }
 
@@ -516,7 +572,16 @@ impl PageId {
             Self::SyncServer => progress_sync::SyncServerPage::new(screen, env.clone()).sections(),
             Self::ProgressSyncOptions => progress_sync::SyncOptionsPage::new(store).sections(),
             Self::Refresh => refresh::RefreshPage::new(store).sections(),
+            Self::Catalogs => catalogs::CatalogsPage::new(env.clone()).sections(),
+            // The editor's rows depend on its catalogue; search indexes
+            // the list page's rows and the first catalogue's editor.
+            Self::CatalogOne => match env.store.catalogs().first() {
+                Some(catalog) => catalogs::CatalogPage::new(t, screen, env.clone(), catalog.id.clone()).sections(),
+                None => Vec::new(),
+            },
             Self::LibraryFolders
+            | Self::CatalogFolder
+            | Self::CatalogPreset
             | Self::TopDrawer
             | Self::Text
             | Self::PageLayout
@@ -547,6 +612,11 @@ pub struct Env {
 pub enum SettingsScreen {
     List,
     Page(PageId),
+    /// One catalogue's editor, by the catalogue's id: the editor is a
+    /// screen of its own (`PageId::CatalogOne` cannot carry the id).
+    Catalog(String),
+    /// The preset picker for one catalogue, by its id.
+    CatalogPreset(String),
     /// Search, with what was typed.
     Search(String),
 }
@@ -563,6 +633,10 @@ pub fn rebuild(stack: &[SettingsScreen], t: &Theme, screen: Rect, env: &Env) -> 
         .map(|shown| match shown {
             SettingsScreen::List => open_list(t, screen, env),
             SettingsScreen::Page(id) => id.open(t, screen, env),
+            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id.clone())),
+            SettingsScreen::CatalogPreset(id) => {
+                Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id.clone()))
+            }
             SettingsScreen::Search(query) => Box::new(search::SettingsSearch::new(t, screen, env.clone(), query)),
         })
         .collect()

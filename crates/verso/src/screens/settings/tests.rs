@@ -281,7 +281,17 @@ fn settings_screens_turn_with_the_screen() {
         assert!(s.can_auto_turn(), "{}", s.name());
         s.relayout_state(&mut state);
     }
-    assert_eq!(state.settings, stack);
+    // The two id-keyed catalogue pages note their id variant (with the
+    // blank id of a catalogue opened by page id when none exists).
+    let noted: Vec<SettingsScreen> = stack
+        .iter()
+        .map(|s| match s {
+            SettingsScreen::Page(PageId::CatalogOne) => SettingsScreen::Catalog(String::new()),
+            SettingsScreen::Page(PageId::CatalogPreset) => SettingsScreen::CatalogPreset(String::new()),
+            other => other.clone(),
+        })
+        .collect();
+    assert_eq!(state.settings, noted);
     assert_eq!(
         simulator_stack("settings/dark-mode"),
         Some(stack_of(&[PageId::Display, PageId::Interface, PageId::DarkMode]))
