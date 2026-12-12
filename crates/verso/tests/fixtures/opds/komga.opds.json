@@ -2,7 +2,7 @@
   "@context": "http://readium.org/webpub-manifest/context.jsonld",
   "metadata": {
     "title": "Komga Library: Saga",
-    "numberOfItems": 1
+    "numberOfItems": 2
   },
   "links": [
     {
@@ -10,6 +10,14 @@
       "type": "http://opds-spec.org/type/search",
       "templated": true,
       "title": "Search"
+    }
+  ],
+  "navigation": [
+    {
+      "title": "Saga series",
+      "identifier": "urn:komga:series:saga",
+      "href": "/series/saga",
+      "type": "http://opds-spec.org/type/link/navigation"
     }
   ],
   "groups": [
@@ -26,7 +34,7 @@
               { "@type": "http://schema.org/Person", "name": "Staples, Fiona", "role": "art" }
             ],
             "language": "en",
-            "description": "<p>The first volume of Saga.</p>",
+            "description": "The first volume of Saga.",
             "published": "2012-09-01T00:00:00Z"
           },
           "links": [

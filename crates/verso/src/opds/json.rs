@@ -796,16 +796,47 @@ mod tests {
 
     #[test]
     fn komga_fixture() {
-        let feed =
+        let atom = super::super::atom::parse(
+            &fixture("komga.opds.xml"),
+            "http://192.168.1.40:25600/opds/v1.2/series/abc/books",
+            None,
+        )
+        .unwrap();
+        let json =
             parse(&fixture("komga.opds.json"), "http://192.168.1.40:25600/opds/v2/series/abc/books", None).unwrap();
-        assert!(feed.title.contains("Saga"), "{}", feed.title);
-        let book = only_book(&feed);
-        assert_eq!(book.title, "Saga");
-        assert_eq!(book.authors, ["Vaughan, Brian K.", "Staples, Fiona"]);
-        assert!(book.acquisitions()[0].downloadable(), "{:?}", book.acquisitions());
-        assert_eq!(book.acquisitions()[0].format, Some(BookFormat::Comic));
-        assert!(book.thumbnail.is_some() && book.cover == book.thumbnail, "{book:?}");
-        match &feed.search {
+
+        // Shared fields: the two parsers give the same model.
+        assert_eq!(json.title, atom.title);
+        assert_eq!(json.total, atom.total);
+        assert_eq!(json.next, atom.next);
+        assert_eq!(json.previous, atom.previous);
+        assert_eq!(json.up, atom.up);
+        assert_eq!(json.start, atom.start);
+        assert_eq!(json.entries.len(), atom.entries.len());
+        assert_eq!(json.entries, atom.entries);
+
+        let atom_book = only_book(&atom);
+        let json_book = only_book(&json);
+        assert_eq!(json_book.id, atom_book.id);
+        assert_eq!(json_book.title, atom_book.title);
+        assert_eq!(json_book.authors, atom_book.authors);
+        assert_eq!(json_book.language, atom_book.language);
+        assert_eq!(json_book.series, atom_book.series);
+        assert_eq!(json_book.cover, atom_book.cover);
+        assert_eq!(json_book.thumbnail, atom_book.thumbnail);
+        assert_eq!(json_book.acquisitions(), atom_book.acquisitions());
+        let nav = json.entries.iter().find(|e| e.navigation_href().is_some()).expect("nav");
+        assert_eq!(nav.navigation_href(), atom.entries[0].navigation_href());
+
+        // OPDS-2-only checks: its search spelling, CBZ via wrapper, lone image.
+        assert!(json.title.contains("Saga"), "{}", json.title);
+        assert_eq!(json_book.title, "Saga");
+        assert_eq!(json_book.authors, ["Vaughan, Brian K.", "Staples, Fiona"]);
+        assert!(json_book.acquisitions()[0].downloadable(), "{:?}", json_book.acquisitions());
+        assert_eq!(json_book.acquisitions()[0].format, Some(BookFormat::Comic));
+        assert_eq!(json_book.acquisitions()[0].length, Some(52428800));
+        assert!(json_book.thumbnail.is_some() && json_book.cover == json_book.thumbnail, "{json_book:?}");
+        match &json.search {
             Some(Search::Template(t)) => {
                 assert_eq!(
                     t.search_url("saga").as_deref(),
