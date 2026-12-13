@@ -1,27 +1,18 @@
 //! What the upload handlers (Books, Files, Dictionaries) share: the
-//! Kindle screen's Receiving row, part files, the free-space reserve,
-//! streaming a body to storage, small JSON bodies, and the JSON errors every
-//! `/api/` call answers with (`{"error": …}`).
+//! Kindle screen's Receiving row, streaming a body to storage, small JSON
+//! bodies, and the JSON errors every `/api/` call answers with
+//! (`{"error": …}`).
 //!
-//! Free space is checked through one `Space` shared by the three tabs:
-//! each upload reserves its size until its bytes are written, so uploads
-//! running side by side can't each see the same free space and together
-//! eat into `FREE_SPACE_RESERVE`.
+//! Free space and part files live in `library::intake` now, shared with
+//! catalogue downloads; this module only maps its errors to responses.
 
-use crate::lock::MutexExt;
 use std::io::{self, Read, Write};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
 use super::Activity;
-use super::device::FreeSpace;
 use super::http::{Body, Response};
-use super::server::PartFile;
-
-/// Free space kept in reserve before writing an upload (50 MiB).
-pub const FREE_SPACE_RESERVE: u64 = 50 * 1024 * 1024;
+use crate::library::intake::{self, Reservation};
 
 /// Reports uploads and deletes to the Kindle screen's activity list.
 pub trait ActivitySink: Send + Sync {
@@ -87,75 +78,29 @@ pub(super) fn write_error(context: &str, e: io::Error) -> Response {
     err(500, &format!("{context}: {e}"))
 }
 
-/// Free space on the Kindle's storage, less what running uploads have
-/// reserved but not written yet.
-#[derive(Clone)]
-pub struct Space {
-    free: FreeSpace,
-    /// Bytes reserved and not yet written, across every upload.
-    pending: Arc<Mutex<u64>>,
-}
-
-impl Space {
-    pub fn new(free: FreeSpace) -> Self {
-        Self { free, pending: Arc::new(Mutex::new(0)) }
-    }
-
-    /// `Ok` if `dir`'s storage has room for `size` more bytes and the
-    /// reserve, beside what's reserved.
-    pub(super) fn check(&self, dir: &Path, size: u64) -> Result<(), Response> {
-        let pending = self.pending.lock_unpoisoned();
-        self.fits(dir, size, *pending)
-    }
-
-    /// Like `check`, and holds `size` bytes for the caller until it has
-    /// written them (`Reservation::wrote`) or drops the reservation.
-    pub(super) fn reserve(&self, dir: &Path, size: u64) -> Result<Reservation, Response> {
-        // Held across the reading, so two uploads can't both pass on it.
-        let mut pending = self.pending.lock_unpoisoned();
-        self.fits(dir, size, *pending)?;
-        *pending = pending.saturating_add(size);
-        Ok(Reservation { pending: self.pending.clone(), left: size })
-    }
-
-    fn fits(&self, dir: &Path, size: u64, pending: u64) -> Result<(), Response> {
-        match (self.free)(dir) {
-            Ok(free) if free.saturating_sub(pending) < size.saturating_add(FREE_SPACE_RESERVE) => Err(err(
-                507,
-                &format!("Not enough free space on the {} (50 MB is kept in reserve).", crate::platform::device_name()),
-            )),
-            Ok(_) => Ok(()),
-            Err(e) => {
-                log::warn!("web app: reading free space for {}: {e}", dir.display());
-                Err(err(500, &format!("Couldn't check free space on the {}.", crate::platform::device_name())))
-            }
+/// An intake failure as the response its old inline check gave: intake is
+/// plain, so the status and the page's wording live here.
+pub(super) fn intake_error(e: intake::Error) -> Response {
+    match e {
+        intake::Error::DestinationMissing => err(400, "Choose a destination folder."),
+        intake::Error::DestinationOutside => err(403, "Choose a folder inside your library."),
+        intake::Error::DestinationHidden => err(403, "That folder isn't part of the library."),
+        intake::Error::DestinationNotFolder => err(400, "Choose a folder."),
+        intake::Error::DestinationNotFound => err(404, "That folder doesn't exist."),
+        intake::Error::DestinationUnreadable => err(400, "Couldn't open that folder."),
+        intake::Error::DestinationAlias => err(400, "Use the folder's name as the library lists it."),
+        intake::Error::Name(msg) => err(400, msg),
+        intake::Error::SpaceFull => err(
+            507,
+            &format!("Not enough free space on the {} (50 MB is kept in reserve).", crate::platform::device_name()),
+        ),
+        intake::Error::SpaceUnreadable(_) => {
+            err(500, &format!("Couldn't check free space on the {}.", crate::platform::device_name()))
         }
-    }
-}
-
-/// Bytes an upload will still write; released as they reach storage (where
-/// free space shows them) or when dropped.
-pub(super) struct Reservation {
-    pending: Arc<Mutex<u64>>,
-    left: u64,
-}
-
-impl Reservation {
-    /// `n` more bytes reached storage.
-    pub(super) fn wrote(&mut self, n: u64) {
-        let n = n.min(self.left);
-        if n > 0 {
-            self.left -= n;
-            let mut pending = self.pending.lock_unpoisoned();
-            *pending = pending.saturating_sub(n);
-        }
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        let left = self.left;
-        self.wrote(left);
+        intake::Error::Invalid(msg) => err(400, msg),
+        intake::Error::Metadata(e) => err(400, &format!("{e:#}")),
+        intake::Error::Io { context, error } => write_error(context, error),
+        intake::Error::WorkerStopped => err(503, "Wi-Fi transfer is stopping."),
     }
 }
 
@@ -193,44 +138,4 @@ pub(super) fn read_json<T: serde::de::DeserializeOwned>(
         return Err(err(413, "Request too large."));
     };
     serde_json::from_slice(&bytes).map_err(|_| err(400, expected))
-}
-
-pub(super) fn create_part(dir: &Path, name: &str) -> io::Result<PartFile> {
-    let first = dir.join(format!("{name}.part"));
-    match PartFile::create(first) {
-        Ok(part) => return Ok(part),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    for n in 2u32..=64 {
-        let candidate = dir.join(format!("{name}.{n}.part"));
-        match PartFile::create(candidate) {
-            Ok(part) => return Ok(part),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "too many simultaneous uploads with the same name"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn concurrent_reservations_keep_the_reserve() {
-        let space = Space::new(Arc::new(|_| Ok(FREE_SPACE_RESERVE + 100)));
-        let dir = Path::new("/");
-        let mut first = space.reserve(dir, 60).unwrap();
-        // Alone it would fit; beside the first upload's 60 bytes it doesn't.
-        assert_eq!(space.reserve(dir, 60).err().unwrap().status, 507);
-        assert_eq!(space.check(dir, 60).err().unwrap().status, 507);
-        assert!(space.reserve(dir, 40).is_ok());
-        // Written bytes show in free space (a fixed fake here), so they leave
-        // the reservation; the rest goes when the upload ends.
-        first.wrote(30);
-        assert!(space.check(dir, 70).is_ok());
-        drop(first);
-        assert!(space.reserve(dir, 100).is_ok());
-    }
 }

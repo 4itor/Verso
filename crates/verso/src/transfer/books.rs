@@ -10,56 +10,39 @@
 //! worker via `PathChange::Add` without a scan pass.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::Activity;
-use super::http::{BUFFER, Body, Request, Response, ScratchPath};
-use super::server::PartFile;
+use super::http::{BUFFER, Body, Request, Response, ScratchPath, Stop};
 use super::upload::{
-    ActivitySink, Reservation, Space, UploadGuard, create_part, err, read_error, read_json, receive, restart_first,
-    write_error,
+    ActivitySink, UploadGuard, err, intake_error, read_error, read_json, receive, restart_first, write_error,
 };
 use crate::annotations::{self, Collection, Manifest, export};
 use crate::i18n::L10n;
 use crate::library::collections::{self, Collections};
 use crate::library::format::BookFormat;
-use crate::library::{self, Book, Cover, LibraryIndex, PathChange, epub, files, search};
+use crate::library::intake::{self, Reservation};
+use crate::library::{self, Book, LibraryIndex, PathChange, files, search};
+#[cfg(test)]
+use crate::library::{Cover, epub};
 use crate::markdown;
-use crate::store::{BookState, Store, book_id_with_size};
-
-const ZIP_HEADER: &[u8; 4] = b"PK\x03\x04";
-const PDF_HEADER: &[u8; 5] = b"%PDF-";
-/// PDF readers accept `%PDF-` anywhere in this many leading bytes (after a
-/// BOM or a mail gateway's junk), so the upload check does too.
-const PDF_HEADER_WITHIN: usize = 1024;
-/// A TAR (`.cbt`) has "ustar" at this offset of its first header.
-const TAR_MAGIC: (usize, &[u8; 5]) = (257, b"ustar");
-/// An FB2 starts with `<?xml` or `<FictionBook` within this many bytes
-/// (after a BOM and blank lines).
-const FB2_HEADER_WITHIN: usize = 64;
-/// The refusal for a file that isn't a book; `page.html` says the same.
-const UNSUPPORTED_BOOK: &str = "Only EPUB, PDF, FB2, comic (CBZ, CBT), Markdown and text (TXT) books can be added here. Use the Files tab for other files.";
-const WINDOWS_UNSAFE: [char; 7] = [':', '*', '?', '"', '<', '>', '|'];
-const MAX_FILENAME_BYTES: usize = 235;
+use crate::store::{BookState, Store};
 
 /// Everything the Books API handlers need.
 pub struct Books {
     store: Store,
     library: library::worker::Worker,
-    space: Space,
     activity: Arc<dyn ActivitySink>,
 }
 
 impl Books {
-    pub fn new(store: Store, library: library::worker::Worker, space: Space, activity: Arc<dyn ActivitySink>) -> Self {
-        Self { store, library, space, activity }
+    pub fn new(store: Store, library: library::worker::Worker, activity: Arc<dyn ActivitySink>) -> Self {
+        Self { store, library, activity }
     }
 
     /// `GET /api/books[?q=…]`
@@ -141,26 +124,26 @@ impl Books {
             return Err(err(400, "Missing file name."));
         };
         let roots = self.store.library_folders();
-        let dest_dir = match validate_destination(&folder_param, &roots, super::files::list_names) {
+        let dest_dir = match intake::validate_destination(&folder_param, &roots, intake::list_names) {
             Ok(dir) => dir,
-            Err((status, msg)) => return Err(err(status, &msg)),
+            Err(e) => return Err(intake_error(e)),
         };
-        let name = match sanitize_book_name(&name_param) {
+        let name = match intake::sanitize_book_name(&name_param) {
             Ok(name) => name,
-            Err(msg) => return Err(err(400, msg)),
+            Err(e) => return Err(intake_error(e)),
         };
         let format = BookFormat::from_path(Path::new(&name)).expect("validated by sanitize_book_name");
         if format == BookFormat::Markdown && size > markdown::MAX_BYTES as u64 {
             return Err(err(413, "Markdown files can be at most 16 MB."));
         }
-        let plain_xml = format == BookFormat::Fb2 && !is_zipped_fb2(&name);
+        let plain_xml = format == BookFormat::Fb2 && !intake::is_zipped_fb2(&name);
         if (plain_xml || format == BookFormat::Text) && size > library::fb2::XML_LIMIT {
             return Err(err(413, "FB2 and text files can be at most 256 MB."));
         }
         if format == BookFormat::Text {
-            text_shown(&self.store.settings().text_files(), &name, size).map_err(|msg| err(400, &msg))?;
+            intake::text_shown(&self.store.settings().text_files(), &name, size).map_err(|msg| err(400, &msg))?;
         }
-        let reserved = self.space.reserve(&dest_dir, size)?;
+        let reserved = self.store.space().reserve(&dest_dir, size).map_err(intake_error)?;
         Ok((roots, dest_dir, name, format, reserved))
     }
 
@@ -190,8 +173,8 @@ impl Books {
             Ok(n) => n,
             Err(e) => return read_error(e),
         };
-        if let Err(response) = sniff(format, &name, &buf[..first_len]) {
-            return response;
+        if let Err(e) = intake::sniff(format, &name, &buf[..first_len]) {
+            return intake_error(e);
         }
 
         let display_stem = crate::library::format::split_name(&name).0.to_owned();
@@ -207,12 +190,13 @@ impl Books {
         if let Some(locked) = self.locked() {
             return locked;
         }
-        let book = match library_book(&target, metadata, fingerprint) {
+        let book = match intake::library_book(&target, metadata, fingerprint) {
             Ok(book) => book,
-            Err(response) => return response,
+            Err(e) => return intake_error(e),
         };
-        let Some(book) = self.library.add_book(book) else {
-            return err(503, "Wi-Fi transfer is stopping.");
+        let book = match intake::add_book(&self.store, book) {
+            Ok(book) => book,
+            Err(e) => return intake_error(e),
         };
 
         let activity_folder = activity_folder_label(&dest_dir, &roots);
@@ -239,9 +223,9 @@ impl Books {
             Err(response) => return response,
         };
         let roots = self.store.library_folders();
-        let parent = match validate_destination(&input.parent, &roots, super::files::list_names) {
+        let parent = match intake::validate_destination(&input.parent, &roots, intake::list_names) {
             Ok(dir) => dir,
-            Err((status, msg)) => return err(status, &msg),
+            Err(e) => return intake_error(e),
         };
         let created = match files::create_folder(&parent, &input.name) {
             Ok(path) => collections::normalize(&path),
@@ -377,7 +361,8 @@ impl Books {
 
     /// `GET /api/highlights.zip`: a zip of every library book's highlights as
     /// Markdown, in saved order. Highlights of deleted books are omitted.
-    pub fn highlights_zip(&self) -> Response {
+    /// Checks `stop` per book, so Done doesn't wait for a large library.
+    pub fn highlights_zip(&self, stop: &Stop) -> Response {
         let index = self.library.current();
         let books = title_order(&index.books);
 
@@ -386,7 +371,7 @@ impl Books {
         // can take megabytes. Markdown compresses well, so the reserve covers
         // the archive; running out mid-way answers 507.
         let dir = self.store.root();
-        if let Err(response) = self.space.check(&dir, 0) {
+        if let Err(response) = self.store.space().check(&dir, 0).map_err(intake_error) {
             return response;
         }
         // Declared before the writer, which owns the file: on an early
@@ -401,6 +386,9 @@ impl Books {
         let mut count = 0usize;
 
         for book in books {
+            if stop.check().is_err() {
+                return err(503, "Wi-Fi transfer is stopping.");
+            }
             let ann_id = annotation_id_of(book);
             let collection = match Collection::load(&self.store, ann_id) {
                 Ok(c) => c,
@@ -500,60 +488,6 @@ fn annotation_id_of(book: &Book) -> &str {
     if book.annotation_id.is_empty() { &book.id } else { &book.annotation_id }
 }
 
-/// Refuses a book whose first bytes show it isn't one: an EPUB starts with
-/// a zip header; Markdown is UTF-8 without NUL bytes.
-fn sniff(format: BookFormat, name: &str, first: &[u8]) -> Result<(), Response> {
-    match format {
-        BookFormat::Epub => {
-            if first.len() < ZIP_HEADER.len() || &first[..ZIP_HEADER.len()] != ZIP_HEADER {
-                return Err(err(400, "This file isn't a valid EPUB. Use the Files tab for other files."));
-            }
-        }
-        BookFormat::Pdf => {
-            let window = &first[..first.len().min(PDF_HEADER_WITHIN)];
-            if !window.windows(PDF_HEADER.len()).any(|w| w == PDF_HEADER) {
-                return Err(err(400, "This file isn't a valid PDF. Use the Files tab for other files."));
-            }
-        }
-        BookFormat::Comic => {
-            let valid = if is_cbt(name) {
-                first.get(TAR_MAGIC.0..TAR_MAGIC.0 + TAR_MAGIC.1.len()) == Some(TAR_MAGIC.1)
-            } else {
-                first.starts_with(ZIP_HEADER)
-            };
-            if !valid {
-                return Err(err(400, "This file isn't a valid comic. Use the Files tab for other files."));
-            }
-        }
-        BookFormat::Fb2 => {
-            let valid = if is_zipped_fb2(name) {
-                first.starts_with(ZIP_HEADER)
-            } else {
-                let window = &first[..first.len().min(FB2_HEADER_WITHIN)];
-                let start = window.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(window).trim_ascii_start();
-                start.starts_with(b"<?xml") || start.starts_with(b"<FictionBook")
-            };
-            if !valid {
-                return Err(err(400, "This file isn't a valid FB2 book. Use the Files tab for other files."));
-            }
-        }
-        BookFormat::Text => {
-            // UTF-16 holds NUL bytes; anything else with one isn't text.
-            let utf16 = first.starts_with(&[0xFF, 0xFE]) || first.starts_with(&[0xFE, 0xFF]);
-            if !utf16 && first.contains(&0) {
-                return Err(err(400, "This file isn't a text file. Use the Files tab for other files."));
-            }
-        }
-        BookFormat::Markdown => {
-            let invalid_utf8 = std::str::from_utf8(first).err().is_some_and(|e| e.error_len().is_some());
-            if first.contains(&0) || invalid_utf8 {
-                return Err(err(400, "This file isn't valid UTF-8 Markdown. Use the Files tab for other files."));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Saves a book's body (`buf` holds its first `first_len` bytes) under a
 /// free name in `dir`, once it reads as a book the way the library scanner
 /// reads it. Its path, metadata and SHA-256 fingerprint.
@@ -568,104 +502,27 @@ fn receive_book(
 ) -> Result<(PathBuf, library::Metadata, String), Response> {
     // A hidden `.verso-upload*.part` name, so a part file left by a crash
     // or power loss is recognized and swept like the Files tab's.
-    super::files::sweep_stale_parts(dir);
+    intake::sweep_stale_parts(dir);
     let mut part =
-        create_part(dir, super::files::UPLOAD_PART).map_err(|e| write_error("Couldn't start saving the book", e))?;
-    let mut hasher = Sha256::new();
+        intake::create_part(dir, intake::UPLOAD_PART).map_err(|e| write_error("Couldn't start saving the book", e))?;
+    let mut hasher = intake::Hasher::new();
     hasher.update(&buf[..first_len]);
     part.write_all(&buf[..first_len]).map_err(|e| write_error("Couldn't write the book", e))?;
     reserved.wrote(first_len as u64);
     receive(body, &mut part, buf, "the book", reserved, |chunk| hasher.update(chunk))?;
     part.sync().map_err(|e| write_error("Couldn't finish writing the book", e))?;
 
-    let metadata = match format {
-        BookFormat::Epub => epub::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid EPUB: {e:#}"))),
-        BookFormat::Pdf => {
-            library::pdf::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid PDF: {e:#}")))
-        }
-        BookFormat::Comic => {
-            library::comic::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid comic: {e:#}")))
-        }
-        BookFormat::Fb2 => {
-            library::fb2::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid FB2 book: {e:#}")))
-        }
-        BookFormat::Text => {
-            library::text::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid text file: {e:#}")))
-        }
-        BookFormat::Markdown => {
-            markdown::read_metadata(part.path()).map_err(|e| err(400, &format!("Not a valid Markdown file: {e:#}")))
-        }
-    }?;
+    let metadata = intake::read_book_metadata(part.path(), format).map_err(intake_error)?;
     // Pick a free name (Name (2).<ext> on clash) and rename without overwriting.
-    let target = finish_book_part(&mut part, dir, name).map_err(|e| write_error("Couldn't save the book", e))?;
-    Ok((target, metadata, format!("{:x}", hasher.finalize())))
-}
-
-/// The library's entry for a book just saved at `target`.
-fn library_book(target: &Path, mut metadata: library::Metadata, fingerprint: String) -> Result<Book, Response> {
-    if metadata.title.is_empty() {
-        // The whole extension goes: `Book.fb2.zip` is "Book".
-        let name = target.file_name().unwrap_or_default().to_string_lossy();
-        metadata.title = library::format::split_name(&name).0.to_owned();
-    }
-    let stamp = std::fs::metadata(target).map_err(anyhow::Error::from).and_then(|m| library::worker::stamp(&m));
-    let stamp = stamp.map_err(|e| {
-        log::warn!("web app: stat {}: {e:#}", target.display());
-        err(500, "Couldn't read the saved book.")
-    })?;
-    Ok(Book {
-        path: collections::normalize(target),
-        id: String::new(),
-        annotation_id: String::new(),
-        legacy_id: book_id_with_size(target, stamp.size).unwrap_or_default(),
-        fingerprint,
-        fingerprint_attempted: true,
-        stamp,
-        metadata,
-        error: None,
-        cover: Cover::Pending,
-        available: true,
-        metadata_pending: false,
-    })
-}
-
-/// Whether an uploaded FB2 is zipped (`.fbz`, `.fb2.zip`) rather than plain XML.
-fn is_zipped_fb2(name: &str) -> bool {
-    !crate::library::format::split_name(name).1.is_some_and(|e| e.eq_ignore_ascii_case("fb2"))
-}
-
-/// `Ok` when the library would list a text file named `name` of `size`
-/// bytes, else why it wouldn't.
-fn text_shown(rule: &library::format::TextFiles, name: &str, size: u64) -> Result<(), String> {
-    const CHANGE: &str = "Change this in Settings → Library → Text files.";
-    if !rule.show {
-        Err(format!("Text files are hidden. {CHANGE}"))
-    } else if !rule.names(name) {
-        Err("Text files named README, LICENSE and similar are always hidden.".into())
-    } else if !rule.size(size) {
-        Err(format!("Text files under {} KB are hidden. {CHANGE}", rule.min_kb))
-    } else {
-        Ok(())
-    }
-}
-
-/// Whether an uploaded comic is a TAR (`.cbt`) rather than a ZIP (`.cbz`).
-fn is_cbt(name: &str) -> bool {
-    Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("cbt"))
+    let target =
+        intake::finish_book_part(&mut part, dir, name).map_err(|e| write_error("Couldn't save the book", e))?;
+    Ok((target, metadata, hasher.finish()))
 }
 
 /// Reads the first chunk from `body`. For EPUBs, PDFs, comics and FB2s, loops until their
 /// header's bytes arrive or EOF so a split TCP write can't fail the header check.
 fn read_first_chunk(body: &mut Body<'_>, buf: &mut [u8], format: BookFormat, name: &str) -> io::Result<usize> {
-    let min_bytes = match format {
-        BookFormat::Epub => ZIP_HEADER.len(),
-        BookFormat::Pdf => PDF_HEADER_WITHIN,
-        BookFormat::Comic if is_cbt(name) => TAR_MAGIC.0 + TAR_MAGIC.1.len(),
-        BookFormat::Comic => ZIP_HEADER.len(),
-        BookFormat::Fb2 if is_zipped_fb2(name) => ZIP_HEADER.len(),
-        BookFormat::Fb2 => FB2_HEADER_WITHIN,
-        BookFormat::Markdown | BookFormat::Text => 1,
-    };
+    let min_bytes = intake::header_bytes(format, name);
     let mut filled = 0;
     while filled < min_bytes {
         let n = body.read(&mut buf[filled..])?;
@@ -675,131 +532,6 @@ fn read_first_chunk(body: &mut Body<'_>, buf: &mut [u8], format: BookFormat, nam
         filled += n;
     }
     Ok(filled)
-}
-
-/// Renames `part` to `name` in `dir`, or `Name (2).<ext>`, `Name (3).<ext>`, …
-/// on a clash (including an orphan `.sdr` sidecar), never overwriting.
-fn finish_book_part(part: &mut PartFile, dir: &Path, name: &str) -> io::Result<PathBuf> {
-    let plain = dir.join(name);
-    for _ in 0..32 {
-        let candidate = if files::target_free(&plain, true).map_err(io::Error::other)? {
-            plain.clone()
-        } else {
-            files::next_free_name(dir, OsStr::new(name), true).map_err(io::Error::other)?
-        };
-        match part.try_finish_noreplace(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "couldn't pick a free file name"))
-}
-
-/// Validates that `folder` is an existing directory inside one of the
-/// configured library roots, with no `..`, symlink escapes, dotfiles or `.sdr`
-/// segments. Returns the normalized path under the configured root.
-///
-/// The hidden check goes by name, so every folder under the root must be
-/// spelled as its parent lists it (`list`, `files::list_names` outside
-/// tests): on FAT, `ADDS~1` reaches `.adds` and `canonicalize` keeps the
-/// short name.
-pub(crate) fn validate_destination(
-    folder: &str,
-    roots: &[PathBuf],
-    list: fn(&Path) -> io::Result<Vec<String>>,
-) -> Result<PathBuf, (u16, String)> {
-    let folder = folder.trim();
-    if folder.is_empty() || folder.contains('\0') {
-        return Err((400, "Choose a destination folder.".into()));
-    }
-    let raw = Path::new(folder);
-    if !raw.is_absolute() || raw.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err((403, "Choose a folder inside your library.".into()));
-    }
-    let canon = match std::fs::canonicalize(raw) {
-        Ok(c) => c,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err((404, "That folder doesn't exist.".into())),
-        Err(_) => return Err((400, "Couldn't open that folder.".into())),
-    };
-    if !canon.is_dir() {
-        return Err((400, "Choose a folder.".into()));
-    }
-    let roots = collections::distinct_roots(roots);
-    for root in &roots {
-        let Ok(canon_root) = std::fs::canonicalize(root) else { continue };
-        let Ok(rel) = canon.strip_prefix(&canon_root) else { continue };
-        if has_hidden_or_sidecar(rel) {
-            return Err((403, "That folder isn't part of the library.".into()));
-        }
-        // Also check the lexical components under the root so a hidden symlink
-        // pointing at a visible folder is refused too.
-        let raw_rel = collections::normalize(raw).strip_prefix(root).ok().map(Path::to_path_buf);
-        if raw_rel.as_deref().is_some_and(has_hidden_or_sidecar) {
-            return Err((403, "That folder isn't part of the library.".into()));
-        }
-        let unlisted = |base: &Path, rel: &Path| -> io::Result<bool> {
-            let mut dir = base.to_path_buf();
-            for c in rel.components() {
-                let name = c.as_os_str().to_string_lossy();
-                if super::files::unlisted_alias(list, &dir, &name)? {
-                    return Ok(true);
-                }
-                dir.push(c);
-            }
-            Ok(false)
-        };
-        let spelled = unlisted(&canon_root, rel).and_then(|canon_alias| match &raw_rel {
-            Some(raw_rel) if !canon_alias => unlisted(root, raw_rel),
-            _ => Ok(canon_alias),
-        });
-        match spelled {
-            Ok(false) => {}
-            Ok(true) => {
-                log::info!("web app: refusing a destination not spelled as listed: {}", raw.display());
-                return Err((400, "Use the folder's name as the library lists it.".into()));
-            }
-            Err(_) => return Err((400, "Couldn't open that folder.".into())),
-        }
-        return Ok(collections::normalize(&root.join(rel)));
-    }
-    Err((403, "Choose a folder inside your library.".into()))
-}
-
-fn has_hidden_or_sidecar(rel: &Path) -> bool {
-    rel.components().any(|c| {
-        let name = c.as_os_str().to_string_lossy();
-        // FAT drops trailing dots and spaces: `Book.sdr.` is `Book.sdr`.
-        name.starts_with('.') || name.trim_end_matches(['.', ' ']).to_ascii_lowercase().ends_with(".sdr")
-    })
-}
-
-/// Checks that an uploaded book name is a safe filename of any [`BookFormat`]
-/// (no path separators, dotfiles or control chars; Windows-reserved
-/// punctuation is replaced so the Kindle stays readable over USB).
-pub(crate) fn sanitize_book_name(raw: &str) -> Result<String, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.starts_with('.')
-        || trimmed.contains(['/', '\\'])
-        || trimmed.chars().any(char::is_control)
-    {
-        return Err("Invalid file name.");
-    }
-    if !BookFormat::is_book(Path::new(trimmed)) {
-        return Err(UNSUPPORTED_BOOK);
-    }
-    let cleaned: String = trimmed.chars().map(|c| if WINDOWS_UNSAFE.contains(&c) { '_' } else { c }).collect();
-    let stem = crate::library::format::split_name(&cleaned).0.trim();
-    if stem.is_empty() || stem.starts_with('.') || stem.to_ascii_lowercase().ends_with(".sdr") {
-        return Err("Invalid file name.");
-    }
-    if cleaned.len() > MAX_FILENAME_BYTES {
-        return Err("That file name is too long.");
-    }
-    Ok(cleaned)
 }
 
 fn root_labels(roots: &[PathBuf]) -> HashMap<PathBuf, String> {
@@ -891,14 +623,7 @@ fn destination_folders(index: &LibraryIndex, roots: &[PathBuf]) -> (Option<PathB
             existing.push(root.clone());
         }
     }
-    // Where the books are; the first folder on a tie (max_by_key takes the
-    // last), as in an empty library.
-    let default_folder = existing
-        .iter()
-        .rev()
-        .max_by_key(|root| tree.folders.get(*root).map_or(0, |f| f.count))
-        .or_else(|| roots.first())
-        .cloned();
+    let default_folder = intake::default_folder(index, &roots);
     let mut subs: Vec<PathBuf> = tree.folders.keys().filter(|p| !seen.contains(*p) && p.is_dir()).cloned().collect();
     subs.sort_by_cached_key(|p| {
         let root_pos = roots.iter().position(|r| p.starts_with(r)).unwrap_or(usize::MAX);

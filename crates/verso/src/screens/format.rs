@@ -615,6 +615,7 @@ pub fn sync_error(error: &SyncError, l10n: L10n) -> String {
         SyncError::Status(code) => l10n.fmt("sync-err-status", &[("code", (*code).into())]),
         SyncError::Network(e) => l10n.fmt("sync-err-network", &[("error", e.as_str().into())]),
         SyncError::Unreadable => l10n.t("sync-err-unreadable").into_owned(),
+        SyncError::Conflict => l10n.t("sync-err-conflict").into_owned(),
         SyncError::NotKept => l10n.t("sync-err-not-kept").into_owned(),
         SyncError::Off => l10n.t("sync-err-off").into_owned(),
         SyncError::NoLogin => l10n.t("sync-err-no-login").into_owned(),

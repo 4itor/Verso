@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<!-- Hand-written: a windows-1251 feed declared only in its XML. -->
+<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:x</id><title>Каталог</title><link rel="start" href="/opds"/><entry><id>urn:book:1</id><title>Мастер и Маргарита</title><author><name>Михаил Булгаков</name></author><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="book.epub"/></entry></feed>

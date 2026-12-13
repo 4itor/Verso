@@ -31,7 +31,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         let point = books.home_view.continue_rect.center();
         books.on_gesture(Gesture::Down(point), cx);
         books.pending_home = Some(Summary::default());
-        books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.home_view.continue_id.as_deref(), Some("5"));
         books.on_gesture(Gesture::LongPress(point), cx);
@@ -44,7 +44,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         books.apply_pending(cx);
         assert!(books.pending_home.is_some());
         books.overlay = None;
-        books.apply_pending(cx);
+        assert!(books.apply_pending(cx));
         assert!(books.books.is_empty() && books.home_view.continue_id.is_none());
         assert!(books.pending.is_some());
         assert!(!books.browsing_ready && books.states.is_empty());
@@ -697,7 +697,7 @@ fn changing_library_folders_shows_scanning_on_home_library_card_until_new_scan_f
 
     // 2. With browsing_ready and existing counts > 0, adding a second folder
     // still shows "Scanning…" on both subtitle and fallback until the pass finishes.
-    books.index = index;
+    books.index = Arc::new(index);
     books.roots = old_roots.clone();
     books.scanned = Some(old_roots.clone());
     books.browsing_ready = true;

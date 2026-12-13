@@ -14,11 +14,9 @@
 
 use crate::lock::MutexExt;
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -383,133 +381,12 @@ fn progress(done: u64, total: u64, took: Duration) -> String {
     format!("{of}{:.1} MB in {secs:.1} s{rate}", mb(total))
 }
 
-/// A file being received: written under a temporary name, and deleted
-/// unless it's finished, however its handler ends (an error, a broken
-/// connection, the server stopping).
-pub struct PartFile {
-    path: PathBuf,
-    file: Option<File>,
-    /// Its real path, while it's in `PARTS`.
-    live: Option<PathBuf>,
-}
-
-/// The real paths of the part files being written, which a sweep of
-/// stale ones must leave alone whatever their dates say: the clock can
-/// jump forward while Wi-Fi brings the time.
-static PARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-fn parts() -> MutexGuard<'static, Vec<PathBuf>> {
-    PARTS.lock_unpoisoned()
-}
-
-/// Removes `path`, a part file nothing has written to for a long time,
-/// unless one of this process's uploads is writing it.
-pub fn remove_stale_part(path: &Path) -> io::Result<bool> {
-    let parts = parts();
-    if fs::canonicalize(path).is_ok_and(|real| parts.contains(&real)) {
-        return Ok(false);
-    }
-    fs::remove_file(path)?;
-    Ok(true)
-}
-
-/// Renames without replacing what's at `to`. Where the storage can't
-/// refuse that itself (the Kindle's), `rename_free` checks first; the lock
-/// keeps two of this server's handlers from passing that check together.
-pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    static RENAMES: Mutex<()> = Mutex::new(());
-    let _one_at_a_time = RENAMES.lock_unpoisoned();
-    crate::library::files::rename_free(from, to)
-}
-
-impl PartFile {
-    /// Creates `path`, which must not exist yet.
-    pub fn create(path: PathBuf) -> io::Result<Self> {
-        let mut parts = parts();
-        let file = File::options().write(true).create_new(true).open(&path)?;
-        let live = fs::canonicalize(&path).ok();
-        parts.extend(live.clone());
-        Ok(Self { path, file: Some(file), live })
-    }
-
-    /// No longer protected from a sweep: renamed or about to be deleted.
-    fn retire(&mut self) {
-        if let Some(live) = self.live.take() {
-            parts().retain(|p| *p != live);
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Flushes the data to storage. The handle stays open for the sync after
-    /// the rename, and the part file stays guarded for cleanup until then.
-    pub fn sync(&mut self) -> io::Result<()> {
-        if let Some(file) = self.file.as_mut() {
-            file.flush()?;
-            file.sync_all()?;
-        }
-        Ok(())
-    }
-
-    /// Syncs the renamed file through the handle kept open across the rename.
-    /// On Linux VFAT (Kobo's /mnt/onboard), rename only marks the inode dirty,
-    /// so without this a power cut soon after can leave a 0-byte book (see
-    /// `store::atomic_bytes`).
-    fn renamed(&mut self) -> io::Result<()> {
-        self.path = PathBuf::new();
-        self.retire();
-        match self.file.take() {
-            Some(file) => file.sync_all(),
-            None => Ok(()),
-        }
-    }
-
-    /// Flushes the file to storage and renames it to `to`.
-    pub fn finish(mut self, to: &Path) -> io::Result<()> {
-        self.sync()?;
-        std::fs::rename(&self.path, to)?;
-        self.renamed()
-    }
-
-    /// Renames to `to` without overwriting an existing file. On error, keeps
-    /// the part file path so a caller can retry on `AlreadyExists` or let Drop
-    /// delete it.
-    pub fn try_finish_noreplace(&mut self, to: &Path) -> io::Result<()> {
-        self.sync()?;
-        rename_noreplace(&self.path, to)?;
-        self.renamed()
-    }
-}
-
-impl Write for PartFile {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.file.as_mut().ok_or(io::ErrorKind::NotConnected)?.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.as_mut().map_or(Ok(()), |f| f.flush())
-    }
-}
-
-impl Drop for PartFile {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        self.retire();
-        if !self.path.as_os_str().is_empty()
-            && let Err(e) = std::fs::remove_file(&self.path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            log::warn!("web app: deleting {}: {e}", self.path.display());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::intake::PartFile;
     use std::io::{Read, Write};
+    use std::path::PathBuf;
 
     /// Answers "ok" to GET, 16 MB of zeros to GET /big; PUT /upload streams the body into a part file
     /// in the folder and keeps it as "upload" when complete.

@@ -661,7 +661,6 @@ impl Canvas {
         let height = area.h as usize;
         let size = band_width * height * 4;
         // Sized up front, then seeded from the canvas rows.
-        self.shape_rgba.clear();
         self.shape_rgba.resize(size, 255);
         for (row, dst) in self.shape_rgba.chunks_exact_mut(band_width * 4).enumerate() {
             let offset = (area.y as usize + row) * self.width as usize + area.x as usize;

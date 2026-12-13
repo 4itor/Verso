@@ -211,7 +211,13 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   `launch.sh` shares the `SH_Integration` handoff; the hooks refuse while Verso
   runs, install stages `.<name>.kpm-tmp` dotfiles so renames stay inside
   `documents/`'s encryption policy, uninstall keeps `verso/data/`, `ssh/`,
-  `sleep/` and `reports/`).
+  `sleep/` and `reports/`). `kpm install` takes a package ID or a `file://`
+  path, never an `https://` URL, so releases also ship `kpm.json`, a
+  repository whose relative artifact URL resolves beside it on the mirror.
+  Search-bar `;` commands pass through Amazon's `scriptExecutor`, which
+  (reported, not measured) silently refuses arguments outside
+  `[A-Za-z0-9/_ -]`, so `add-repo <url>` and `file://` installs need kTerm
+  (`;kpm install kterm`) or SSH.
 
 ---
 
@@ -236,8 +242,11 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   **(measured)**.
 - **Light sensor:** the `verso-frontlight` thread probes `alsLux` after the
   light reading; any integer (0 included) means a sensor. The base PW6 has
-  none **(measured)**; sensor models are **(to verify)**. Auto brightness
-  polls `alsLux` and never writes `flAuto`.
+  none **(measured)**. The PW6 SE has one, reading lux: 5 at night, 37–262
+  under lamps (a tester's log). Auto brightness polls `alsLux`. Rust never
+  writes `flAuto`; the launcher sets it to 0 while Verso runs if it was 1
+  (a tester's PW6 SE had it on) and back on exit. Whether powerd moves the
+  light by `flAuto` while the framework is paused is **(to verify)**.
 - **Keep-awake gotcha (measured):** `preventScreenSaver=1` (update downloads,
   guarded by `update/awake`, and `scripts/kindle-awake.sh on`) makes `powerd`
   ignore the power button. Wi-Fi drops while the Kindle is suspended, so SSH

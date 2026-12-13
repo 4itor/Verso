@@ -366,6 +366,9 @@ pub enum Event {
     Frontlight(StartupLight),
     /// Auto brightness: a room-light reading in lux (`Platform::set_auto_brightness`).
     Ambient(u32),
+    /// While auto brightness runs, once a minute: the level the light is
+    /// at by powerd's reading, to spot another controller moving it.
+    LightLevel(u8),
     /// A page-turn button or remote was pressed, or the frame double-tapped
     /// (PgUp/PgDn and T in the simulator), already turned to the way the
     /// device is held.

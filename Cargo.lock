@@ -2881,6 +2881,7 @@ dependencies = [
  "log",
  "md-5",
  "mupdf-sys",
+ "percent-encoding",
  "pulldown-cmark",
  "qrcode",
  "quick-xml",

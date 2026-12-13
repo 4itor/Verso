@@ -1,7 +1,7 @@
 //! Verso — a fast, modern e-reader.
 //!
 //! Simulator only: `--screenshot out.png` renders without a window, saves a
-//! grayscale PNG at device size and exits. `--screen books|settings|transfer|downloads|get-dictionaries|gallery` picks the
+//! grayscale PNG at device size and exits. `--screen books|settings|transfer|downloads|get-dictionaries|catalogs|gallery` picks the
 //! start screen (`settings/<page>` opens a settings page over the list, as
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
@@ -44,6 +44,9 @@ mod logging;
 mod markdown;
 mod net;
 mod online;
+// Only the resolvers and search templates so far; later phases use them.
+#[cfg_attr(not(test), allow(dead_code))]
+mod opds;
 mod page_layout;
 mod perf;
 mod platform;
@@ -241,7 +244,7 @@ fn start_screens(
 ) -> Result<Vec<Box<dyn Screen>>> {
     let name = name.unwrap_or("home");
     if let Some(stack) = screens::settings::simulator_stack(name) {
-        let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None };
+        let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None, library: None };
         return Ok(screens::settings::rebuild(&stack, theme, rect, &env));
     }
     Ok(vec![match name {
@@ -249,13 +252,23 @@ fn start_screens(
         "home" | "library" | "books" | "reader" => {
             Box::new(screens::books::Books::with_store(theme, rect, worker, store))
         }
+        "catalogs" => {
+            // The first catalogue saved, over a Home underneath (Back from
+            // the catalogue goes there). With none saved, Home alone.
+            let mut stack: Vec<Box<dyn Screen>> =
+                vec![Box::new(screens::books::Books::with_store(theme, rect, worker.clone(), store.clone()))];
+            if let Some(catalog) = store.catalogs().into_iter().next() {
+                stack.push(Box::new(screens::catalog::Catalog::new(theme, rect, store, worker.waker(), catalog)));
+            }
+            return Ok(stack);
+        }
         "transfer" => Box::new(screens::transfer::TransferScreen::new(theme, rect, store, worker.waker())),
         "downloads" => Box::new(screens::downloads::DownloadsScreen::new(theme, rect, store, worker.waker())),
         "get-dictionaries" => {
             Box::new(screens::get_dictionaries::GetDictionaries::new(theme, rect, store, worker.waker()))
         }
         other => bail!(
-            "unknown screen {other:?}; try home, library, {}, transfer, downloads, get-dictionaries or gallery",
+            "unknown screen {other:?}; try home, library, {}, transfer, downloads, get-dictionaries, catalogs or gallery",
             screens::settings::simulator_names()
         ),
     }])
@@ -279,7 +292,7 @@ fn relayout_screens(
             screens::books::relayout_stack(state, theme, rect, worker, store, net, kept)
         }
         settings if !state.settings.is_empty() && screens::settings::simulator_stack(settings).is_some() => {
-            let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None };
+            let env = screens::settings::Env { store, waker: worker.waker(), net, open_book: None, library: None };
             screens::settings::rebuild(&state.settings, theme, rect, &env)
         }
         _ => start_screens(name, theme, rect, worker, store, net).expect("checked at startup"),
@@ -400,12 +413,7 @@ fn run() -> Result<i32> {
 
     let theme = ui::theme::Theme::for_dpi(info.dpi);
     let bounds = geom::Rect::new(0, 0, info.width as i32, info.height as i32);
-    let worker = std::rc::Rc::new(document::thread::Worker::new(
-        document::Paths::for_device(),
-        info.dpi,
-        info.color,
-        platform.waker(),
-    ));
+    let worker = std::rc::Rc::new(document::thread::Worker::new(info.dpi, info.color, platform.waker()));
     let store = store.with_fonts(worker.shared_fonts());
     worker.set_dark(settings.dark_mode);
     let t_screen = Instant::now();
@@ -790,6 +798,7 @@ fn run() -> Result<i32> {
                 }
                 Some(Event::Frontlight(reading)) => app.set_initial_frontlight(reading),
                 Some(Event::Ambient(lux)) => app.on_ambient(lux),
+                Some(Event::LightLevel(level)) => app.on_light_level(level),
                 Some(Event::SleepRefused(why)) => app.on_sleep_refused(why),
                 Some(Event::Turned(orientation)) => app.on_turned(orientation),
                 #[cfg(feature = "desktop")]

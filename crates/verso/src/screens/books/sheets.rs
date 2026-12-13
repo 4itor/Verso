@@ -1,5 +1,6 @@
 //! The Books sheets: `NameSheet` (naming a folder), `Details` (a book's
-//! details, paged by `detail_pages`, synopsis from `synopsis_html`),
+//! details, paged by `detail_pages`, synopsis from `synopsis_html`,
+//! with a Reset for a book's reading stats),
 //! `ConfirmDelete` and `PageJump`, plus `refresh_sheet_page`. `PageJump` draws its
 //! letters below the slider's touch area, so the `Fast` hint while dragging
 //! stays tight; only drawn letters take taps.
@@ -118,7 +119,7 @@ impl NameSheet {
 /// A synopsis as HTML for the styled text reader. Plain text (no tags) keeps
 /// its paragraphs, which HTML would run together: blank lines part
 /// paragraphs, single newlines break lines.
-pub(super) fn synopsis_html(text: &str) -> String {
+pub(crate) fn synopsis_html(text: &str) -> String {
     let markup = text
         .match_indices('<')
         .any(|(i, _)| text[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'));
@@ -148,6 +149,9 @@ pub(crate) struct Details {
     pub(super) pages: Vec<String>,
     pub(super) content: String,
     pub(super) text: Rect,
+    /// A book's Reset (its reading stats) beside the pager, with its id;
+    /// only for a book with time recorded.
+    pub(super) reset: Option<(String, Button)>,
 }
 impl Details {
     pub(super) fn new(t: &Theme, screen: Rect, book: &Book, state: &BookState, l10n: L10n) -> Self {
@@ -177,12 +181,27 @@ impl Details {
             format!("{}{series}", l10n.fmt("book-details-author", &[("author", (&*author).into())])),
             l10n.fmt("book-details-language", &[("language", lang.into())]),
             l10n.fmt(status_key, &[("status", status(state, l10n).into())]),
-            format!("{}{err}", l10n.fmt("book-details-file", &[("path", book.path.display().to_string().into())])),
         ];
+        if let Some(name) = crate::library::format::BookFormat::label(&book.path) {
+            parts.push(l10n.fmt("book-details-format", &[("format", name.into())]));
+        }
+        parts.push(format!(
+            "{}{err}",
+            l10n.fmt("book-details-file", &[("path", book.path.display().to_string().into())])
+        ));
         if let Some(stats) = reading_stats(state, l10n) {
             parts.push(stats);
         }
-        Self::from_text(t, screen, &l10n.t("book-details-title"), parts.join("\n\n"))
+        let mut details = Self::from_text(t, screen, &l10n.t("book-details-title"), parts.join("\n\n"));
+        if state.stats.as_ref().is_some_and(|s| s.read_secs > 0) {
+            let row = details.pager.rect();
+            let (w, h) = (t.mm(22.0).min(row.w / 3), t.mm(9.0).min(row.h));
+            let mut button = Button::new(l10n.t("stats-reset-book"), ButtonKind::Secondary);
+            button.place(Rect::new(row.right() - w, row.y + (row.h - h) / 2, w, h), t);
+            details.pager.place(Rect { w: row.w - w - t.mm(2.0), ..row }, t);
+            details.reset = Some((book.id.clone(), button));
+        }
+        details
     }
     pub(crate) fn from_text(t: &Theme, screen: Rect, title: &str, content: String) -> Self {
         let sheet = Sheet::open(title, screen.h * 3 / 4, screen, t);
@@ -190,7 +209,7 @@ impl Details {
         let mut pager = Pager::new(1);
         pager.place(Rect::new(area.x, area.bottom() - t.mm(11.0), area.w, t.mm(11.0)), t);
         let text = Rect { h: area.h - t.mm(13.0), ..area };
-        Self { sheet, pager, pages: Vec::new(), content, text }
+        Self { sheet, pager, pages: Vec::new(), content, text, reset: None }
     }
     pub(crate) fn draw(&mut self, cx: &mut DrawCx) {
         if self.pages.is_empty() {
@@ -203,6 +222,14 @@ impl Details {
             cx.paragraph(page, cx.theme.body, Rect { h: height.min(self.text.h), ..self.text }, HAlign::Left);
         }
         self.pager.draw(cx);
+        if let Some((_, reset)) = &self.reset {
+            reset.draw(cx);
+        }
+    }
+    /// The book whose Reset was tapped, if it was. Before `on_gesture`.
+    pub(super) fn reset_tapped(&mut self, g: &Gesture) -> Option<String> {
+        let (id, button) = self.reset.as_mut()?;
+        button.on_gesture(g).then(|| id.clone())
     }
     /// True when the sheet should close.
     pub(crate) fn on_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> bool {
@@ -244,6 +271,8 @@ pub(super) enum ConfirmRequest {
     /// Mark every book beneath a folder finished (true) or unfinished.
     /// Mark the books (ids) of a folder or group (its name) finished or not.
     Mark(String, Vec<String>, bool),
+    /// Reset the reading statistics of a book (its id).
+    ResetStats(String),
 }
 
 /// "Delete book?" with Cancel and Delete. Nothing is removed until Delete.
@@ -342,6 +371,7 @@ impl ConfirmDelete<ConfirmRequest> {
             ConfirmRequest::CountItem(_) | ConfirmRequest::CountSelection(_) => {
                 unreachable!("a counting sheet has no enabled accept button")
             }
+            ConfirmRequest::ResetStats(_) => unreachable!("a reset starts its thread at once"),
         };
         self.cancel.enabled = false;
         self.delete.enabled = false;
@@ -535,6 +565,12 @@ pub(in crate::screens) fn fit_samples(
     let crash =
         CrashSheet::new(t, screen, crate::report::CrashNotice { filename: "crash-20261122-123000.txt".into() }, l10n);
     let details = Details::from_text(t, screen, &l10n.t("book-details-title"), "A long line of details. ".repeat(200));
+    let read = BookState {
+        stats: Some(crate::stats::BookStats { read_secs: 600, ..Default::default() }),
+        ..Default::default()
+    };
+    let book_details = Details::new(t, screen, &crate::library::selection_tests::book(1), &read, l10n);
+    let reset = book_details.reset.as_ref().unwrap().1.rect();
     let message =
         selection::selection_delete_message(&files::Contents { books: 12, folders: 2, other_files: 3 }, true, l10n);
     let confirm = ConfirmDelete::new(t, screen, (), l10n.t("library-delete-selection-title"), message, l10n);
@@ -548,6 +584,8 @@ pub(in crate::screens) fn fit_samples(
         Parts::new("CrashSheet", crash.sheet.rect(), [crash.ok.rect()])
             .body(crash.body, text_h(text, &crash.message(), t.small, crash.body.w)),
         Parts::new("Details", details.sheet.rect(), [details.pager.rect()]).body(details.text, line(t.body)),
+        Parts::new("Book Details", book_details.sheet.rect(), [book_details.pager.rect(), reset])
+            .body(book_details.text, line(t.body)),
         Parts::new("ConfirmDelete", confirm.sheet.rect(), [confirm.cancel.rect(), confirm.delete.rect()])
             .body(confirm.text, text_h(text, &confirm.message, t.body, confirm.text.w)),
         Parts::new("PageJump", jump.sheet.rect(), [jump.slider.bounds()])

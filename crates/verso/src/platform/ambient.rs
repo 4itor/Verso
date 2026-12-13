@@ -3,7 +3,10 @@
 //! thread that follows it while auto brightness is on and the Kindle is
 //! awake, sending lux readings to the UI thread through a channel and the
 //! `Waker` (like `verso-motion`). Turning a lux reading into a level is the
-//! pure [`Follower`] below; the app owns applying it.
+//! pure [`Follower`] below; the app owns applying it. Once a minute the
+//! reader also sends powerd's `flIntensity`, so the app can log another
+//! controller moving the light (Amazon's own auto brightness, `flAuto`,
+//! which the launcher pauses while Verso runs).
 //!
 //! The thread polls powerd with a `lipc-get-prop` child (~29 ms), never
 //! powerd's own `flAuto`: driving that would fight its state while the
@@ -21,6 +24,19 @@ use super::{LightRange, Waker};
 pub const POLL: Duration = Duration::from_secs(5);
 /// Readings in a row that fail before the reader gives up.
 const MAX_FAILURES: u32 = 5;
+/// Every this many lux readings (a minute at [`POLL`]), the reader also
+/// sends powerd's light level. Not on the first: Verso may still be
+/// writing a level it just chose.
+pub const LIGHT_EVERY: u32 = 12;
+
+/// What the `verso-ambient` reader sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sample {
+    /// An `alsLux` reading.
+    Lux(u32),
+    /// powerd's `flIntensity`, every [`LIGHT_EVERY`] readings.
+    Light(u8),
+}
 
 /// A `lipc-get-prop` answer: the lux it reports, 0 included. `None` for an
 /// error (`lipcErrNoSuchProperty` on a Kindle without a sensor) or junk.
@@ -91,7 +107,7 @@ impl Bucket {
     }
 }
 
-/// What a [`Follower`] does on a reading. `level` is the new level to apply:
+/// What a [`Follower`] does on a reading. The level in `Change` is the new one:
 /// the app keeps warmth and reminds the hardware (`light_request`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
@@ -113,8 +129,11 @@ pub enum Start {
 }
 
 /// Turns lux readings into brightness levels: a bucket per reading, a margin
-/// past its bound, two readings in a row to leave a bucket, and a step limit
-/// toward the target. Pure: callers feed it readings and the current level.
+/// past its bound, and two readings in a row to leave a bucket. A change goes
+/// straight to the bucket's target: stepping toward it made every Auto tap
+/// (each one restarts the follower) and every 5 s poll a visible jump of its
+/// own (a PW6 SE tester's report, 2026-12-13). Pure: callers feed it
+/// readings and the current level.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Follower {
     /// The bucket the level is following; `None` before the first reading.
@@ -168,9 +187,10 @@ impl Follower {
 
     /// Feeds one `lux` reading at `now` with the brightness at `level` on
     /// `range`. `Same` means no change. The first reading after a reset
-    /// applies at once, stepping at most 4 toward its bucket's target; later
-    /// bucket changes need two readings in a row pointing the same way (10 s
-    /// at [`POLL`]), so a hand passing over the sensor changes nothing.
+    /// applies at once; later bucket changes need two readings in a row
+    /// pointing the same way (10 s at [`POLL`]), so a hand passing over the
+    /// sensor changes nothing. Either way the level goes to the bucket's
+    /// target in one change.
     /// On wake a 0 within 2 s of the reset is skipped (the stale-wake trap).
     pub fn reading(&mut self, lux: u32, level: u8, range: LightRange, now: Instant) -> Reading {
         if lux == 0 && self.wake_skip_until.is_some_and(|until| now < until) {
@@ -180,22 +200,22 @@ impl Follower {
         let plain = Bucket::of(lux);
         let from = self.bucket.unwrap_or(plain);
         let want = if self.bucket.is_none() { plain } else { Self::bucket_at(lux, from) };
+        let toward = |bucket: Bucket| -> Reading {
+            let target = bucket.level(range);
+            if target == level { Reading::Same } else { Reading::Change(target) }
+        };
         let apply = |follower: &mut Self, bucket: Bucket| -> Reading {
             follower.bucket = Some(bucket);
             follower.pending = None;
-            let target = bucket.level(range);
-            let next = step_toward(level, target, 4);
-            if next == level { Reading::Same } else { Reading::Change(next) }
+            toward(bucket)
         };
         if self.bucket.is_none() {
             return apply(self, want);
         }
         if want == from {
             self.pending = None;
-            // Still stepping toward the target of the bucket we follow.
-            let target = from.level(range);
-            let next = step_toward(level, target, 4);
-            return if next == level { Reading::Same } else { Reading::Change(next) };
+            // Back at the target if the level was moved from elsewhere.
+            return toward(from);
         }
         if self.pending == Some(want) {
             return apply(self, want);
@@ -214,14 +234,18 @@ impl Bucket {
     const ALL: [Self; 5] = [Self::Dark, Self::Dim, Self::Neutral, Self::Bright, Self::Dazzling];
 }
 
-/// Moves `level` toward `target` by at most `max` steps.
-fn step_toward(level: u8, target: u8, max: u8) -> u8 {
-    if level < target { level.saturating_add(max).min(target) } else { level.saturating_sub(max).max(target) }
-}
-
 /// One `alsLux` reading, off the UI thread (a `lipc-get-prop` child, ~29 ms).
 pub fn read_lux() -> Option<u32> {
-    let out = std::process::Command::new("lipc-get-prop").args(["com.lab126.powerd", "alsLux"]).output().ok()?;
+    read_powerd("alsLux")
+}
+
+/// powerd's `flIntensity`, the level the light is at, off the UI thread.
+pub fn read_light() -> Option<u8> {
+    read_powerd("flIntensity").and_then(|v| u8::try_from(v).ok())
+}
+
+fn read_powerd(property: &str) -> Option<u32> {
+    let out = std::process::Command::new("lipc-get-prop").args(["com.lab126.powerd", property]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -229,20 +253,23 @@ pub fn read_lux() -> Option<u32> {
 }
 
 /// The `verso-ambient` reader: reads at once, then every [`POLL`], sending
-/// each reading. A failed read is logged once and skipped; [`MAX_FAILURES`]
+/// each reading, and after every [`LIGHT_EVERY`]th one `read_light`'s
+/// level too. A failed read is logged once and skipped; [`MAX_FAILURES`]
 /// in a row end the thread with a warning. `stop` ends it between reads
 /// once the thread is unparked (the wait parks, so it costs no wakeups); a
 /// read in flight finishes and its result goes to the dropped receiver.
 /// `poll` is the interval between reads (so tests don't wait it out).
 pub fn run(
-    tx: Sender<u32>,
+    tx: Sender<Sample>,
     waker: Waker,
     stop: Arc<AtomicBool>,
     poll: Duration,
     mut read: impl FnMut() -> Option<u32>,
+    mut read_light: impl FnMut() -> Option<u8>,
 ) {
     let mut failures = 0;
     let mut logged = false;
+    let mut readings = 0u32;
     loop {
         if stop.load(Ordering::Relaxed) {
             return;
@@ -251,9 +278,16 @@ pub fn run(
             Some(lux) => {
                 failures = 0;
                 logged = false;
-                if tx.send(lux).is_err() {
+                if tx.send(Sample::Lux(lux)).is_err() {
                     // The receiver is gone (stopped, or the app is closing):
                     // nothing reads this any more.
+                    return;
+                }
+                readings += 1;
+                if readings.is_multiple_of(LIGHT_EVERY)
+                    && let Some(level) = read_light()
+                    && tx.send(Sample::Light(level)).is_err()
+                {
                     return;
                 }
                 waker.wake();
@@ -336,16 +370,15 @@ mod tests {
     }
 
     #[test]
-    fn the_first_reading_jumps_two_confirm_and_steps_are_limited() {
+    fn the_first_reading_applies_two_confirm_and_changes_go_straight_to_the_target() {
         let now = Instant::now();
         let mut f = Follower::default();
-        // First reading applies at once, stepping at most 4 toward dark's 4.
-        assert_eq!(f.reading(3, 12, RANGE24, now), Reading::Change(8), "12 toward 4 by 4");
-        // A held bucket keeps stepping toward its target every reading.
-        assert_eq!(f.reading(3, 8, RANGE24, now), Reading::Change(4));
+        // First reading applies at once, straight to dark's 4.
+        assert_eq!(f.reading(3, 17, RANGE24, now), Reading::Change(4), "17 to 4 in one change");
         assert_eq!(f.reading(3, 4, RANGE24, now), Reading::Same);
-        // One stray reading changes nothing; the second in a row confirms
-        // (still stepping at most 4 toward dim's 8).
+        // Moved from elsewhere while the bucket holds: back to its target.
+        assert_eq!(f.reading(3, 9, RANGE24, now), Reading::Change(4));
+        // One stray reading changes nothing; the second in a row confirms.
         assert_eq!(f.reading(50, 4, RANGE24, now), Reading::Same, "first dim reading: pending only");
         assert_eq!(f.reading(50, 4, RANGE24, now), Reading::Change(8), "second dim reading confirms");
         // Back in the same bucket is no change; then one stray bright
@@ -354,12 +387,15 @@ mod tests {
         assert_eq!(f.reading(1000, 8, RANGE24, now), Reading::Same, "a hand over the sensor");
         assert_eq!(f.reading(60, 8, RANGE24, now), Reading::Same);
         assert_eq!(f.reading(1000, 8, RANGE24, now), Reading::Same, "pending again, not confirmed");
-        assert_eq!(f.reading(1000, 8, RANGE24, now), Reading::Change(12), "bright confirms: 8 toward 17 by 4");
-        // Reset (switching on, or waking) makes the next reading apply at once.
+        assert_eq!(f.reading(1000, 8, RANGE24, now), Reading::Change(17), "bright confirms");
+        // Reset (switching on, or waking) makes the next reading apply at
+        // once; switching on again in the same light changes nothing more.
         f.reset(Start::On);
         assert!(f.is_fresh());
-        assert_eq!(f.reading(40000, 12, RANGE24, now), Reading::Change(8), "dazzling at once: 12 toward 0 by 4");
+        assert_eq!(f.reading(40000, 17, RANGE24, now), Reading::Change(0), "dazzling at once");
         assert!(!f.is_fresh());
+        f.reset(Start::On);
+        assert_eq!(f.reading(40000, 0, RANGE24, now), Reading::Same, "another Auto tap: no further step");
     }
 
     #[test]
@@ -415,28 +451,32 @@ mod tests {
         let waker = || Waker::new(|| {});
         let fast = Duration::from_millis(1);
 
-        // Readings go out in order; the stop flag ends the thread between
-        // reads.
+        // Readings go out in order, powerd's light after every LIGHT_EVERYth;
+        // the stop flag ends the thread between reads.
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let thread_stop = stop.clone();
-        let mut readings = [Some(10), Some(20), Some(30)].into_iter();
-        let join =
-            std::thread::spawn(move || run(tx, waker(), thread_stop, fast, || readings.next().unwrap_or(Some(99))));
+        let mut readings = 1..;
+        let join = std::thread::spawn(move || {
+            run(tx, waker(), thread_stop, fast, || readings.next(), || Some(7));
+        });
         let mut got = Vec::new();
-        while got.len() < 3 {
+        while got.len() < LIGHT_EVERY as usize + 2 {
             got.push(rx.recv_timeout(Duration::from_secs(5)).unwrap());
         }
         stop.store(true, Ordering::Relaxed);
         join.join().unwrap();
-        assert_eq!(got, [10, 20, 30]);
+        let mut want: Vec<Sample> = (1..=LIGHT_EVERY).map(Sample::Lux).collect();
+        want.extend([Sample::Light(7), Sample::Lux(LIGHT_EVERY + 1)]);
+        assert_eq!(got, want);
 
         // A stop unparks a reader waiting out a long poll: it ends at once.
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let thread_stop = stop.clone();
-        let join = std::thread::spawn(move || run(tx, waker(), thread_stop, Duration::from_secs(3600), || Some(1)));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        let join =
+            std::thread::spawn(move || run(tx, waker(), thread_stop, Duration::from_secs(3600), || Some(1), || None));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Sample::Lux(1));
         stop.store(true, Ordering::Relaxed);
         join.thread().unpark();
         join.join().unwrap();
@@ -457,8 +497,9 @@ mod tests {
         ]
         .into_iter();
         let stop = Arc::new(AtomicBool::new(false));
-        let join = std::thread::spawn(move || run(tx, waker(), stop, fast, || script.next().unwrap_or(Some(9))));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 5);
+        let join =
+            std::thread::spawn(move || run(tx, waker(), stop, fast, || script.next().unwrap_or(Some(9)), || None));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Sample::Lux(5));
         join.join().unwrap();
         assert!(rx.try_recv().is_err(), "nothing after the reader gave up");
     }

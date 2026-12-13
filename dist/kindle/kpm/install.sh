@@ -8,6 +8,11 @@
 # Pre-existing user data under verso/data/ and keys under verso/ssh/ are left
 # untouched. Refuses while Verso runs: it would replace files in use.
 #
+# On success it deletes ./payload/: KPM keeps this folder (under
+# /mnt/us/kmc/kpm/packages/verso/) for the hooks only, so the payload would be
+# a second copy of the app on the user's storage. A failed install keeps it;
+# KPM then deletes the whole folder.
+#
 # For tests only: VERSO_STORAGE_ROOT replaces /mnt/us and VERSO_LAUNCHER_BIN
 # holds fake Kindle commands.
 set -eu
@@ -93,6 +98,8 @@ if [ "${HAS_INSTALLED_JSON}" = 1 ]; then
     install_one "verso/installed.json"
     sync
 fi
+
+rm -rf "${PAYLOAD}"
 
 echo "Verso installed."
 exit 0

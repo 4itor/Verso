@@ -80,3 +80,17 @@ rtl.epub is an original Arabic, Hebrew, Persian, and mixed RTL/English EPUB
 with `<html dir="rtl">`, vocalized Arabic and Hebrew, Persian ZWNJ compounds,
 an LTR epigraph, and enough text to trigger `.cr3` caching. Regenerate with
 `python3 scripts/gen-rtl-fixture.py`. Licensed with Verso.
+
+opds/gutenberg-search.opds.xml and opds/gutenberg-book.opds.xml are saved
+once (2026-12-12) from the live Project Gutenberg catalogues
+(`ebooks/search.opds/` and `ebooks/84.opds`). Gutenberg's feeds are public
+domain; the saved copies are fixtures, not a mirror. The search feed's
+random order and timestamps will differ if re-saved. The other files in
+opds/ are hand-written from each server's source or docs, as noted in each
+file: calibre.opds.xml (Calibre `src/calibre/srv/opds.py`), calibre-web.opds.xml
+(calibre-web `cps/templates/feed.xml`), cops.opds.xml (COPS
+`lib/OPDS_renderer.php`, shape-checked against the live COPS demo),
+kavita.opds.xml (Kavita `OpdsService.cs`), standard-ebooks.opds.xml
+(Standard Ebooks `templates/OpdsAcquisitionEntry.php`) and the
+windows-1251 / UTF-16 encoding feeds. None of them carry book text beyond
+short titles.

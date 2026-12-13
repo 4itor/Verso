@@ -68,7 +68,7 @@ fn every_page_fits_every_screen() {
             errors.extend(fit(&t, screen, &sensor, display::DisplayPage::new(super::screen::tests::env(&sensor))));
             errors.extend(fit(&t, screen, &store, interface::InterfacePage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::LibraryPage::new(env.clone())));
-            errors.extend(fit(&t, screen, &store, library::HomePage::new(store.clone())));
+            errors.extend(fit(&t, screen, &store, library::HomePage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::CoversPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, library::ProgressBarsPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, text_files::TextFilesPage::new(&t, screen, store.clone())));
@@ -371,9 +371,9 @@ fn summaries_follow_the_settings() {
         PageId::Advanced.summary(&store),
         "Light text shaping · hanging punctuation · Kindle Store kept running"
     );
-    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · series numbers");
+    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · series numbers · formats");
     store.update_settings(|s| s.stretch_covers = true).unwrap();
-    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · stretched · series numbers");
+    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · stretched · series numbers · formats");
     assert_eq!(PageId::ProgressBars.summary(&store), "Solid");
     store
         .update_settings(|s| (s.library_progress_style, s.library_progress_by_length) = (ProgressStyle::Dotted, true))

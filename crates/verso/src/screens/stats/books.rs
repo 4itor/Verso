@@ -7,7 +7,8 @@
 //!
 //! Tapping a book opens its Book Stats sheet: a bottom sheet in portrait, a
 //! side sheet in landscape, with its totals and its sessions, newest first,
-//! paged.
+//! paged. A book with time recorded has a Reset button beside the sessions'
+//! label, which asks the screen to reset its statistics.
 
 use std::borrow::Cow;
 
@@ -23,7 +24,7 @@ use crate::store::BookStateIds;
 use crate::ui::gesture::{Direction, Gesture};
 use crate::ui::theme::{FILL, INK, INK_FILL, INK2, INK3, LINE, PAPER, Theme};
 use crate::ui::widget::{DrawCx, Press, PressEvent};
-use crate::ui::widgets::{Pager, PagerEvent, Segmented, Sheet};
+use crate::ui::widgets::{Button, ButtonKind, Pager, PagerEvent, Segmented, Sheet};
 
 const FILTERS: [Filter; 2] = [Filter::All, Filter::Finished];
 
@@ -163,16 +164,19 @@ impl BooksTab {
         }
     }
 
-    pub fn on_gesture(&mut self, g: &Gesture, t: &Theme, history: &History, l10n: L10n) {
+    /// The book whose Reset button was tapped, if one was.
+    pub fn on_gesture(&mut self, g: &Gesture, t: &Theme, history: &History, l10n: L10n) -> Option<String> {
         if let Some(sheet) = &mut self.sheet {
-            if sheet.on_gesture(g) {
-                self.sheet = None;
+            match sheet.on_gesture(g) {
+                Some(SheetEvent::Close) => self.sheet = None,
+                Some(SheetEvent::Reset) => return Some(sheet.id.clone()),
+                None => {}
             }
-            return;
+            return None;
         }
         if let Some(i) = self.filters.on_gesture(g) {
             self.set_filter(FILTERS[i], history);
-            return;
+            return None;
         }
         if let Gesture::Swipe { dir, from, .. } = *g
             && self.l.list.contains(from)
@@ -181,16 +185,16 @@ impl BooksTab {
             self.pressed = None;
             self.press = Press::default();
             self.pager.on_swipe(dir);
-            return;
+            return None;
         }
         if matches!(self.pager.on_gesture(g), Some(PagerEvent::Changed(_))) {
-            return;
+            return None;
         }
         let books = history.books(self.filter);
         if let Gesture::Down(p) = *g {
             self.pressed = self.rows(books.len()).into_iter().find(|(_, r)| r.contains(p)).map(|(i, _)| i);
         }
-        let Some(i) = self.pressed else { return };
+        let i = self.pressed?;
         let row = self.rows(books.len()).into_iter().find(|&(j, _)| j == i).map(|(_, r)| r).unwrap_or_default();
         if self.press.on_gesture(g, row) == Some(PressEvent::Tap)
             && let Some(book) = books.get(i)
@@ -201,6 +205,7 @@ impl BooksTab {
         if !self.press.is_down() {
             self.pressed = None;
         }
+        None
     }
 
     pub fn draw(&mut self, cx: &mut DrawCx, history: &History) {
@@ -239,7 +244,7 @@ impl BooksTab {
 }
 
 /// A book's name, or what stands for it when no record names it.
-fn title(book: &BookLine, l10n: L10n) -> Cow<'_, str> {
+pub(super) fn title(book: &BookLine, l10n: L10n) -> Cow<'_, str> {
     if book.title.is_empty() { l10n.t("stats-untitled") } else { Cow::Borrowed(&book.title) }
 }
 
@@ -384,9 +389,18 @@ pub(super) struct BookSheet {
     pub(super) sheet: Sheet,
     pub(super) pager: Pager,
     pub(super) l: SheetLayout,
+    /// Beside the sessions' label; None without time recorded.
+    pub(super) reset: Option<Button>,
     per_page: usize,
     removed: bool,
     compact: bool,
+}
+
+/// What a touch on the Book Stats sheet asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SheetEvent {
+    Close,
+    Reset,
 }
 
 impl BookSheet {
@@ -399,11 +413,18 @@ impl BookSheet {
         let sub_h = line_h(t.small) + t.mm(2.0);
         let note_h = 2 * t.mm(2.8) + 3 * t.body.line_height().round() as i32;
         let name = title(book, l10n);
+        // In portrait the sessions' label shares its row with the Reset
+        // button; a side sheet has it at its foot, beside the pager.
+        let (reset_h, pager_h) = (t.mm(7.5), t.mm(7.5));
+        let (gap_above, label_h, gap_below) = if landscape {
+            (t.mm(2.2), line_h(t.section), t.mm(0.8))
+        } else {
+            (t.mm(1.0), line_h(t.section).max(reset_h), t.mm(0.3))
+        };
         // Above the sessions: the header, the line under it, the totals,
         // the dates and the sessions' label.
-        let above =
-            header + sub_h + z.kpis_h(t) + t.mm(1.6) + line_h(t.small) + t.mm(2.2) + line_h(t.section) + t.mm(0.8);
-        let (row, pager_h) = (session_h(t), t.mm(7.5));
+        let above = header + sub_h + z.kpis_h(t) + t.mm(1.6) + line_h(t.small) + gap_above + label_h + gap_below;
+        let row = session_h(t);
         let most = if landscape { screen.h } else { screen.h * if compact { 80 } else { 75 } / 100 };
         let mut per_page = ((most - above - pad - pager_h) / row).max(1) as usize;
         let height = match sessions {
@@ -423,30 +444,46 @@ impl BookSheet {
         let sub = Rect { h: line_h(t.small), ..c };
         let kpis = Rect { y: c.y + sub_h, h: z.kpis_h(t), ..c };
         let dates = Rect { y: kpis.bottom() + t.mm(1.6), h: line_h(t.small), ..c };
-        let label = Rect { y: dates.bottom() + t.mm(2.2), h: line_h(t.section), ..c };
-        let list_y = label.bottom() + t.mm(0.8);
+        let row_y = dates.bottom() + gap_above;
+        let label = Rect { y: row_y + (label_h - line_h(t.section)) / 2, h: line_h(t.section), ..c };
+        let list_y = row_y + label_h + gap_below;
         let list = Rect { y: list_y, h: per_page as i32 * row, ..c };
-        let mut pager = Pager::new(sessions.div_ceil(per_page));
-        pager.compact = true;
         // At the foot of a side sheet; under the sessions in a bottom one.
         let pager_y = if landscape { c.bottom() - pad - pager_h } else { list.bottom() };
-        pager.place(Rect { y: pager_y, h: pager_h, ..c }, t);
+        let reset_w = t.mm(22.0).min(c.w / 3);
+        let reset = timed.then(|| {
+            let mut button = Button::new(l10n.t("stats-reset-book"), ButtonKind::Secondary);
+            let y = if landscape { pager_y } else { row_y + (label_h - reset_h) / 2 };
+            button.place(Rect::new(c.right() - reset_w, y, reset_w, reset_h), t);
+            button
+        });
+        let beside = |r: Rect| match &reset {
+            Some(b) => Rect { w: b.rect().x - t.mm(2.0) - r.x, ..r },
+            None => r,
+        };
+        let label = if landscape { label } else { beside(label) };
+        let mut pager = Pager::new(sessions.div_ceil(per_page));
+        pager.compact = true;
+        let pager_rect = Rect { y: pager_y, h: pager_h, ..c };
+        pager.place(if landscape { beside(pager_rect) } else { pager_rect }, t);
         let l = SheetLayout { sub, kpis, dates, label, list, note: Rect { y: c.y + sub_h, h: note_h, ..c } };
-        Self { id: book.id.clone(), sheet, pager, l, per_page, removed, compact }
+        Self { id: book.id.clone(), sheet, pager, l, reset, per_page, removed, compact }
     }
 
-    /// True when it should close.
-    fn on_gesture(&mut self, g: &Gesture) -> bool {
+    fn on_gesture(&mut self, g: &Gesture) -> Option<SheetEvent> {
         if let Gesture::Swipe { dir, from, .. } = *g
             && self.sheet.rect().contains(from)
         {
             self.pager.on_swipe(dir);
-            return false;
+            return None;
         }
         if self.pager.on_gesture(g).is_some() {
-            return false;
+            return None;
         }
-        self.sheet.on_gesture(g)
+        if self.reset.as_mut().is_some_and(|b| b.on_gesture(g)) {
+            return Some(SheetEvent::Reset);
+        }
+        self.sheet.on_gesture(g).then_some(SheetEvent::Close)
     }
 
     fn draw(&mut self, cx: &mut DrawCx, history: &History) {
@@ -500,6 +537,9 @@ impl BookSheet {
         let today = history.today();
         super::draw_sessions(cx, self.l.list, shown, |e| short_date(e.day, today, l10n));
         self.pager.draw(cx);
+        if let Some(reset) = &self.reset {
+            reset.draw(cx);
+        }
     }
 }
 
@@ -546,11 +586,15 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
     let sheet = BookSheet::new(t, screen, &book, 40, true, l10n);
     let title = sheet.sheet.title_rect(t).unwrap();
     parts.push(
-        Parts::new("Reading stats book sheet", sheet.sheet.rect(), [sheet.pager.rect()])
-            .dense(t.mm(7.5))
-            .title(title, text.width("Speaker for the Dead", t.heading).ceil() as i32)
-            .body(sheet.l.kpis, z.kpis_h(t))
-            .body(sheet.l.list, session_h(t) * 3),
+        Parts::new(
+            "Reading stats book sheet",
+            sheet.sheet.rect(),
+            [sheet.pager.rect(), sheet.reset.as_ref().unwrap().rect()],
+        )
+        .dense(t.mm(7.5))
+        .title(title, text.width("Speaker for the Dead", t.heading).ceil() as i32)
+        .body(sheet.l.kpis, z.kpis_h(t))
+        .body(sheet.l.list, session_h(t) * 3),
     );
     for (cell, label) in kpi_cells(sheet.l.kpis, &z).iter().zip([
         l10n.t("stats-kpi-time-read"),

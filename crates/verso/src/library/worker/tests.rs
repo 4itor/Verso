@@ -377,7 +377,7 @@ fn unchanged_covers_skip_decoding_and_visible_failures_repair_once() -> Result<(
     let worker = Worker::new(store.clone(), roots.clone(), Waker::new(|| {}));
     let (content, status) = finished(&worker);
     let content = content.expect("the first pass hands over the saved index");
-    assert!(content.cached && !content.partial && content.index == store.library());
+    assert!(content.cached && !content.partial && *content.index == store.library());
     let (built_for, tree) = content.collections.expect("with its hierarchy");
     assert_eq!(built_for, roots);
     assert_eq!(tree.folders[&books].count, 1);

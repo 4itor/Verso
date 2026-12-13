@@ -93,6 +93,10 @@ fn highlights_export_one_book_and_zip_in_saved_order() {
         assert!(started.elapsed() < Duration::from_secs(5), "scratch file left after streaming");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // A stopping server ends the build between books, leaving no scratch file.
+    let books = Books::new(env.store.clone(), env.worker.clone(), env.activity.clone());
+    assert_eq!(books.highlights_zip(&crate::transfer::http::Stop::stopped()).status, 503);
+    assert_eq!(scratch(), 0);
     env.free_bytes.store(FREE_SPACE_RESERVE - 1, Ordering::SeqCst);
     assert_eq!(env.req("GET", "/api/highlights.zip", b"").0, 507);
     env.free_bytes.store(500 * 1024 * 1024, Ordering::SeqCst);

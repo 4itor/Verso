@@ -104,6 +104,11 @@ impl Reader {
             let job = Job::Pull { book: book.clone(), generation: self.bars.opened, trigger, battery };
             self.store.sync().send(job);
         }
+        // A preview sits at or just before the real page: nothing of it is
+        // handed over or sent, as `lifecycle::save` saves nothing of it.
+        if self.bars.pages_stale {
+            return;
+        }
         // The page the book opened at isn't sent back.
         self.sync.sent.get_or_insert_with(|| page.position.clone());
         if self.sync.handed.as_ref() != Some(&page.position) {

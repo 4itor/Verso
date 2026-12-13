@@ -576,9 +576,6 @@ impl Reader {
         }
         self.save_pending = true;
         self.error = None;
-        // Each part of a PDF page is a turn of its own; its chapter starts
-        // on the first part.
-        let chapter_start = page.part == 0 && self.toc.iter().any(|c| c.page == page.number);
         let mode = if unchanged {
             // Only the bars change: `FrameDiff` finds them.
             None
@@ -592,6 +589,8 @@ impl Reader {
             Some(RefreshMode::Ui)
         } else if self.turn_pending {
             self.turned = true;
+            // Each part of a PDF page is a turn, but only its first part can start a chapter.
+            let chapter_start = page.part == 0 && self.toc.binary_search_by_key(&page.number, |c| c.page).is_ok();
             // Panels view: a step to another panel of the same page does not
             // flash (the page's first part keeps today's comic refresh, a
             // `Clean` full flash in light mode); the flash cadence counts

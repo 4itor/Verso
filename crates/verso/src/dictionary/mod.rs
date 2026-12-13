@@ -312,9 +312,7 @@ impl Probe {
         Ok(Self { index, types: info.types })
     }
     fn find(&mut self, query: &str, current: &impl Fn() -> bool) -> Result<Hits> {
-        let mut records = self.index.find(query, current)?;
-        let mut seen = std::collections::HashSet::new();
-        records.retain(|(_, offset, size)| seen.insert((*offset, *size)));
+        let records = self.index.find(query, current)?;
         Ok(Hits { records, forms: None, parts: false })
     }
     /// The first span this dictionary has, trying an all-Han window's split

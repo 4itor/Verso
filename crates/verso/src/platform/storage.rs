@@ -132,7 +132,7 @@ pub(crate) fn kobo(onboard: &Path) -> DevicePaths {
 
 /// The Kindle's own and its apps' folders in `/mnt/us`.
 #[cfg(not(feature = "kobo"))]
-const KINDLE_APP_FOLDERS: [&str; 11] = [
+const KINDLE_APP_FOLDERS: [&str; 12] = [
     "system",
     "extensions",
     "koreader",
@@ -144,6 +144,8 @@ const KINDLE_APP_FOLDERS: [&str; 11] = [
     "lost+found",
     "mrpackages",
     "libkh",
+    // KPM's database and unpacked packages, Verso's guide and licenses among them.
+    "kmc",
 ];
 
 #[cfg(feature = "kindle")]

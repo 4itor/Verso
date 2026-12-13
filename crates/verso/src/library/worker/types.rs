@@ -25,10 +25,12 @@ impl Default for Status {
     }
 }
 /// A changed library index. `partial` marks a scan checkpoint whose metadata or
-/// folders may still be incomplete.
+/// folders may still be incomplete. The index is shared, never cloned: the
+/// worker's `current`, Settings' snapshot and Books' applied index can all
+/// hold the one `Arc`, and an edit copy-on-writes it.
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    pub index: LibraryIndex,
+    pub index: Arc<LibraryIndex>,
     pub partial: bool,
     pub revision: u64,
     /// The Collections hierarchy of `index`, built here instead of on the UI
@@ -334,7 +336,7 @@ impl Channel {
         self.fingerprint_yield()
     }
     pub(super) fn content(&self, snapshot: Snapshot) {
-        let current = Arc::new(snapshot.index.clone());
+        let current = snapshot.index.clone();
         let mut state = self.lock();
         state.current = Some(current);
         // A replaced, unconsumed publication already has a pending wake.

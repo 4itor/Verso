@@ -14,7 +14,7 @@ use crate::{
         Dictionary, Source, WordFormsSource, WordFormsStatus,
         languages::all_languages,
         sets::{DEFAULT, Edit, Preferences, Set},
-        worker::Worker,
+        worker::{FLUSH_WAIT, Flushed, Worker},
     },
     geom::Rect,
     gfx::{HAlign, Weight},
