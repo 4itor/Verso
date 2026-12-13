@@ -66,9 +66,9 @@ behaviour on other models is **(to verify)**.
   and hands the found value back at exit. A model without one takes the launch
   value as upright. A wake restores the session's value.
 - **Waveforms:** monochrome uses `DU` (`Fast`), `GL16` (MTK) / non-flashing
-  `GC16` (i.MX; `GL16` is from-white-only) (`Ui`), `REAGL` (`Page`); colour
-  `GLRC16`/`GCC16` with `CFA_DEFAULT` **(to verify)**. Full flashes take
-  ~200–400 ms **(measured)**.
+  `GC16` (i.MX; `GL16` is from-white-only) (`Ui`), `REAGL` (`Page`; i.MX sends
+  it as a full update, no visible flash); colour `GLRC16`/`GCC16` with
+  `CFA_DEFAULT` **(to verify)**. Full flashes take ~200–400 ms **(measured)**.
 - **Dark waveforms need driver night mode on MT8110** (kernel `4.9.77`): in day
   mode `GLKW16`/`GCK16` settle on a white screen, while
   `GRAYSCALE_8BIT_INVERTED` works (Basic 5 and PW5 tester reports). 8-bit mono
