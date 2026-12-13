@@ -713,11 +713,23 @@ impl Worker {
             }
             return;
         }
-        if self.state.for_login(&config.login().fingerprint()) {
+        let fingerprint = config.login().fingerprint();
+        if self.state.login != fingerprint {
+            // A corrected login leaves the old address's back-off behind:
+            // the failure was never this server's.
+            self.backoff.succeed();
+        }
+        if self.state.for_login(&fingerprint) {
             self.save();
         }
         match job {
             Job::Pull { book, generation, trigger, battery } => {
+                // An open that has been replaced: its reply would be dropped
+                // by the reader anyway, and reach may wait for Wi-Fi. (The
+                // retry pull builds itself from `open`, so it still runs.)
+                if lock(&self.shared).open.as_ref().is_some_and(|(open, g)| *g != generation || open.id != book.id) {
+                    return;
+                }
                 // Each moment's own toggle; Manual checking ignores them.
                 let toggle = match trigger {
                     Trigger::Open => config.check_on_open,

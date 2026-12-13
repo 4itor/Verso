@@ -659,6 +659,53 @@ fn answers_go_to_their_asker_and_never_pile_up() {
     assert!(t.service.take_replies().len() < MAX_REPLIES);
 }
 
+/// Fixing a mistyped address (a new login) leaves the old failure's back-off
+/// behind, so the next push goes out at once instead of waiting it out.
+#[test]
+fn fixing_the_login_lifts_the_back_off_at_once() {
+    let t = setup(Some(Direction::Automatic));
+    *lock(&t.fake.error) = Some(SyncError::Network("no route".into()));
+    t.push("/body/p[1]");
+    assert_eq!(t.fake.requests(), ["GET a.epub"], "the failure arms the back-off");
+    *lock(&t.fake.error) = None;
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests().len(), 1, "same login: still backed off, position kept");
+    lock(&t.config).address = "https://fixed.example".into();
+    let before = t.fake.requests().len();
+    t.push("/body/p[3]");
+    assert_eq!(
+        t.fake.requests()[before..],
+        ["GET a.epub", "PUT a.epub /body/p[3]", "GET a.epub"],
+        "the new login sends at once"
+    );
+}
+
+/// A pull for an open that has been replaced is skipped before reach: no
+/// Wi-Fi hold, no request, no reply (the reader would drop it anyway).
+#[test]
+fn a_stale_pull_is_skipped_before_reach() {
+    let reached = Arc::new(Mutex::new(0));
+    let counter = reached.clone();
+    let t = setup_with(
+        Some(Direction::Automatic),
+        Box::new(move |_, _, _| {
+            *lock(&counter) += 1;
+            Ok(None)
+        }),
+    );
+    t.service.set_open(t.book.clone(), 2);
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 1, trigger: Trigger::Open, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 0, "no reach for the stale open");
+    assert!(t.fake.requests().is_empty(), "no server request");
+    assert!(t.service.take_replies().is_empty(), "no reply");
+    // The current open's own pull still runs.
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 2, trigger: Trigger::Open, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 1, "the open generation reaches");
+    assert_eq!(t.fake.requests(), ["GET a.epub"]);
+}
+
 #[test]
 fn network_errors_back_off_in_steps_and_retry_after_only_lengthens_them() {
     let now = Instant::now();
