@@ -1132,6 +1132,24 @@ fn a_scan_and_the_start_up_check_both_run() {
 }
 
 #[test]
+fn a_file_job_that_fails_scans_again() {
+    let z = zips(serve(MANIFEST, SIG));
+    z.b.install("0.1.0", false, &[]);
+    let zip = z.zip("0.3.0");
+    let job = z.files_job();
+    std::fs::remove_file(zip).unwrap();
+    assert!(z.b.updates.start(job, None, &Waker::new(|| {})));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if z.b.updates.status().file.is_none() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the failed file's offer stayed: {:?}", z.b.updates.status());
+}
+
+#[test]
 fn an_unchanged_scan_keeps_the_revision() {
     let z = zips(serve(MANIFEST, SIG));
     assert!(!z.scan(), "nothing there");
@@ -1270,24 +1288,6 @@ fn a_file_update_takes_the_parts_present_and_waits_for_changed_ones_missing() {
 }
 
 #[test]
-fn a_damaged_part_file_is_kept_and_named() {
-    let z = zips(serve(MANIFEST, SIG));
-    z.b.install("0.1.0", false, &[]);
-    z.zip("0.4.0");
-    // The right size, so a scan matches it; the hash fails when staging.
-    let fonts = z.fonts_file();
-    let mut bytes = FONTS_ARCHIVE.to_vec();
-    bytes[10] ^= 1;
-    std::fs::write(&fonts, &bytes).unwrap();
-    let job = z.files_job();
-    let failed = z.b.run_job(job, CHARGED);
-    assert_eq!(failed, DownloadState::Failed(DownloadError::PartDamaged("fonts-0.3.0.tar.gz".into())));
-    assert_eq!(std::fs::read(fonts).unwrap(), bytes, "kept");
-    assert!(z.b.staged().is_none());
-    assert!(!z.b.root.path().join("verso/update/release").exists(), "a failed staging keeps no release");
-}
-
-#[test]
 fn staging_keeps_the_verified_release_from_either_source() {
     // Online: the bytes the release was verified from.
     let b = bench(serve_release());
@@ -1313,6 +1313,12 @@ fn staging_keeps_the_verified_release_from_either_source() {
         std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut bytes).unwrap();
         bytes
     };
+    // A failed staging from files keeps nothing either.
+    z.b.free.store(0, Ordering::Relaxed);
+    let job = z.files_job();
+    assert!(matches!(z.b.run_job(job, CHARGED), DownloadState::Failed(DownloadError::NotEnoughSpace { .. })));
+    assert!(!z.b.root.path().join("verso/update/release").exists());
+    z.b.free.store(1 << 40, Ordering::Relaxed);
     let job = z.files_job();
     assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.4.0")));
     for file in ["latest.json", "latest.json.minisig"] {

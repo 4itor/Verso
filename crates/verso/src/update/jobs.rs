@@ -23,6 +23,12 @@ impl Updates {
         let (this, waker) = (self.clone(), waker.clone());
         let spawned = std::thread::Builder::new().name("update-download".into()).spawn(move || {
             this.run_download(&job, battery, &waker);
+            // A file job fails when its files changed, went or are damaged:
+            // scan again, so Home and Settings stop offering what failed.
+            let from_files = matches!(job, Job::UpdateFromFiles(_) | Job::InstallModuleFromFile(_));
+            if from_files && matches!(this.inner.lock_unpoisoned().download, Some(DownloadState::Failed(_))) {
+                this.scan_files(&waker);
+            }
             waker.wake();
         });
         if let Err(e) = spawned {

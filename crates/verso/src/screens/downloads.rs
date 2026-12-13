@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use verso_update::check::{Module, ModuleState};
+use verso_update::check::{Module, ModuleState, Offer};
 
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon};
@@ -66,6 +66,9 @@ pub struct DownloadsScreen {
     rows: Vec<(Module, ModuleState)>,
     /// Per row: the part file on the device that installs it without Wi-Fi.
     files: Vec<Option<Arc<ModuleFile>>>,
+    /// The rows come from the installed release's kept manifest, so a newer
+    /// file offer doesn't hold them back.
+    kept_rows: bool,
     /// Install or Remove, one per row (not drawn for `ModuleState::UpdateFirst`).
     buttons: Vec<Button>,
     row_h: i32,
@@ -108,6 +111,7 @@ impl DownloadsScreen {
             dict_press: Press::default(),
             rows: Vec::new(),
             files: Vec::new(),
+            kept_rows: false,
             buttons: Vec::new(),
             row_h: t.row2,
             behind: Rect::default(),
@@ -124,6 +128,7 @@ impl DownloadsScreen {
     fn reload(&mut self, t: &Theme) {
         self.status = self.updates.status();
         self.rows = self.updates.modules();
+        self.kept_rows = self.updates.has_kept_rows();
         let l10n = self.l10n;
         self.files = self
             .rows
@@ -149,7 +154,7 @@ impl DownloadsScreen {
         let c = self.content;
         self.dict_row = Rect { h: self.row_h, ..c };
         let after_dict = self.dict_row.bottom();
-        self.behind = if self.status.update().is_some() {
+        self.behind = if self.update_first().is_some() {
             Rect::new(c.x, after_dict + t.mm(3.0), c.w, t.mm(20.0))
         } else {
             Rect::new(c.x, after_dict, c.w, 0)
@@ -161,6 +166,12 @@ impl DownloadsScreen {
         let page = self.pager.page;
         self.pager.set(page, self.rows.len().div_ceil(self.per_page()).max(1));
         self.place_buttons(t);
+    }
+
+    /// The update that comes first: its release, not the installed one,
+    /// supplies the rows.
+    fn update_first(&self) -> Option<&Offer> {
+        self.status.update().filter(|_| !self.kept_rows).map(|(offer, _)| offer)
     }
 
     fn per_page(&self) -> usize {
@@ -261,7 +272,7 @@ impl Screen for DownloadsScreen {
         let t = cx.theme;
         self.top.draw(cx);
         self.draw_dict_row(cx);
-        if let Some((offer, _)) = self.status.update() {
+        if let Some(offer) = self.update_first() {
             let (title, note) = self.behind.split_top(t.mm(7.0));
             cx.line(&cx.l10n.t("downloads-update-first"), t.button, title, HAlign::Left);
             let text = cx.l10n.fmt("downloads-update-first-note", &[("version", offer.version.to_string().into())]);

@@ -317,11 +317,9 @@ pictures are in `sleep/`; prepared copies and the last shown are in
   third-party texts.
 - **Installing a module** online needs a device up to date with the newest
   manifest, the only release whose archives exist (`check::installable_module`).
-  Downloads' rows come from the installed release's kept manifest (`Inner::kept`,
-  verified by the update-files worker) unless a newer release is known, else
-  from `state.json`'s module list; a part file matching the kept manifest
-  installs offline (`Job::InstallModuleFromFile`). Hints elsewhere (font
-  list, Dictionaries, lookup) read only `state.json`'s list and offer only what
+  Downloads' rows come from the installed release's kept manifest unless a
+  newer release is known, else from `state.json`. Hints elsewhere (font list,
+  Dictionaries, lookup) read only `state.json` and offer only what
   `Updates::offers` returns: Install in Downloads, under a launcher that installs.
 - **Module changes go through the launcher** like updates (a staged plan, trial
   start, rollback), because fonts register at engine start and word-form packs
@@ -330,18 +328,15 @@ pictures are in `sleep/`; prepared copies and the last shown are in
 - **Font modules** install to `verso/fonts/<pack>/` (the only font subfolders
   scanned). They change crengine's font hash, so each book lays out again;
   the hash is part of the pre-layout key, so idle pre-layout redoes them.
-- **Updating from files:** release zips embed the signed manifest and its
-  `.minisig` at `<prefix>verso/update/release/<version>/` (`files::RELEASE_DIR`;
-  `verso-release embed-signature` adds the signature, `verify` requires it).
-  The `update-files` worker, with its own running flag, runs `files::scan` over
-  `Paths::drops`, parsing only a budget-bounded zip directory before
-  `verify_manifest`. File offers live in memory (`Status::file`), and
-  `Job::UpdateFromFiles` and `Job::InstallModuleFromFile` (a part file of a
-  module that isn't installed, against the kept release) never use Wi-Fi. Staging keeps the verified manifest
-  in `release/<version>/` and records the files in `from-files.json`; they are
-  deleted only once `installed.json` carries the staged hashes, while idle
-  (`Inner.settling` makes `start` refuse meanwhile). The settle never writes
-  `state.json`: hints (`Updates::offers`) come only from online checks.
+- **Updating from files:** release zips embed the signed manifest and
+  `.minisig` under `files::RELEASE_DIR` (`verso-release embed-signature`;
+  `verify` requires it). The `update-files` worker scans `Paths::drops`,
+  reading only a bounded zip directory before `verify_manifest`; its offers
+  live in memory (`Status::file`) and its jobs never use Wi-Fi. Every staging
+  keeps the verified manifest in `release/<version>/` (Downloads' kept rows).
+  `from-files.json` names the files used; they are deleted only once
+  `installed.json` carries the staged hashes, while idle (`start` refuses
+  while settling). Nothing from a file is written to `state.json`.
 
 ### Dictionary catalog and installer (`verso-update`, `dictionary/downloads.rs`, `verso-dict`)
 
