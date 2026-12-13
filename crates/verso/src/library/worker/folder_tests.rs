@@ -290,6 +290,15 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
     assert_eq!(home.shelf(1)[0].book.id, added.id);
     store.rebuild_home_summary(&snapshot.index)?;
     assert_eq!((Some(home), opened), (store.home_summary(), store.opened()));
+
+    // Adding an empty folder through apply_sync updates Home's folder count without scanning.
+    let empty = library.join("Empty");
+    std::fs::create_dir_all(&empty)?;
+    b.apply_sync(vec![PathChange::AddEmpty(empty)]);
+    let snapshot = a.take().expect("AddEmpty publishes the updated index");
+    assert!(!snapshot.index.books.iter().any(|book| book.path == unscanned));
+    let home = store.home_summary().unwrap();
+    assert_eq!((home.library_root_count, home.library_folders, home.library_books), (1, 2, 1));
     Ok(())
 }
 

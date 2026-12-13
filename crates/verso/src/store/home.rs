@@ -874,6 +874,38 @@ mod tests {
     }
 
     #[test]
+    fn add_falls_back_when_opened_order_lags_or_is_incomplete() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::at(dir.path().to_path_buf());
+        let mut index = LibraryIndex { books: (0..3).map(book).collect(), ..Default::default() };
+        // Two active recents keep the shelf off Home; finished book 0 leads opened.json while staying out of Home.
+        store.save_book("1", &BookState { position: Position("p".into()), last_opened: 10, ..Default::default() })?;
+        store.save_book("2", &BookState { position: Position("p".into()), last_opened: 20, ..Default::default() })?;
+        let mut finished = BookState { last_opened: 50, finished: true, ..Default::default() };
+        store.save_book("0", &finished)?;
+        store.rebuild_home_summary(&index)?;
+        assert!(!store.home_summary().unwrap().books.iter().any(|e| e.book.id == "0"));
+        assert_eq!(store.opened().unwrap().leader(), Some("0"));
+        // A second save of the leader updates books/0.json while opened.json lags at 50.
+        finished.last_opened = 60;
+        store.save_book("0", &finished)?;
+        assert_eq!(store.opened().unwrap().books[0], ("0".into(), 50));
+        let same_content = at_path_of(&index, 0, true);
+        assert!(!add(&store, &mut index, same_content)?, "lagged leader must rebuild opened.json");
+        assert_eq!(store.opened().unwrap().books[0], ("0".into(), 60));
+
+        // An incomplete opened.json (seeded by a save after cache loss) forces a rebuild too.
+        let _ = std::fs::remove_file(dir.path().join("opened.json"));
+        store.save_book("1", &BookState { position: Position("p".into()), last_opened: 70, ..Default::default() })?;
+        assert!(!store.opened().unwrap().complete);
+        let mut fresh = book(10);
+        fresh.legacy_id = "10".into();
+        assert!(!add(&store, &mut index, fresh)?);
+        assert!(store.opened().unwrap().complete);
+        Ok(())
+    }
+
+    #[test]
     fn a_library_with_nothing_opened_shows_its_shelf() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::at(dir.path().to_path_buf());
