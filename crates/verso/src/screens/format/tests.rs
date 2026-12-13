@@ -89,6 +89,23 @@ fn durations_read_naturally() {
 }
 
 #[test]
+fn an_update_from_a_file_says_so_instead_of_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut status = crate::store::Store::at(dir.path().join("data")).updates().status();
+    status.file = Some(crate::screens::update::sample_file(&[], &[], &[]));
+    let device = crate::platform::device_name();
+    assert_eq!(
+        update_status_note(&status, |_| String::new(), en()),
+        format!("Verso 10.12.3 is ready to install from a file on your {device}.")
+    );
+    status.file = Some(crate::screens::update::sample_file(&[], &[("fonts", "fonts.tar.gz")], &[]));
+    assert_eq!(
+        update_status_note(&status, |_| String::new(), en()),
+        format!("Verso 10.12.3 is on your {device}, but needs more files before it can install.")
+    );
+}
+
+#[test]
 fn update_failures_have_a_heading_and_plain_words() {
     use FetchError as F;
     use verso_update::check::Refusal;

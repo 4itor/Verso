@@ -617,6 +617,9 @@ fn run() -> Result<i32> {
                 transfer::cleanup_after_crash(&transfer::Device::current(&store));
                 // A version the launcher went back from isn't offered again.
                 store.updates().note_rollback();
+                // The update files scan has a thread of its own; "Check
+                // automatically" doesn't apply to it.
+                store.updates().scan_files(&platform.waker());
                 // The update check reads its files and Wi-Fi on its own thread.
                 if settings.check_updates {
                     store.updates().check_on_start(&platform.waker(), platform.battery());

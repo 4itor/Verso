@@ -5,6 +5,7 @@
 //! stages with it; `verso-release` (the `release` feature) writes releases.
 mod catalog;
 pub mod check;
+pub mod files;
 pub mod launcher;
 mod manifest;
 #[cfg(feature = "release")]
