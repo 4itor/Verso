@@ -310,6 +310,50 @@ If an item has the same name as one already there, choose **Skip** or **Keep
 both**; **Apply to all** uses the same answer for the rest. Moving keeps each
 book's reading position and its `.sdr` folder.
 
+### Catalogs
+
+You can browse an OPDS 1 or OPDS 2 catalogue over Wi-Fi and download books
+straight to your library. For example, you can use Calibre's content server
+on a computer connected to the same network.
+
+Open **Settings → Library → Catalogs → Add catalogue**. Choose a **Preset**
+to fill in all or part of the address. For Calibre, enter the computer's
+address and the server's port followed by `/opds`, for example
+`http://192.168.1.20:8080/opds`. Keep Calibre's server running while you
+browse and download. For a server without a preset, choose **Other** and
+enter its full OPDS address.
+
+Give the catalogue a name and enter a username and password if the server
+requires them. Each field saves when you finish editing it. Tap **Test
+connection** to check the address and login. You can also paste these
+details into **Catalogs** on the **Settings** tab of the Wi-Fi transfer
+web app. Leave the password blank there to keep the saved password.
+
+Verso stores catalogue passwords in plain text on the Kindle. Use HTTPS
+when the server offers it. Only enter credentials over HTTP or in the
+Wi-Fi transfer web app on a network you trust.
+
+Tap the books icon next to Wi-Fi transfer on Home or Library. If you have
+several catalogues, choose one. Tap a section to browse it and use **Back**
+to return to the previous list. Use the pager to move through a long list.
+**Previous** and **Next** fetch more pages from the server. If the catalogue
+offers search, tap the magnifying glass, type a query and tap **Done**.
+Automatic Wi-Fi keeps the connection on while the catalogue is open.
+
+Tap a book for its details. Choose **Download** or tap the format you want.
+**Sample** downloads only a preview. Verso can download freely available
+files. It cannot buy or borrow books for you.
+
+Downloads run one at a time. You can leave the catalogue and read while
+they finish. A cancelled or failed download starts from the beginning
+when you try again. Once the book is in your library, tap **Open** on its
+details sheet to read it.
+
+By default, Verso saves downloads in the library folder with the most
+books. To change that, open **Settings → Library → Catalogs → Save books
+to**. If the chosen folder becomes unavailable, Verso uses the default.
+Removing a catalogue leaves its downloaded books in your library.
+
 ---
 
 ## 3. Reading

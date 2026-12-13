@@ -1,7 +1,7 @@
 //! The catalogue feed model both OPDS parsers fill: a feed is a title,
 //! page links, an optional search template and a list of entries, each a
 //! navigation section or a book with its acquisitions. Local names and
-//! caps live here so the Atom parser and the later OPDS 2 parser cut
+//! caps live here so the Atom parser and the OPDS 2 parser cut
 //! fields the same way.
 use super::opensearch::Template;
 use crate::library::format::BookFormat;

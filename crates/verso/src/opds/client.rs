@@ -3,7 +3,7 @@
 //! One [`Auth`] per catalogue is shared by the fetch threads and the
 //! download thread: it remembers the scheme the server challenged with
 //! (Basic or Digest, with its nonce) so later requests log in at once,
-//! and the first request goes without credentials, as the plan says.
+//! and the first request goes without credentials.
 //! A second `401` is a wrong password (`stale=true` is a new nonce, not
 //! one); `403` and `404` have their own errors.
 //!
@@ -53,8 +53,7 @@ const MAX_CHALLENGE: usize = 8 * 1024;
 /// A nonce whose count has run out is answered again from its challenge.
 const NC_MAX: u64 = 1 << 24;
 
-/// Why a catalogue request failed, in words the UI can show as-is (the
-/// strings go through `en.ftl` in later phases; here they are the plan's).
+/// Why a catalogue request failed. The UI translates each error kind.
 ///
 /// `Display` and `Debug` never quote the wrapped [`FetchError`] or
 /// [`SaveError`]: their text can carry the full URL twice over (a Kavita

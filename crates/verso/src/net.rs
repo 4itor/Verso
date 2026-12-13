@@ -1,7 +1,7 @@
 //! HTTPS with `ureq` and `rustls`, trusting the certificate list built into
 //! Verso (`webpki-roots`) rather than the firmware's. Updates, online
-//! lookup and progress sync share it. Calls block, so they belong on worker threads, and can't
-//! be aborted: timeouts bound them.
+//! lookup, progress sync and catalogues share it. Calls block and cannot
+//! be aborted, so they run on worker threads with timeouts.
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::OpenOptions;
