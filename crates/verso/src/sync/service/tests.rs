@@ -1252,7 +1252,8 @@ fn an_unreadable_record_skips_only_its_book() {
 }
 
 /// A server that answers a first push with a timestamp but keeps no record
-/// isn't counted as synced: the book stays pending and Sync now reports it.
+/// isn't counted as synced: the book stays pending, Sync now reports it,
+/// and with no book kept automatic sends back off.
 #[test]
 fn a_first_push_the_server_doesnt_keep_is_reported_and_kept() {
     let t = setup(Some(Direction::Manual));
@@ -1262,6 +1263,12 @@ fn a_first_push_the_server_doesnt_keep_is_reported_and_kept() {
     assert!(t.fake.requests().ends_with(&["GET a.epub".into(), "PUT a.epub /body/p[1]".into(), "GET a.epub".into()]));
     assert!(t.state().pending.contains_key("a") && !t.state().pushed.contains_key("a"));
     *lock(&t.fake.forget) = false;
-    assert_eq!(t.sync_now(), Ok(()));
+    lock(&t.config).send = Direction::Automatic;
+    let before = t.fake.requests().len();
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests().len(), before, "backed off");
+    t.service.end_backoff();
+    t.service.wait_idle();
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]", "GET a.epub"]);
     assert!(t.state().pushed.contains_key("a"));
 }

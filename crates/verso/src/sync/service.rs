@@ -996,6 +996,7 @@ impl Worker {
         let mut open_refused = false;
         let mut last_rejected: Option<SyncError> = None;
         let mut unreadable: Option<SyncError> = None;
+        let (mut attempted, mut not_kept) = (0usize, 0usize);
         // Read once, only when a book needs naming again.
         let mut paths: Option<HashMap<String, PathBuf>> = None;
         for id in ids {
@@ -1025,6 +1026,7 @@ impl Worker {
                 Some(book) => book.seen.clone(),
                 None => (self.hooks.seen)(&id),
             };
+            attempted += 1;
             match self.send_one(config, &id, &key, seen.as_ref()) {
                 Ok(outcome) => {
                     match outcome {
@@ -1045,9 +1047,10 @@ impl Worker {
                     }
                 }
                 // One book's record says nothing about the others, nor
-                // about the network: no back-off.
+                // about the network: no back-off (but see below).
                 Err(e @ (SyncError::Unreadable | SyncError::NotKept)) => {
                     log::info!("sync: book {id}: {}; keeping it for later", loggable(&e));
+                    not_kept += usize::from(e == SyncError::NotKept);
                     unreadable = Some(e);
                 }
                 Err(e) => {
@@ -1066,6 +1069,13 @@ impl Worker {
         if open_refused || (refused && succeeded == 0) {
             self.outcome(config, Err(SyncError::Conflict));
             return Err(SyncError::Conflict);
+        }
+        // Every book accepted and none kept: the login or address is likely
+        // another than the one the user looks at, so back off rather than
+        // send every book again at every flush.
+        if attempted > 0 && not_kept == attempted {
+            self.outcome(config, Err(SyncError::NotKept));
+            return Err(SyncError::NotKept);
         }
         if succeeded == 0
             && let Some(err) =
