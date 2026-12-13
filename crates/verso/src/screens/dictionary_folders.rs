@@ -490,7 +490,59 @@ impl Screen for DictionaryFolders {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn busy(&self) -> bool {
+        self.pending
+    }
+
+    /// The picker closed (it may have saved) or the catalog arrived.
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if Store::dictionary_folder_saves() != self.saves_seen {
+            self.changed(cx.theme);
+            cx.redraw();
+        }
+        if self.receive() {
+            cx.redraw();
+        }
+    }
+}
+
+impl DictionaryFolders {
+    /// What shows pressed: the details sheet, the back arrow, the pager,
+    /// each row's remove button, the held row and the footer buttons.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        Option<(bool, (usize, usize, bool, bool, bool), bool)>,
+        bool,
+        (usize, usize, bool, bool, bool),
+        Vec<bool>,
+        (Option<usize>, bool),
+        bool,
+        bool,
+        bool,
+    ) {
+        (
+            self.details.as_ref().map(|d| d.visual_state()),
+            self.top.is_pressed(),
+            self.pager.visual_state(),
+            self.removes.iter().map(|b| b.is_pressed()).collect(),
+            (self.pressed, self.press.is_down()),
+            self.add_preset.is_pressed(),
+            self.add.is_pressed(),
+            self.rescan.is_pressed(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if let Some(details) = &mut self.details {
             if details.on_gesture(&g, cx) {
                 self.details = None;
@@ -544,21 +596,6 @@ impl Screen for DictionaryFolders {
             self.rescan();
         }
         Action::None
-    }
-
-    fn busy(&self) -> bool {
-        self.pending
-    }
-
-    /// The picker closed (it may have saved) or the catalog arrived.
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if Store::dictionary_folder_saves() != self.saves_seen {
-            self.changed(cx.theme);
-            cx.redraw();
-        }
-        if self.receive() {
-            cx.redraw();
-        }
     }
 }
 

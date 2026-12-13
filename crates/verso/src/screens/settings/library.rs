@@ -510,24 +510,12 @@ impl Screen for FoldersScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
-        if self.top.on_gesture(&g) {
-            return Action::Pop;
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
         }
-        if self.choice.on_gesture(&g, cx) {
-            return Action::None;
-        }
-        if self.add.on_gesture(&g) {
-            let folders = self.choice.folders().to_vec();
-            return Action::Push(Box::new(FolderPicker::new(
-                cx.theme,
-                cx.screen,
-                self.store.clone(),
-                folders,
-                cx.l10n,
-            )));
-        }
-        Action::None
+        action
     }
 
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
@@ -554,6 +542,35 @@ impl Screen for FoldersScreen {
 
     fn busy(&self) -> bool {
         self.choice.busy()
+    }
+}
+
+impl FoldersScreen {
+    /// What shows pressed: the back arrow, the folder switches and pager,
+    /// and Add folder.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(&self) -> (bool, ((usize, Option<usize>, bool), (usize, usize, bool, bool, bool)), bool) {
+        (self.top.is_pressed(), self.choice.visual_state(), self.add.is_pressed())
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        if self.top.on_gesture(&g) {
+            return Action::Pop;
+        }
+        if self.choice.on_gesture(&g, cx) {
+            return Action::None;
+        }
+        if self.add.on_gesture(&g) {
+            let folders = self.choice.folders().to_vec();
+            return Action::Push(Box::new(FolderPicker::new(
+                cx.theme,
+                cx.screen,
+                self.store.clone(),
+                folders,
+                cx.l10n,
+            )));
+        }
+        Action::None
     }
 }
 

@@ -381,7 +381,82 @@ impl Screen for Gallery {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn deadline(&self) -> Option<std::time::Instant> {
+        let sheet = self.sheet.as_ref().and_then(|s| s.size.deadline());
+        [self.stepper.deadline(), sheet].into_iter().flatten().min()
+    }
+
+    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        if let Some(step) = self.stepper.on_tick(cx.now) {
+            self.step_size(step);
+            cx.redraw();
+        }
+        if let Some(sheet) = &mut self.sheet
+            && sheet.on_tick(cx.now)
+        {
+            cx.redraw();
+        }
+        Action::None
+    }
+}
+
+impl Gallery {
+    /// What shows pressed or picked: the open sheet or menu, the back
+    /// arrow, the pager, each page's controls and the grid's held cell.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        (
+            Option<(bool, bool, Option<crate::ui::widgets::Step>, i32, usize, usize, bool)>,
+            Option<(Option<usize>, usize, Option<usize>)>,
+            bool,
+            (usize, usize, bool, bool, bool),
+        ),
+        ([bool; 4], Vec<bool>, [bool; 2], usize, (u32, bool), (usize, Option<usize>, bool)),
+        (Option<crate::ui::widgets::Step>, i32, (usize, Option<usize>, bool), bool, bool, Option<usize>, usize),
+    ) {
+        (
+            (
+                self.sheet.as_ref().map(|s| s.visual_state()),
+                self.popup.as_ref().map(|p| p.visual_state()),
+                self.top_bar.is_pressed(),
+                self.pager.visual_state(),
+            ),
+            (
+                [
+                    self.continue_btn.is_pressed(),
+                    self.details_btn.is_pressed(),
+                    self.menu_btn.is_pressed(),
+                    self.disabled_btn.is_pressed(),
+                ],
+                self.icon_buttons.iter().map(|b| b.is_pressed()).collect(),
+                [self.toggles[0].on, self.toggles[1].on],
+                self.sort.visual_state(),
+                self.slider.visual_state(),
+                self.spike_row.visual_state(),
+            ),
+            (
+                self.stepper.pressed(),
+                self.size_pt,
+                self.settings.visual_state(),
+                self.toast_btn.is_pressed(),
+                self.sheet_btn.is_pressed(),
+                self.grid.pressed(),
+                self.grid.page,
+            ),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if let Some(sheet) = &mut self.sheet {
             if sheet.on_gesture(&g, cx) {
                 self.sheet = None;
@@ -413,24 +488,6 @@ impl Screen for Gallery {
             0 => return self.page1_gesture(&g, cx),
             1 => self.page2_gesture(&g, cx),
             _ => self.page3_gesture(&g, cx),
-        }
-        Action::None
-    }
-
-    fn deadline(&self) -> Option<std::time::Instant> {
-        let sheet = self.sheet.as_ref().and_then(|s| s.size.deadline());
-        [self.stepper.deadline(), sheet].into_iter().flatten().min()
-    }
-
-    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        if let Some(step) = self.stepper.on_tick(cx.now) {
-            self.step_size(step);
-            cx.redraw();
-        }
-        if let Some(sheet) = &mut self.sheet
-            && sheet.on_tick(cx.now)
-        {
-            cx.redraw();
         }
         Action::None
     }
@@ -487,6 +544,19 @@ impl TextSheet {
         let mut justify = Toggle::new(true);
         justify.place(screen.w - m, rows[4].0.center().y, t);
         Self { font: control(0), sheet, rows, font_press: Press::default(), size, size_pt, spacing, margins, justify }
+    }
+
+    /// What shows pressed or picked in the sheet.
+    fn visual_state(&self) -> (bool, bool, Option<crate::ui::widgets::Step>, i32, usize, usize, bool) {
+        (
+            self.sheet.is_pressed(),
+            self.font_press.is_down(),
+            self.size.pressed(),
+            self.size_pt,
+            self.spacing.visual_state(),
+            self.margins.visual_state(),
+            self.justify.on,
+        )
     }
 
     /// True when the sheet should close.

@@ -537,7 +537,78 @@ impl Screen for GetDictionaries {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
+        if !self.field.focused {
+            return false;
+        }
+        self.edit(input, cx);
+        true
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.debounce_at
+    }
+
+    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        if self.debounce_at.is_some_and(|at| cx.now >= at) {
+            self.apply(cx.theme);
+            cx.redraw();
+        }
+        Action::None
+    }
+
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if self.receive_languages(cx.theme) {
+            cx.redraw();
+        }
+        if self.downloads.revision() != self.status.revision {
+            let before = std::mem::take(&mut self.status);
+            self.reload(cx.theme);
+            self.finished(&before, cx);
+            cx.redraw();
+        }
+    }
+
+    /// Scripted screenshots wait for the catalog, the books' languages and
+    /// the list to follow what's typed.
+    fn busy(&self) -> bool {
+        self.status.fetching || self.counting.is_some() || self.debounce_at.is_some()
+    }
+}
+
+impl GetDictionaries {
+    /// What shows pressed or open: the pack sheet, the keyboard and its
+    /// pressed key, the back arrow, the field, the pager and the list.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        Option<(bool, Vec<bool>)>,
+        (bool, Rect, (bool, usize, bool, u8, Option<usize>)),
+        bool,
+        bool,
+        (usize, usize, bool, bool, bool),
+        (usize, Option<usize>, bool),
+    ) {
+        (
+            self.sheet.as_ref().map(|s| s.visual_state()),
+            (self.keyboard.visible, self.keyboard.rect(), self.keyboard.visual_state()),
+            self.top.is_pressed(),
+            self.field.focused,
+            self.pager.visual_state(),
+            self.list.visual_state(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         let t = cx.theme;
         if let Some(open) = &mut self.sheet {
             let Some(choice) = open.on_gesture(&g) else { return Action::None };
@@ -585,44 +656,6 @@ impl Screen for GetDictionaries {
             self.place(t);
         }
         Action::None
-    }
-
-    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        if !self.field.focused {
-            return false;
-        }
-        self.edit(input, cx);
-        true
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.debounce_at
-    }
-
-    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        if self.debounce_at.is_some_and(|at| cx.now >= at) {
-            self.apply(cx.theme);
-            cx.redraw();
-        }
-        Action::None
-    }
-
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if self.receive_languages(cx.theme) {
-            cx.redraw();
-        }
-        if self.downloads.revision() != self.status.revision {
-            let before = std::mem::take(&mut self.status);
-            self.reload(cx.theme);
-            self.finished(&before, cx);
-            cx.redraw();
-        }
-    }
-
-    /// Scripted screenshots wait for the catalog, the books' languages and
-    /// the list to follow what's typed.
-    fn busy(&self) -> bool {
-        self.status.fetching || self.counting.is_some() || self.debounce_at.is_some()
     }
 }
 
@@ -748,6 +781,11 @@ impl PackSheet {
         for (button, _) in &self.buttons {
             button.draw(cx);
         }
+    }
+
+    /// What shows pressed: the close button and the choice buttons.
+    fn visual_state(&self) -> (bool, Vec<bool>) {
+        (self.sheet.is_pressed(), self.buttons.iter().map(|(b, _)| b.is_pressed()).collect())
     }
 
     fn on_gesture(&mut self, g: &Gesture) -> Option<Choice> {

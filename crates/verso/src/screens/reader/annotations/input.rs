@@ -55,6 +55,62 @@ impl View {
         self.list.page = page;
         true
     }
+    /// What shows pressed, picked or open: every control a touch can
+    /// hold, the filter and detail choices, and the editor's field and
+    /// keyboard. The list's contents follow from the filter, so they
+    /// aren't listed again.
+    #[allow(clippy::type_complexity)]
+    pub fn visual_state(
+        &self,
+    ) -> (
+        (
+            (bool, bool),
+            (usize, Option<usize>, bool),
+            (usize, usize, bool, bool, bool),
+            usize,
+            Option<usize>,
+            Option<Color>,
+        ),
+        (usize, Option<usize>, [bool; 10], bool, bool),
+        ((Rect, (bool, usize, bool, u8, Option<usize>)), (u8, Option<usize>)),
+    ) {
+        let mode = match self.mode {
+            Mode::List => (0, None),
+            Mode::Detail(i) => (1, Some(i)),
+            Mode::Import => (2, None),
+            Mode::Note(_) => (3, None),
+        };
+        (
+            (
+                (self.top.is_pressed(), self.close.is_pressed()),
+                self.list.visual_state(),
+                self.pager.visual_state(),
+                self.filter.selected,
+                self.chips.as_ref().map(|c| c.selected),
+                self.chip,
+            ),
+            (
+                self.styles.selected,
+                self.colors.as_ref().map(|c| c.selected),
+                [
+                    self.import.is_pressed(),
+                    self.export.is_pressed(),
+                    self.primary.is_pressed(),
+                    self.remove.is_pressed(),
+                    self.retry.is_pressed(),
+                    self.edit_note.is_pressed(),
+                    self.delete_note.is_pressed(),
+                    self.adjust.is_pressed(),
+                    self.save_note.is_pressed(),
+                    self.cancel_note.is_pressed(),
+                ],
+                self.field.focused,
+                self.note.focused,
+            ),
+            ((self.keyboard.rect(), self.keyboard.visual_state()), mode),
+        )
+    }
+
     pub fn gesture(
         &mut self,
         g: &Gesture,

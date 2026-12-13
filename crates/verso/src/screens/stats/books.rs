@@ -164,6 +164,27 @@ impl BooksTab {
         }
     }
 
+    /// What shows pressed or open: the filters, the pager, the held row,
+    /// and the open book sheet.
+    #[allow(clippy::type_complexity)]
+    pub fn visual_state(
+        &self,
+    ) -> (
+        usize,
+        (usize, usize, bool, bool, bool),
+        Option<usize>,
+        bool,
+        Option<(bool, (usize, usize, bool, bool, bool), bool)>,
+    ) {
+        (
+            self.filters.selected,
+            self.pager.visual_state(),
+            self.pressed,
+            self.press.is_down(),
+            self.sheet.as_ref().map(|s| s.visual_state()),
+        )
+    }
+
     /// The book whose Reset button was tapped, if one was.
     pub fn on_gesture(&mut self, g: &Gesture, t: &Theme, history: &History, l10n: L10n) -> Option<String> {
         if let Some(sheet) = &mut self.sheet {
@@ -468,6 +489,11 @@ impl BookSheet {
         pager.place(if landscape { beside(pager_rect) } else { pager_rect }, t);
         let l = SheetLayout { sub, kpis, dates, label, list, note: Rect { y: c.y + sub_h, h: note_h, ..c } };
         Self { id: book.id.clone(), sheet, pager, l, reset, per_page, removed, compact }
+    }
+
+    /// What shows pressed in the book sheet.
+    fn visual_state(&self) -> (bool, (usize, usize, bool, bool, bool), bool) {
+        (self.sheet.is_pressed(), self.pager.visual_state(), self.reset.as_ref().is_some_and(Button::is_pressed))
     }
 
     fn on_gesture(&mut self, g: &Gesture) -> Option<SheetEvent> {

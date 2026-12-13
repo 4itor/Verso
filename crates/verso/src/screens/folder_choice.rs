@@ -355,6 +355,12 @@ impl FolderChoice {
         changed
     }
 
+    /// What shows pressed: the pager's arrows and the row held.
+    #[allow(clippy::type_complexity)]
+    pub fn visual_state(&self) -> ((usize, Option<usize>, bool), (usize, usize, bool, bool, bool)) {
+        (self.list.visual_state(), self.pager.visual_state())
+    }
+
     /// Pages and switches; true when it took the gesture.
     pub fn on_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> bool {
         if let Gesture::Swipe { dir, from, .. } = *g

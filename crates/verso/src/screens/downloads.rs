@@ -260,7 +260,49 @@ impl Screen for DownloadsScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    /// The update screen closed (cancelled or failed): the list may differ.
+    fn on_return(&mut self, cx: &mut EventCx) {
+        self.reload(cx.theme);
         cx.redraw();
+    }
+
+    /// A check finished.
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if self.updates.revision() != self.status.revision {
+            self.reload(cx.theme);
+            cx.redraw();
+        }
+    }
+
+    /// Scripted screenshots wait for the check.
+    fn busy(&self) -> bool {
+        self.status.checking
+    }
+}
+
+impl DownloadsScreen {
+    /// What shows pressed: the back arrow, the Get dictionaries row, the
+    /// pager's arrows, the row buttons and the open sheet.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(&self) -> (bool, bool, (usize, usize, bool, bool, bool), Vec<bool>, Option<[bool; 3]>) {
+        (
+            self.top.is_pressed(),
+            self.dict_press.is_down(),
+            self.pager.visual_state(),
+            self.buttons.iter().map(|b| b.is_pressed()).collect(),
+            self.sheet.as_ref().map(|s| s.visual_state()),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if let Some(sheet) = &mut self.sheet {
             match sheet.on_gesture(&g) {
                 Some(true) => {
@@ -310,25 +352,6 @@ impl Screen for DownloadsScreen {
             ));
         }
         Action::None
-    }
-
-    /// The update screen closed (cancelled or failed): the list may differ.
-    fn on_return(&mut self, cx: &mut EventCx) {
-        self.reload(cx.theme);
-        cx.redraw();
-    }
-
-    /// A check finished.
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if self.updates.revision() != self.status.revision {
-            self.reload(cx.theme);
-            cx.redraw();
-        }
-    }
-
-    /// Scripted screenshots wait for the check.
-    fn busy(&self) -> bool {
-        self.status.checking
     }
 }
 
@@ -412,6 +435,11 @@ impl ModuleSheet {
     pub fn job(&self) -> Job {
         let id = self.module.id.clone();
         if self.remove { Job::RemoveModule(id) } else { Job::InstallModule(id) }
+    }
+
+    /// What shows pressed: the close, Cancel and confirm buttons.
+    pub fn visual_state(&self) -> [bool; 3] {
+        [self.sheet.is_pressed(), self.cancel.is_pressed(), self.confirm.is_pressed()]
     }
 
     /// Some(true) to go ahead, Some(false) to close.

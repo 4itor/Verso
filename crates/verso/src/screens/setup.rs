@@ -740,7 +740,68 @@ impl Screen for SetupScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+}
+
+impl SetupScreen {
+    /// What shows pressed, picked or open on the page shown: the language
+    /// menu, the navigation and page buttons, the folder switches, the
+    /// tap zones and sketch, the layout editor and the import button.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        usize,
+        Option<(Option<usize>, usize, Option<usize>)>,
+        [bool; 7],
+        ((usize, Option<usize>, bool), (usize, usize, bool, bool, bool)),
+        bool,
+        bool,
+        usize,
+        bool,
+        bool,
+        (
+            Option<(usize, usize, Option<usize>)>,
+            bool,
+            Option<(usize, usize)>,
+            bool,
+            crate::page_layout::PageLayout,
+            Vec<Option<crate::ui::widgets::Step>>,
+        ),
+        bool,
+        bool,
+    ) {
+        (
+            self.page,
+            self.lang_menu.as_ref().map(|m| m.visual_state()),
+            [
+                self.language.is_pressed(),
+                self.start.is_pressed(),
+                self.skip_setup.is_pressed(),
+                self.skip.is_pressed(),
+                self.back.is_pressed(),
+                self.next.is_pressed(),
+                self.finish.is_pressed(),
+            ],
+            self.folders.visual_state(),
+            self.transfer.is_pressed(),
+            self.add_folder.is_pressed(),
+            self.zones.visual_state(),
+            self.sketch_press.is_down(),
+            self.corner.on,
+            self.layout.visual_state(),
+            self.import.is_pressed(),
+            self.auto_check.on,
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         let page = self.current();
         if page == Page::Welcome {
             if let Some(menu) = &mut self.lang_menu {

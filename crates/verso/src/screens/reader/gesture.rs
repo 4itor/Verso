@@ -384,13 +384,17 @@ impl Reader {
                 }
             }
             Overlay::Highlights(view) => {
-                cx.redraw();
                 let numbering = notes_numbering(
                     &self.page_map,
                     self.settings.page_numbers(),
                     stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
                 );
-                if let Some(event) = view.gesture(&g, &self.annotations, numbering, cx.theme, self.layout.busy()) {
+                let before = view.visual_state();
+                let event = view.gesture(&g, &self.annotations, numbering, cx.theme, self.layout.busy());
+                if event.is_some() || view.visual_state() != before {
+                    cx.redraw();
+                }
+                if let Some(event) = event {
                     self.annotation_event(event, cx);
                 }
             }
@@ -577,8 +581,12 @@ impl Reader {
                 }
             }
             Overlay::Install(sheet) => {
-                cx.redraw();
-                match sheet.on_gesture(&g) {
+                let before = sheet.visual_state();
+                let event = sheet.on_gesture(&g);
+                if event.is_some() || sheet.visual_state() != before {
+                    cx.redraw();
+                }
+                match event {
                     Some(true) => {
                         let job = sheet.job();
                         self.overlay = Overlay::None;
@@ -597,8 +605,12 @@ impl Reader {
                 }
             }
             Overlay::RemoveBookmark(confirm) => {
-                cx.redraw();
-                if let Some(remove) = confirm.on_gesture(&g) {
+                let before = confirm.visual_state();
+                let remove = confirm.on_gesture(&g);
+                if remove.is_some() || confirm.visual_state() != before {
+                    cx.redraw();
+                }
+                if let Some(remove) = remove {
                     let from_menu = confirm.target;
                     if from_menu {
                         self.menu(cx);

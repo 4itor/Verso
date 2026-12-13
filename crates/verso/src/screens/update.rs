@@ -417,7 +417,48 @@ impl Screen for UpdateScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if self.updates.revision() != self.status.revision || !self.started {
+            self.refresh();
+            cx.redraw();
+        }
+    }
+
+    /// Scripted screenshots wait for the download to end.
+    fn busy(&self) -> bool {
+        self.working()
+    }
+
+    fn exit_refused(&mut self) {
+        self.finish = None;
+        self.refused = true;
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.finish.is_some()
+    }
+
+    fn run_pending_work(&mut self, _cx: &mut EventCx) -> Action {
+        self.finish.take().unwrap_or(Action::None)
+    }
+}
+
+impl UpdateScreen {
+    /// What shows pressed: whichever of Close, Try again and Cancel the
+    /// state shows, and whether the install was refused.
+    fn visual_state(&self) -> (bool, bool, bool, bool) {
+        (self.close.is_pressed(), self.retry.is_pressed(), self.cancel.is_pressed(), self.refused)
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if self.refused {
             if self.close.on_gesture(&g) {
                 return Action::Pop;
@@ -449,31 +490,6 @@ impl Screen for UpdateScreen {
             }
         }
         Action::None
-    }
-
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if self.updates.revision() != self.status.revision || !self.started {
-            self.refresh();
-            cx.redraw();
-        }
-    }
-
-    /// Scripted screenshots wait for the download to end.
-    fn busy(&self) -> bool {
-        self.working()
-    }
-
-    fn exit_refused(&mut self) {
-        self.finish = None;
-        self.refused = true;
-    }
-
-    fn has_pending_work(&self) -> bool {
-        self.finish.is_some()
-    }
-
-    fn run_pending_work(&mut self, _cx: &mut EventCx) -> Action {
-        self.finish.take().unwrap_or(Action::None)
     }
 }
 

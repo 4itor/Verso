@@ -623,7 +623,123 @@ pub(super) mod tests {
         assert!(redraws(&mut library, &t, screen, Gesture::Cancel(folders)));
         assert_eq!(draw(&mut library, &t, screen).gray_data(), plain.gray_data(), "drawn released");
     }
+    /// The screens that used to redraw on every touch: a finger move
+    /// redraws only when it lifts a press — a move over nothing held, and
+    /// a second move after the lift, change no pressed state and redraw
+    /// nothing. The press point is each screen's back arrow unless its
+    /// name says otherwise (UsbPrompt's Exit, SetupScreen's language
+    /// button on Welcome, UpdateScreen's Cancel while it waits).
+    #[test]
+    fn move_redraws_only_when_pressed_state_changes() {
+        use crate::geom::Point;
+        use crate::i18n::L10n;
+        use crate::platform::Waker;
+        use crate::screens::{
+            developer::DeveloperScreen,
+            dictionary_folders::DictionaryFolders,
+            downloads::DownloadsScreen,
+            folders::{FolderPicker, LibraryFolders},
+            gallery::Gallery,
+            get_dictionaries::GetDictionaries,
+            prompts::UsbPrompt,
+            setup::SetupScreen,
+            stats::StatsScreen,
+            transfer::TransferScreen,
+            update::UpdateScreen,
+        };
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
 
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+        let waker = || Waker::new(|| {});
+        let back_p = back(&t).center();
+
+        // A transfer session that serves nothing, as its own tests fake it.
+        let net = Arc::new(Mutex::new(crate::transfer::fake::Net {
+            wifi: true,
+            address: Some(std::net::Ipv4Addr::LOCALHOST),
+            ..Default::default()
+        }));
+        let mut device = crate::transfer::fake::device(&net, dir.path().join("markers"));
+        device.forced = Some(crate::transfer::Phase::Stopped(crate::transfer::Stop::Idle));
+
+        // UpdateScreen reads a job's start from its event context.
+        let version: verso_update::Version = "0.3.0".parse().unwrap();
+        let mut update_redraw = false;
+        let mut update = None;
+        with_cx(&t, screen, &mut update_redraw, |cx| {
+            update =
+                Some(UpdateScreen::new(&t, screen, store.updates(), waker(), crate::update::Job::Update(version), cx));
+        });
+
+        let lang_w = t.mm(34.0).min(screen.w - 2 * t.margin);
+        let rows: Vec<(&str, Box<dyn Screen>, Point)> = vec![
+            ("Developer", Box::new(DeveloperScreen::new(&t, screen, L10n::default())), back_p),
+            (
+                "FolderPicker",
+                Box::new(FolderPicker::at(
+                    &t,
+                    screen,
+                    Box::new(LibraryFolders { store: store.clone(), folders: Vec::new() }),
+                    dir.path().to_path_buf(),
+                    dir.path().to_path_buf(),
+                    L10n::default(),
+                )),
+                back_p,
+            ),
+            ("Downloads", Box::new(DownloadsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            ("GetDictionaries", Box::new(GetDictionaries::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "SettingsSearch",
+                Box::new(super::super::search::SettingsSearch::new(&t, screen, env(&store), "")),
+                back_p,
+            ),
+            (
+                "DictionaryFolders",
+                Box::new(DictionaryFolders::new(&t, screen, store.clone(), waker(), L10n::default())),
+                back_p,
+            ),
+            (
+                "Dictionaries",
+                Box::new(crate::screens::dictionaries::Dictionaries::new(&t, screen, store.clone(), waker(), None)),
+                back_p,
+            ),
+            (
+                "UsbPrompt",
+                Box::new(UsbPrompt::new(&t, screen, L10n::default())),
+                Point::new(screen.w / 2, screen.bottom() - t.mm(24.0) + t.button_h / 2),
+            ),
+            ("Gallery", Box::new(Gallery::new(&t, screen, Rc::new(crate::document::thread::Worker::stub()))), back_p),
+            ("Stats", Box::new(StatsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "Setup",
+                Box::new(SetupScreen::new(&t, screen, store.clone(), waker(), false)),
+                Point::new(screen.right() - t.margin - lang_w / 2, screen.y + t.margin + t.button_h / 2),
+            ),
+            ("Transfer", Box::new(TransferScreen::with_device(&t, screen, store.clone(), device, waker())), back_p),
+            (
+                "Update",
+                Box::new(update.expect("built above")),
+                Point::new(screen.w / 2, screen.bottom() - t.margin - t.button_h / 2),
+            ),
+            ("Drawer", Box::new(super::super::drawer::DrawerScreen::new(&t, screen, store.clone())), back_p),
+            (
+                "Folders",
+                Box::new(super::super::library::FoldersScreen::new(&t, screen, store.clone(), waker())),
+                back_p,
+            ),
+        ];
+
+        for (name, mut s, p) in rows {
+            draw(&mut *s, &t, screen);
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a move with nothing held");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Down(p)), "{name}: pressing redraws");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: the move lifting the press");
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a second move changes nothing");
+        }
+    }
     /// The rows kept between draws are built again for a save made
     /// elsewhere, and a page rebuilt after a turn lays itself out anew.
     #[test]

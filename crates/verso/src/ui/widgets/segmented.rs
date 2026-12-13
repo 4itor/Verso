@@ -103,6 +103,12 @@ impl Segmented {
         self.segments().position(|r| r.contains(p)).filter(|i| !self.disabled.contains(i))
     }
 
+    /// What shows: the selected segment. A touch held on one draws nothing
+    /// more, so its starting and lifting aren't visual.
+    pub fn visual_state(&self) -> usize {
+        self.selected
+    }
+
     /// Returns the newly selected index when a different segment is tapped.
     pub fn on_gesture(&mut self, g: &Gesture) -> Option<usize> {
         match *g {

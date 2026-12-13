@@ -889,3 +889,63 @@ fn slow_book_open_animates_dots_after_five_seconds_and_stops_on_page_or_error() 
     remove_store("opening-dots");
     remove_store("opening-dots-err");
 }
+
+/// The overlays that used to redraw on every touch (Notes, the module
+/// install sheet and the remove-bookmark confirmation): a finger move
+/// redraws only when it lifts a press on one of their controls.
+#[test]
+fn overlay_moves_redraw_only_when_pressed_state_changes() {
+    use crate::geom::Point;
+
+    let theme = Theme::for_dpi(150);
+    // A sheet's close button: at its top-right corner, mm(62) from the bottom.
+    let close_p = Point::new(600 - theme.margin - theme.mm(2.0), 800 - theme.mm(62.0) + theme.mm(6.5));
+    let back_p = Point::new(theme.margin + theme.target / 2 - theme.mm(2.0), theme.top_bar / 2);
+    let check = |r: &mut Reader, p: Point, name: &str| {
+        let redraws = |r: &mut Reader, g: Gesture| {
+            refreshes(&theme, |cx| {
+                r.on_gesture(g, cx);
+            })
+            .1
+        };
+        assert!(!redraws(r, Gesture::Move(p)), "{name}: a move with nothing held");
+        assert!(redraws(r, Gesture::Down(p)), "{name}: pressing redraws");
+        assert!(redraws(r, Gesture::Move(p)), "{name}: the move lifting the press");
+        assert!(!redraws(r, Gesture::Move(p)), "{name}: a second move changes nothing");
+    };
+
+    let (mut r, _) = test_reader("overlay-move-highlights");
+    test_cx(&theme, |cx| r.open_highlights(None, cx));
+    check(&mut r, back_p, "Highlights");
+
+    let (mut r, _) = test_reader("overlay-move-install");
+    let module = verso_update::check::Module {
+        id: "fonts-serif".into(),
+        name: "Serif fonts".into(),
+        description: "Charis, Source Serif 4 and EB Garamond".into(),
+        download: 4_200_000,
+        unpacked: 9_800_000,
+        min_app: None,
+        hash: String::new(),
+        install: "verso/fonts/serif".into(),
+    };
+    r.overlay = Overlay::Install(Box::new(ModuleSheet::new(&theme, r.screen, module, false, L10n::default())));
+    check(&mut r, close_p, "Install");
+
+    let (mut r, _) = test_reader("overlay-move-remove");
+    r.overlay = Overlay::RemoveBookmark(Box::new(ConfirmDelete::with_action(
+        &theme,
+        r.screen,
+        true,
+        "Remove bookmark?",
+        "This bookmark has a note.".into(),
+        "Remove",
+        Icon::Trash,
+        L10n::default(),
+    )));
+    check(&mut r, close_p, "RemoveBookmark");
+
+    remove_store("overlay-move-highlights");
+    remove_store("overlay-move-install");
+    remove_store("overlay-move-remove");
+}
