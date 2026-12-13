@@ -203,6 +203,9 @@ impl Reader {
                 self.toc = toc;
                 self.contents_pending = false;
                 self.bars.ticks = None;
+                // Left-out sections resolve against the Contents: after a
+                // relayout no text map follows to rebuild them.
+                self.rebuild_hidden();
                 if matches!(self.overlay, Overlay::Contents(_)) {
                     self.open_contents(cx.theme);
                 }
