@@ -276,6 +276,23 @@ impl View {
             self.list.cancel_press();
         }
         let pages = state.pages();
+        // Each entry's start offset for generated labels, built once for
+        // all rows: its resolution's own when it has one (the first such
+        // entry, as State::offset_of reads), else the text map's batch
+        // by its start position.
+        let mut offsets: Vec<Option<u64>> =
+            records.iter().map(|a| state.offsets.get(&a.range.start.0).copied()).collect();
+        let mut seen = vec![false; records.len()];
+        for e in &state.resolved {
+            let Some(used) = seen.get_mut(e.index) else { continue };
+            if *used {
+                continue;
+            }
+            *used = true;
+            if e.offset.is_some() {
+                offsets[e.index] = e.offset;
+            }
+        }
         self.list.rows = self
             .ids
             .iter()
@@ -286,7 +303,7 @@ impl View {
                     let status = if state.resolving {
                         self.l10n.t("notes-locating").into_owned()
                     } else if let Some(page) = pages.get(*i).copied().flatten() {
-                        let offset = state.offset_of(*i);
+                        let offset = offsets.get(*i).copied().flatten();
                         format_page_status(page, offset, numbering, self.l10n)
                     } else {
                         self.l10n.t("notes-unresolved").into_owned()

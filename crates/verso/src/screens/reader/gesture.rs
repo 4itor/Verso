@@ -385,11 +385,7 @@ impl Reader {
                 }
             }
             Overlay::Highlights(view) => {
-                let numbering = notes_numbering(
-                    &self.page_map,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 let before = view.visual_state();
                 let event = view.gesture(&g, &self.annotations, numbering, cx.theme, self.layout.busy());
                 if event.is_some() || view.visual_state() != before {
@@ -530,7 +526,7 @@ impl Reader {
                     self.target,
                     self.pages,
                     &self.bars,
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
+                    stable_pages(&self.bars, self.settings.page_chars(), self.pdf.is_some()),
                     cx.l10n,
                 );
                 let before = view.visual_state();
