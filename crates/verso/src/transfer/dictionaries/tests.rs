@@ -520,7 +520,7 @@ fn loose_files_install_through_a_batch_with_safe_names_and_clashes() {
 }
 
 #[test]
-fn abandoned_batches_are_deleted_on_cancel_stop_and_at_the_next_start() {
+fn abandoned_batches_are_capped_and_deleted_on_cancel_stop_and_at_the_next_start() {
     let env = Env::new();
     // Explicit cancellation removes staging immediately.
     let (_, batch) = env.json("POST", "/api/dictionaries/batch", b"");
@@ -533,6 +533,16 @@ fn abandoned_batches_are_deleted_on_cancel_stop_and_at_the_next_start() {
     assert!(!staging.exists());
     assert_eq!(env.json("DELETE", &format!("/api/dictionaries/batch/{cancelled}"), b"").0, 404);
     assert_eq!(env.json("POST", &format!("/api/dictionaries/batch/{cancelled}/commit"), b"").0, 404);
+
+    // Abandoned batches are capped until one is cancelled.
+    let open: Vec<String> = (0..super::MAX_BATCHES)
+        .map(|_| env.json("POST", "/api/dictionaries/batch", b"").1["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(env.json("POST", "/api/dictionaries/batch", b"").0, 429);
+    assert_eq!(env.json("DELETE", &format!("/api/dictionaries/batch/{}", open[0]), b"").0, 200);
+    let (status, again) = env.json("POST", "/api/dictionaries/batch", b"");
+    assert_eq!(status, 201);
+    assert_eq!(env.json("DELETE", &format!("/api/dictionaries/batch/{}", again["id"].as_str().unwrap()), b"").0, 200);
 
     let (_, batch) = env.json("POST", "/api/dictionaries/batch", b"");
     let id = batch["id"].as_str().unwrap().to_owned();

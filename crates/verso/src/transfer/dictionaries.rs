@@ -35,6 +35,11 @@ const MAX_FOLDER_BYTES: usize = 120;
 /// recurses per level on a connection thread's small stack.
 const MAX_ARCHIVE_DEPTH: usize = 32;
 
+/// Loose-file batches open at once. The page fills one at a time and
+/// cancels it on failure, so only closed tabs leave more; the cap keeps a
+/// peer from filling storage with empty staging folders.
+const MAX_BATCHES: usize = 8;
+
 const LOOSE_SUFFIXES: [&str; 8] = [".ifo", ".ifo.gz", ".idx", ".idx.gz", ".dict", ".dict.dz", ".syn", ".syn.dz"];
 
 #[derive(Clone, Copy, Debug)]
@@ -342,6 +347,9 @@ impl Dictionaries {
 
     /// `POST /api/dictionaries/batch`
     pub fn create_batch(&self) -> Response {
+        if self.batches.lock_unpoisoned().len() >= MAX_BATCHES {
+            return err(429, "Too many dictionary uploads are unfinished. Stop Wi-Fi transfer and start it again.");
+        }
         let id = format!("b{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         if let Err(e) = fs::create_dir_all(&self.staging_root) {
             return write_error("Couldn't create dictionary batch", e);
