@@ -19,7 +19,7 @@ fn jumps_offer_one_tap_back_until_the_next_page_turn() {
         position: Position(format!("page-{page}")),
         y: None,
     };
-    r.toc = vec![entry("One", 0), entry("Nine", 9)];
+    r.toc = vec![entry("One", 0), entry("Nine", 9)].into();
     r.shown = Some(test_page(1, 3));
     r.target = 3;
     let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());
@@ -390,7 +390,7 @@ fn repagination_keeps_the_latest_stable_destination_and_disables_old_page_number
                 contents_pending: false,
                 generation: 2,
                 metadata: Metadata::default(),
-                toc: vec![],
+                toc: Default::default(),
                 page_map: Default::default(),
                 pages: 40,
                 current: 1,
@@ -469,7 +469,7 @@ fn in_flight_jump_survives_repagination() {
                 contents_pending: false,
                 generation: 2,
                 metadata: Metadata::default(),
-                toc: vec![],
+                toc: Default::default(),
                 page_map: Default::default(),
                 pages: 20,
                 current: 0,
@@ -499,13 +499,13 @@ fn contents_opened_before_repagination_uses_positions_after_it_finishes() {
     r.target = 0;
     r.shown = Some(test_page(2, 0));
     r.cache.insert(test_page(2, 1), (0, 0));
-    let old_toc =
-        vec![TocEntry { title: "Chapter".into(), level: 1, page: 1, position: Position("chapter".into()), y: None }];
+    let old_toc: Arc<[TocEntry]> =
+        [TocEntry { title: "Chapter".into(), level: 1, page: 1, position: Position("chapter".into()), y: None }].into();
     let numbering = r.page_numbering();
     r.overlay = Overlay::Contents(Box::new(Contents::new(
         &theme,
         r.screen,
-        &old_toc,
+        old_toc,
         numbering,
         None,
         None,
@@ -559,7 +559,7 @@ fn contents_opened_while_book_is_opening_populates_when_contents_arrive() {
                 contents_pending: true,
                 generation: r.cache.generation,
                 metadata: Metadata::default(),
-                toc: Vec::new(),
+                toc: Default::default(),
                 page_map: Default::default(),
                 pages: 10,
                 current: 0,
@@ -575,7 +575,7 @@ fn contents_opened_while_book_is_opening_populates_when_contents_arrive() {
         let Overlay::Contents(contents) = &r.overlay else { panic!("Contents closed") };
         assert!(contents.shows_loading(), "pages known, contents still loading");
         assert_eq!(r.bars.hidden.label(4, 10), "5 / 10", "nothing to resolve the appendix against yet");
-        r.receive(Reply::Contents { generation: r.cache.generation, toc }, cx);
+        r.receive(Reply::Contents { generation: r.cache.generation, toc: toc.into() }, cx);
         assert!(!r.contents_pending);
         assert_eq!(r.bars.hidden.label(4, 10), "5 / 8", "the appendix is left out again");
         assert_eq!(r.hidden_sections.len(), 1, "and kept for the book");

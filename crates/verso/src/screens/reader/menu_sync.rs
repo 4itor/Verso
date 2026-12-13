@@ -58,7 +58,7 @@ impl Reader {
         let mut contents = Contents::new(
             theme,
             self.screen,
-            &self.toc,
+            Arc::clone(&self.toc),
             self.page_numbering(),
             self.bars.text.as_deref(),
             self.shown_offset(),

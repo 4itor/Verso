@@ -144,7 +144,7 @@ fn page_buttons_turn_pages_in_plain_reading_and_page_open_lists() {
     r.overlay = Overlay::Contents(Box::new(Contents::new(
         &theme,
         r.screen,
-        &toc,
+        toc.into(),
         numbering,
         None,
         None,
@@ -435,7 +435,8 @@ fn settings_saved_over_the_book_apply_without_reopening_it() -> anyhow::Result<(
     r.toc = vec![
         TocEntry { title: "Cover".into(), level: 1, page: 0, position: Position("cover".into()), y: None },
         TocEntry { title: "Chapter 1".into(), level: 1, page: 7, position: Position("ch1".into()), y: None },
-    ];
+    ]
+    .into();
     r.page_map = PageMap {
         entries: vec![
             crate::document::PageMapEntry { page: 7, label: "12".into() },
@@ -505,7 +506,7 @@ fn settings_saved_over_the_book_apply_without_reopening_it() -> anyhow::Result<(
             contents_pending: false,
             generation: r.cache.generation,
             metadata: Metadata::default(),
-            toc: vec![],
+            toc: Default::default(),
             page_map: r.page_map.clone(),
             pages: 20,
             current: 7,

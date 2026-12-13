@@ -80,7 +80,7 @@ pub struct Reader {
     dark: bool,
     pub fonts: Vec<FontFace>,
     metadata: Metadata,
-    toc: Vec<TocEntry>,
+    toc: Arc<[TocEntry]>,
     /// `toc` is empty while the book thread works out its pages after the
     /// first page (`Reply::Contents` brings it).
     contents_pending: bool,
@@ -472,7 +472,7 @@ impl Reader {
             dark,
             fonts,
             metadata: Metadata::default(),
-            toc: Vec::new(),
+            toc: Arc::default(),
             contents_pending: false,
             page_map: PageMap::default(),
             pages: 0,

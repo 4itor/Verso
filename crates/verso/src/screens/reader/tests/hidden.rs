@@ -389,7 +389,7 @@ fn notes_reader(name: &str, saved: BookState) -> Reader {
             Reply::Opened {
                 generation: 1,
                 metadata: Metadata::default(),
-                toc: Vec::new(),
+                toc: Default::default(),
                 page_map: Default::default(),
                 pages: 8,
                 current: 0,
@@ -534,7 +534,7 @@ fn contents_the_way_back_and_the_koreader_card_show_main_page_numbers() {
     r.rebuild_hidden();
     let entry =
         |title: &str, page| TocEntry { title: title.into(), level: 1, page, position: Position(title.into()), y: None };
-    r.toc = vec![entry("One", 0), entry("Notes", 1), entry("Two", 3)];
+    r.toc = vec![entry("One", 0), entry("Notes", 1), entry("Two", 3)].into();
     place(&mut r, 4);
     r.open_contents(&t);
     let contents = |r: &Reader| match &r.overlay {
@@ -596,7 +596,8 @@ fn sections_reader(name: &str, saved: BookState) -> Reader {
                     entry("appendix", 8),
                     // Not in the text map: an entry with no place in the text.
                     TocEntry { level: 2, ..entry("nowhere", 9) },
-                ],
+                ]
+                .into(),
                 page_map: Default::default(),
                 pages: 10,
                 current: 4,

@@ -609,7 +609,7 @@ fn adjust_fixture(name: &str) -> (Reader, std::sync::mpsc::Receiver<Command>) {
     ];
     r.pages = 10;
     r.layout = LayoutState::Idle { trying: false };
-    r.toc = vec![];
+    r.toc = Default::default();
     (r, commands)
 }
 /// Page `number` holding highlight 0, rendered under `revision`.

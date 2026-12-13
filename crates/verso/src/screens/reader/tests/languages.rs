@@ -219,7 +219,7 @@ fn an_untagged_books_shaping_follows_its_library_title() {
         contents_pending: false,
         generation: 1,
         metadata: Metadata { title: "Rihla".into(), ..Metadata::default() },
-        toc: vec![],
+        toc: Default::default(),
         page_map: Default::default(),
         pages: 3,
         current: 0,

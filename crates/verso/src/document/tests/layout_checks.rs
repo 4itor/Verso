@@ -292,10 +292,14 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     assert_eq!(shown_again.annotation_revision, 4);
     assert_eq!(rects(&shown_again).len(), picked[0].rects.len() + picked[1].rects.len());
 
-    // A PDF relayout in another view keeps its contents.
+    // A PDF relayout in another view keeps its contents, shared rather
+    // than copied.
     let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/text.pdf");
     open(9, &pdf, &base, Position::default());
-    let ((.., contents), _) = full(until(&is_page));
+    let replies = until(&is_page);
+    let Some(Reply::Opened { toc: first, .. }) = replies.first() else { panic!("no Opened") };
+    let first = std::sync::Arc::clone(first);
+    let ((.., contents), _) = full(replies);
     worker.send(Command::Layout {
         generation: 10,
         typography: base.clone(),
@@ -306,7 +310,9 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         shaping: None,
         language: None,
     });
-    assert_eq!(full(until(&is_page)).0.2, contents);
+    let replies = until(&is_page);
+    assert!(matches!(replies.first(), Some(Reply::Opened { toc, .. }) if std::sync::Arc::ptr_eq(toc, &first)));
+    assert_eq!(full(replies).0.2, contents);
 }
 
 /// Trying text settings in partial layout ends where a clean full layout

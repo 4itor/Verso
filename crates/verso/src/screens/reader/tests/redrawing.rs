@@ -246,7 +246,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
             contents_pending: false,
             generation: 1,
             metadata: Metadata::default(),
-            toc: Vec::new(),
+            toc: Default::default(),
             page_map: Default::default(),
             pages: 10,
             current: 0,
