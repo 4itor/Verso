@@ -68,7 +68,7 @@ fn every_page_fits_every_screen() {
             errors.extend(fit(&t, screen, &sensor, display::DisplayPage::new(super::screen::tests::env(&sensor))));
             errors.extend(fit(&t, screen, &store, interface::InterfacePage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::LibraryPage::new(env.clone())));
-            errors.extend(fit(&t, screen, &store, library::HomePage::new(store.clone())));
+            errors.extend(fit(&t, screen, &store, library::HomePage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::CoversPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, library::ProgressBarsPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, text_files::TextFilesPage::new(&t, screen, store.clone())));

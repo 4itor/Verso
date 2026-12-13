@@ -837,6 +837,32 @@ impl Store {
         }
         (written, error)
     }
+    /// Resets reading statistics, of `book` or of every book: their sessions
+    /// (`stats::store::reset_sessions`), then the totals cached in their
+    /// states, in one pass under `lock_books`, so an open book's position
+    /// writer reads its state again before its next save. Finished dates
+    /// stay. A state that can't be read is left as it is and its error
+    /// returned once the rest are written.
+    pub fn reset_stats(&self, book: Option<&str>) -> Result<()> {
+        crate::stats::store::reset_sessions(&self.root, book, crate::stats::Day::today())?;
+        let lock = self.lock_books();
+        let ids: Vec<String> = match book {
+            Some(id) => vec![id.to_owned()],
+            None => self.book_state_ids().context("listing reading states")?.into_iter().collect(),
+        };
+        let (mut states, mut error) = (Vec::new(), None);
+        for id in ids {
+            match self.book_state_to_edit(&id) {
+                Ok(Some(state)) if state.stats.is_some() => states.push((id, BookState { stats: None, ..state })),
+                Ok(_) => {}
+                Err(e) => {
+                    error.get_or_insert(e.context(format!("resetting the statistics of {id}")));
+                }
+            }
+        }
+        let (_, failed) = self.write_books(&lock, &states, &mut |_, _| {});
+        failed.or(error).map_or(Ok(()), Err)
+    }
     /// Records finished changes in the statistics. Best effort: the
     /// books' states already hold them.
     pub(crate) fn record_finished(&self, changes: &[(crate::stats::store::Finish, Option<crate::stats::Title>)]) {

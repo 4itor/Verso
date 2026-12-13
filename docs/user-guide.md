@@ -161,6 +161,13 @@ shows today's time, or this week's when nothing was read today.
 A book's *Details* also show its stats, and the **Finished** sheet shows how
 long you spent reading the book.
 
+To start a book's stats over, for example before rereading it, open it in the
+**Books** tab and tap **Reset**. To start every book's over, use **Settings →
+Library → Home → Reset reading stats**. Both ask first. A reset deletes the
+reading time, pages and sessions, which also changes your totals, streaks and
+calendar. The dates you finished books stay, and so does your daily goal. A
+reset can't be undone. Reading starts counting again the next time you read.
+
 ### Folder browser
 
 Verso looks for books in the folders chosen during setup (or

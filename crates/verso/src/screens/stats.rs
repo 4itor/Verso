@@ -17,6 +17,10 @@
 //! to its own field, switching kind to `daily_goal_kind` — or, while a
 //! stepper side is held, when it lifts. The Day and Book Stats
 //! sheets take the touches while they are open.
+//!
+//! A book's Reset button asks first, then resets its statistics on a
+//! short-lived thread (`start_reset`, which Settings uses to reset every
+//! book's) and reads the files again once it is done.
 
 mod books;
 mod calendar;
@@ -30,6 +34,7 @@ use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon, TextStyle, Weight};
 use crate::i18n::L10n;
 use crate::platform::Waker;
+use crate::screens::books::ConfirmDelete;
 use crate::screens::{Action, EventCx, RelayoutState, Screen, format};
 use crate::stats::Day;
 use crate::stats::aggregate::{Entry, Filter, History, Period, Span, mins};
@@ -109,6 +114,50 @@ pub struct StatsScreen {
     overview: Overview,
     calendar: Calendar,
     books: BooksTab,
+    /// "Reset reading stats?" for a book, by id.
+    confirm: Option<ConfirmDelete<String>>,
+    /// A reset running on its thread.
+    resetting: Option<Receiver<anyhow::Result<()>>>,
+}
+
+/// Resets the statistics of `book`, or of every book, on a thread of its
+/// own that wakes the UI with the outcome; None when there is no thread.
+pub(crate) fn start_reset(store: &Store, book: Option<String>, waker: &Waker) -> Option<Receiver<anyhow::Result<()>>> {
+    let (tx, rx) = mpsc::channel();
+    let (store, waker) = (store.clone(), waker.clone());
+    let spawned = std::thread::Builder::new().name("verso-stats-reset".into()).spawn(move || {
+        let result = store.reset_stats(book.as_deref());
+        if tx.send(result).is_ok() {
+            waker.wake();
+        }
+    });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            log::error!("resetting reading stats: {e}");
+            None
+        }
+    }
+}
+
+/// Takes in a reset's outcome once it is here: a toast either way. Whether
+/// it ended.
+pub(crate) fn reset_ended(resetting: &mut Option<Receiver<anyhow::Result<()>>>, cx: &mut EventCx) -> bool {
+    let Some(rx) = resetting else { return false };
+    let result = match rx.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return false,
+        Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("the reset thread ended without a result")),
+    };
+    *resetting = None;
+    match result {
+        Ok(()) => cx.toast(cx.l10n.t("stats-reset-done"), None),
+        Err(e) => {
+            log::error!("resetting reading stats: {e:#}");
+            cx.toast(cx.l10n.t("stats-reset-error"), None);
+        }
+    }
+    true
 }
 
 impl StatsScreen {
@@ -242,6 +291,8 @@ impl StatsScreen {
             tabs: Segmented::texts(&tab_refs, 0),
             tab: Tab::Overview,
             body: Rect::default(),
+            confirm: None,
+            resetting: None,
         };
         s.place(t, screen);
         s.books.set_filter(Filter::All, &s.history);
@@ -322,6 +373,23 @@ impl StatsScreen {
         }
     }
 
+    /// Asks before resetting the statistics of book `id`.
+    fn ask_reset(&mut self, id: String, cx: &mut EventCx) {
+        let Some(book) = self.history.book(&id) else { return };
+        let name = books::title(book, cx.l10n).into_owned();
+        let message = cx.l10n.fmt("stats-reset-book-message", &[("title", crate::gfx::isolate_bidi(&name).into())]);
+        self.confirm = Some(ConfirmDelete::with_action(
+            cx.theme,
+            cx.screen,
+            id,
+            cx.l10n.t("stats-reset-book-title"),
+            message,
+            cx.l10n.t("stats-reset"),
+            Icon::Trash,
+            cx.l10n,
+        ));
+    }
+
     fn save_group_by_book(&mut self, grouped: bool, cx: &mut EventCx) {
         if let Err(e) = self.store.update_settings(|s| s.stats_group_by_book = grouped) {
             log::error!("saving stats_group_by_book: {e:#}");
@@ -368,11 +436,26 @@ impl Screen for StatsScreen {
             Tab::Calendar => self.calendar.draw(cx, &self.history, self.overview.goal()),
             Tab::Books => self.books.draw(cx, &self.history),
         }
+        if let Some(confirm) = &self.confirm {
+            confirm.draw(cx);
+        }
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         cx.redraw();
         let empty = self.history.is_empty() || self.opening();
+        if let Some(confirm) = &mut self.confirm {
+            match confirm.on_gesture(&g) {
+                Some(true) => {
+                    let id = self.confirm.take().map(|c| c.target);
+                    self.books.sheet = None;
+                    self.resetting = start_reset(&self.store, id, &self.waker);
+                }
+                Some(false) => self.confirm = None,
+                None => {}
+            }
+            return Action::None;
+        }
         // An open sheet takes every touch.
         match self.tab {
             Tab::Calendar if self.calendar.sheet.is_some() => {
@@ -382,7 +465,9 @@ impl Screen for StatsScreen {
                 return Action::None;
             }
             Tab::Books if self.books.sheet.is_some() => {
-                self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n);
+                if let Some(id) = self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
+                    self.ask_reset(id, cx);
+                }
                 return Action::None;
             }
             _ => {}
@@ -407,13 +492,15 @@ impl Screen for StatsScreen {
                     self.save_group_by_book(grouped, cx);
                 }
             }
-            Tab::Books => self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n),
+            Tab::Books => {
+                self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n);
+            }
         }
         Action::None
     }
 
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
-        if self.history.is_empty() || self.opening() {
+        if self.history.is_empty() || self.opening() || self.confirm.is_some() {
             return Action::None;
         }
         let moved = match self.tab {
@@ -440,13 +527,16 @@ impl Screen for StatsScreen {
 
     /// The reading thread woke the UI: its history may be here.
     fn on_background(&mut self, cx: &mut EventCx) {
+        if reset_ended(&mut self.resetting, cx) {
+            self.reload();
+        }
         if self.poll(cx.theme, cx.screen, false) {
             cx.redraw();
         }
     }
 
     fn busy(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.resetting.is_some()
     }
 
     fn on_wake(&mut self, _now: std::time::Instant) {
