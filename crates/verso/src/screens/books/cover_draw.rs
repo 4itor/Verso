@@ -1,7 +1,7 @@
 //! Library grid geometry and cover drawing: `library_grid_dims`,
 //! `library_grid_gaps`, `grid_cover_rect`, `grid_folder_rect`, the badges
-//! (`draw_finished_badge`, `draw_pinned_badge`, `draw_number_badge`, `draw_format_badge` with
-//! `format_tag`), `cover_outline`, the title
+//! (`draw_finished_badge`, `draw_pinned_badge`, `draw_format_badge`, drawn
+//! by `draw_cover` for `format_tag`), `cover_outline`, the title
 //! styles, and `draw_cover`/`draw_cover_fit` (a title card when there is no image).
 use super::*;
 
@@ -100,14 +100,23 @@ pub(super) fn format_tag(book: &Book) -> Option<&'static str> {
     BookFormat::label(&book.path).filter(|_| BookFormat::from_path(&book.path) != Some(BookFormat::Epub))
 }
 
+/// The format tag's height and its inset from the cover's corner.
+const TAG_MM: f32 = 3.6;
+const TAG_INSET_MM: f32 = 1.0;
+
+/// The top of the format tag on `cover`.
+fn tag_top(cover: Rect, t: &Theme) -> i32 {
+    cover.bottom() - t.mm(TAG_INSET_MM) - t.mm(TAG_MM)
+}
+
 /// A format tag in a paper label with an ink outline at the cover's
 /// bottom-left, clear of the finished badge (bottom-right) and the selection
 /// tick (top-left).
-pub(super) fn draw_format_badge(cx: &mut DrawCx, cover: Rect, tag: &str) {
+fn draw_format_badge(cx: &mut DrawCx, cover: Rect, tag: &str) {
     let t = cx.theme;
     let style = t.caption.weight(Weight::SemiBold);
-    let h = t.mm(3.6);
-    let inset = t.mm(1.0);
+    let h = t.mm(TAG_MM);
+    let inset = t.mm(TAG_INSET_MM);
     // Leave the finished badge's corner (4 mm) free.
     let room = cover.w - 3 * inset - t.mm(4.0);
     let w = (cx.text.width(tag, style).ceil() as i32 + t.mm(2.0)).min(room);
@@ -165,8 +174,19 @@ pub(crate) fn cover_title_style(text: &mut crate::gfx::TextRenderer, title: &str
     style
 }
 
-pub(super) fn draw_cover(cx: &mut DrawCx, book: &Book, rect: Rect, store: &Store, cache: &mut Thumbnails) {
-    draw_cover_fit(cx, book, rect, Fit::Cover, store, cache);
+/// A Library or Search cover with its format tag, if any (`format_tag`).
+pub(super) fn draw_cover(
+    cx: &mut DrawCx,
+    book: &Book,
+    rect: Rect,
+    store: &Store,
+    cache: &mut Thumbnails,
+    tag: Option<&str>,
+) {
+    draw_any_cover(cx, book, rect, Fit::Cover, store, cache, tag.is_some());
+    if let Some(tag) = tag {
+        draw_format_badge(cx, rect, tag);
+    }
 }
 pub(super) fn draw_cover_fit(
     cx: &mut DrawCx,
@@ -176,6 +196,21 @@ pub(super) fn draw_cover_fit(
     store: &Store,
     cache: &mut Thumbnails,
 ) {
+    draw_any_cover(cx, book, rect, fit, store, cache, false);
+}
+
+/// The cover image, or a title card: the title, a short rule and the
+/// author. With `tagged`, the rule and author move up to sit just above
+/// the format tag, and the title's area shrinks to make room.
+fn draw_any_cover(
+    cx: &mut DrawCx,
+    book: &Book,
+    rect: Rect,
+    fit: Fit,
+    store: &Store,
+    cache: &mut Thumbnails,
+    tagged: bool,
+) {
     if let Some(cover) = cache.load(store, book, rect.w, rect.h, fit) {
         cover.blit(cx.canvas, rect);
         cx.canvas.stroke_rounded_rect(rect, 0.0, cover_outline(cx.theme) as f32, INK);
@@ -184,14 +219,23 @@ pub(super) fn draw_cover_fit(
     let t = cx.theme;
     cx.canvas.stroke_rounded_rect(rect, t.radius, t.border as f32, INK);
     let inset = t.mm(2.0).min(rect.w / 12);
-    let title = Rect::new(rect.x + inset, rect.y + rect.h / 8, rect.w - 2 * inset, rect.h * 3 / 5);
+    let title_y = rect.y + rect.h / 8;
+    let author_h = rect.h / 8;
+    let (title_h, rule_y, author_y) = if tagged {
+        let author_y = tag_top(rect, t) - t.mm(0.5) - author_h;
+        let rule_y = author_y - rect.h / 32;
+        (rule_y - rect.h / 16 - title_y, rule_y, author_y)
+    } else {
+        (rect.h * 3 / 5, rect.y + rect.h * 3 / 4, rect.bottom() - rect.h / 6)
+    };
+    let title = Rect::new(rect.x + inset, title_y, rect.w - 2 * inset, title_h.max(0));
     let style = cover_title_style(cx.text, &book.metadata.title, title.w, t);
     cx.paragraph(&book.metadata.title, style, title, HAlign::Center);
-    cx.hline(rect.y + rect.h * 3 / 4, rect.x + rect.w * 2 / 5, rect.x + rect.w * 3 / 5, t.hairline, INK);
+    cx.hline(rule_y, rect.x + rect.w * 2 / 5, rect.x + rect.w * 3 / 5, t.hairline, INK);
     cx.line(
         &book.metadata.authors,
         t.caption.gray(INK2),
-        Rect::new(rect.x + inset, rect.bottom() - rect.h / 6, rect.w - 2 * inset, rect.h / 8),
+        Rect::new(rect.x + inset, author_y, rect.w - 2 * inset, author_h),
         HAlign::Center,
     );
 }

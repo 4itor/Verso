@@ -23,6 +23,7 @@ fn covers_use_tile_or_small_thumbnails_and_fall_back_to_the_full_one() -> anyhow
             rect,
             &store,
             cache,
+            None,
         );
         cache.images.get(&("k".to_owned(), rect.w, rect.h, Fit::Cover)).map(|e| e.cover.sample_pixel(50, 50))
     };

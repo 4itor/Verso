@@ -350,7 +350,8 @@ impl Screen for Books {
             }
             let book = &self.books[i - self.lead()];
             let cover = self.cover_rect(cell, t);
-            draw_cover(cx, book, cover, &self.store, &mut self.thumbnails);
+            let tag = format_tag(book).filter(|_| self.format_tags && !self.is_home());
+            draw_cover(cx, book, cover, &self.store, &mut self.thumbnails, tag);
             if self.grid.pressed() == Some(i) {
                 cx.canvas.stroke_rounded_rect(cover, 0.0, (2 * t.border) as f32, INK);
                 cx.hint(cover, RefreshMode::Fast);
@@ -372,9 +373,6 @@ impl Screen for Books {
             let badge = self.series_badges && !self.is_home() && (self.selection.is_none() || self.carrying());
             if let Some(number) = library::series_badge(book).filter(|_| badge) {
                 draw_number_badge(cx, cover, &number);
-            }
-            if let Some(tag) = format_tag(book).filter(|_| self.format_tags && !self.is_home()) {
-                draw_format_badge(cx, cover, tag);
             }
             let title_style = if finished || did_not_finish {
                 t.small.weight(Weight::SemiBold).gray(FINISHED_TITLE)
