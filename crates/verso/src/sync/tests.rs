@@ -17,9 +17,9 @@ fn seen(timestamp: u64, position: Option<&str>) -> Seen {
     Seen { timestamp, device_id: "PHONE".into(), position: position.map(|p| Position(p.into())), ..Default::default() }
 }
 
-/// Read under a file name key.
+/// Read under a file name key, logged in as "A".
 fn named(remote: Remote, key: &str) -> Remote {
-    remote.read_under(Matching::Filename, &Key(key.into()))
+    remote.read_under(Matching::Filename, &Key(key.into()), "A")
 }
 fn named_seen(timestamp: u64, key: &str) -> Seen {
     Seen::of(&named(remote(timestamp, "PHONE", None, None), key))
@@ -251,6 +251,23 @@ fn offer_follows_koreaders_rules() {
             "seen under this name",
             named(remote(100, "PHONE", at("/a"), None), "x"),
             Some(named_seen(200, "x")),
+            0,
+            Some(9),
+            Nothing,
+        ),
+        // Seen under another server or account: not this record.
+        (
+            "seen under another login",
+            remote(100, "PHONE", at("/a"), None).read_under(Matching::Filename, &Key("x".into()), "B"),
+            Some(named_seen(200, "x")),
+            0,
+            Some(9),
+            Show,
+        ),
+        (
+            "seen before logins",
+            named(remote(100, "PHONE", at("/a"), None), "x"),
+            Some(Seen { login: None, ..named_seen(200, "x") }),
             0,
             Some(9),
             Nothing,

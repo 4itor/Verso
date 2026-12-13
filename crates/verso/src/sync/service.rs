@@ -1096,7 +1096,8 @@ impl Worker {
         let device_id = self.state.device_id.clone();
         let pushed = self.state.pushed.get(id).copied().unwrap_or(0);
         self.in_time()?;
-        let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key));
+        let remote =
+            self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
                 log::info!("sync: book {id} has a newer position on another device; not sending");
@@ -1117,7 +1118,10 @@ impl Worker {
                     Ok(timestamp) => {
                         let kept = if first {
                             self.in_time()?;
-                            let kept = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key));
+                            let kept = self
+                                .server(config)
+                                .pull(key)?
+                                .map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
                             if kept.as_ref().is_none_or(Remote::is_empty) {
                                 return Err(SyncError::NotKept);
                             }
@@ -1159,7 +1163,7 @@ impl Worker {
         let result = self
             .in_time()
             .and_then(|()| self.server(config).pull(&key))
-            .map(|remote| remote.map(|r| r.read_under(config.matching, &key)));
+            .map(|remote| remote.map(|r| r.read_under(config.matching, &key, &config.login().fingerprint())));
         self.outcome(config, result.as_ref().map(|_| ()).map_err(Clone::clone));
         let remote = result?;
         if self.check_due == Some(generation) {

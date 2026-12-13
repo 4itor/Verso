@@ -57,21 +57,25 @@ pub struct Remote {
     pub device_id: String,
     /// The server's clock, Unix seconds.
     pub timestamp: u64,
-    /// The matching and key the record was read under (`service` sets them).
+    /// The matching, key and login ([`Login::fingerprint`]) the record was
+    /// read under (`service` sets them).
     #[serde(default, skip_serializing_if = "is_contents")]
     pub matching: Matching,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 impl Remote {
     /// Holds nothing to go to.
     pub fn is_empty(&self) -> bool {
         self.position.is_none() && self.percent.is_none()
     }
-    /// Notes the matching and key it was read under.
-    pub fn read_under(mut self, matching: Matching, key: &Key) -> Self {
+    /// Notes the matching, key and login fingerprint it was read under.
+    pub fn read_under(mut self, matching: Matching, key: &Key, login: &str) -> Self {
         self.matching = matching;
         self.key = Some(key.clone());
+        self.login = Some(login.to_owned());
         self
     }
 }
@@ -102,6 +106,10 @@ pub struct Seen {
     pub matching: Matching,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Key>,
+    /// The login it was seen under ([`Login::fingerprint`]). One saved
+    /// before it was noted matches any login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 impl Seen {
     pub fn of(remote: &Remote) -> Self {
@@ -111,14 +119,18 @@ impl Seen {
             position: remote.position.clone(),
             matching: remote.matching,
             key: remote.key.clone(),
+            login: remote.login.clone(),
         }
     }
-    /// Whether it was seen under the record's matching and key: one seen
-    /// under another (after the matching changed or a renamed file got a
-    /// new name key) says nothing about this record. An unknown key
-    /// matches any.
+    /// Whether it was seen under the record's matching, key and login: one
+    /// seen under another (after the matching changed, a renamed file got
+    /// a new name key, or the server or account changed) says nothing
+    /// about this record. An unknown key or login matches any.
     fn covers(&self, remote: &Remote) -> bool {
-        self.matching == remote.matching && (self.key.is_none() || remote.key.is_none() || self.key == remote.key)
+        let same = |a: Option<&str>, b: Option<&str>| a.is_none() || b.is_none() || a == b;
+        self.matching == remote.matching
+            && same(self.key.as_ref().map(|k| k.0.as_str()), remote.key.as_ref().map(|k| k.0.as_str()))
+            && same(self.login.as_deref(), remote.login.as_deref())
     }
 }
 
