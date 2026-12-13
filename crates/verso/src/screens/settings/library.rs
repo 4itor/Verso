@@ -56,6 +56,7 @@ pub(super) fn covers_summary(s: &Settings, l10n: L10n) -> String {
         Some(previews.into_owned()),
         s.stretch_covers.then(|| l10n.t("library-covers-stretched").into_owned()),
         s.series_badges.then(|| l10n.t("library-covers-series").into_owned()),
+        s.format_tags.then(|| l10n.t("library-covers-formats").into_owned()),
     ])
 }
 
@@ -254,7 +255,7 @@ impl Page for HomePage {
 }
 
 /// Settings → Library → Covers: folder previews, stretching covers to fill
-/// their frame, and series number badges. `Books` picks changes up when
+/// their frame, series number badges and format tags. `Books` picks changes up when
 /// Settings closes.
 pub(super) struct CoversPage {
     store: Store,
@@ -287,6 +288,9 @@ impl Page for CoversPage {
             Row::switch("series", l10n.t("covers-series-badges"), s.series_badges)
                 .note(l10n.t("covers-series-badges-note"))
                 .keywords(l10n.keywords("covers-kw-series")),
+            Row::switch("formats", l10n.t("covers-format-tags"), s.format_tags)
+                .note(l10n.t("covers-format-tags-note"))
+                .keywords(l10n.keywords("covers-kw-formats")),
         ])]
     }
 
@@ -303,6 +307,9 @@ impl Page for CoversPage {
             }
             ("series", RowEvent::Switch(on)) => {
                 save(&self.store, cx, "settings-what-series-numbers", |s| s.series_badges = on);
+            }
+            ("formats", RowEvent::Switch(on)) => {
+                save(&self.store, cx, "settings-what-format-tags", |s| s.format_tags = on);
             }
             _ => {}
         }

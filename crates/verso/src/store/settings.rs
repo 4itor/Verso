@@ -93,6 +93,9 @@ pub struct Settings {
     pub library_sort: crate::library::sort::Sort,
     /// Series numbers on library covers. Settings → Library.
     pub series_badges: bool,
+    /// A format tag (PDF, CBZ…) on books in Library and Search; EPUB has
+    /// none. Settings → Library → Covers.
+    pub format_tags: bool,
     /// Stretch book covers to fill their 2:3 frame without margins.
     /// Settings → Library.
     pub stretch_covers: bool,
@@ -300,6 +303,7 @@ impl Default for Settings {
             folder_preview: FolderPreview::default(),
             library_sort: Default::default(),
             series_badges: true,
+            format_tags: true,
             stretch_covers: false,
             library_view: LibraryView::default(),
             library_progress_style: ProgressStyle::default(),
@@ -986,6 +990,7 @@ mod tests {
                 "folder_preview",
                 "library_sort",
                 "series_badges",
+                "format_tags",
                 "stretch_covers",
                 "library_view",
                 "library_progress_style",

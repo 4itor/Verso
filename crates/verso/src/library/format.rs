@@ -84,6 +84,25 @@ impl BookFormat {
         }
     }
 
+    /// The format's name in capitals, as catalogues and Details show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Epub => "EPUB",
+            Self::Markdown => "MD",
+            Self::Pdf => "PDF",
+            Self::Comic => "CBZ",
+            Self::Fb2 => "FB2",
+            Self::Text => "TXT",
+        }
+    }
+
+    /// The name of the format of the book at `path`, a comic by its own
+    /// extension (CBZ or CBT).
+    pub fn label(path: &Path) -> Option<&'static str> {
+        let (ext, format) = matched(path.file_name()?.to_str()?)?;
+        Some(if format == Self::Comic && ext.eq_ignore_ascii_case("cbt") { "CBT" } else { format.name() })
+    }
+
     /// All recognized extensions (lowercase, without leading dot).
     #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL_EXTENSIONS: [&'static str; 10] =
@@ -241,6 +260,16 @@ mod tests {
             ("plain", ("plain", None)),
         ] {
             assert_eq!(split_name(name), split, "{name}");
+        }
+        for (name, label) in [
+            ("book.epub", Some("EPUB")),
+            ("saga.cbz", Some("CBZ")),
+            ("Saga.CBT", Some("CBT")),
+            ("Tale.fb2.zip", Some("FB2")),
+            ("essay.markdown", Some("MD")),
+            ("archive.zip", None),
+        ] {
+            assert_eq!(BookFormat::label(Path::new(name)), label, "{name}");
         }
         assert_eq!(BookFormat::Epub.extension(), "epub");
         assert_eq!(BookFormat::Markdown.extension(), "md");

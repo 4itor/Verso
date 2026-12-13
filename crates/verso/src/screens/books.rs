@@ -78,8 +78,8 @@ use browse::GroupTile;
 pub(crate) use cover_draw::cover_title_style;
 use cover_draw::{
     FINISHED_TITLE, LIBRARY_HEADER_GAP_MM, LIBRARY_HEADER_H_MM, LIBRARY_HEADER_TOP_MM, cover_outline, draw_cover,
-    draw_finished_badge, draw_number_badge, draw_pinned_badge, folder_title_style, grid_cover_rect, grid_folder_rect,
-    top_title_style,
+    draw_finished_badge, draw_format_badge, draw_number_badge, draw_pinned_badge, folder_title_style, format_tag,
+    grid_cover_rect, grid_folder_rect, top_title_style,
 };
 use home::{CrashSheet, HomeMessage, HomeView, home_recent_cover_rect};
 use moving::{Carry, ClashSheet, PasteEnd};
@@ -245,6 +245,8 @@ pub struct Books {
     sort: Sort,
     /// Series numbers on covers (Settings → Library).
     series_badges: bool,
+    /// Format tags on non-EPUB books (Settings → Library → Covers).
+    format_tags: bool,
     /// How progress bars look (Settings → Library → Progress bars).
     progress: progress::Look,
     /// Show Recent books / Start reading on Home (Settings → Library → Home).
@@ -558,6 +560,7 @@ impl Books {
             folder_preview: settings.folder_preview,
             sort: settings.library_sort,
             series_badges: settings.series_badges,
+            format_tags: settings.format_tags,
             progress: progress::Look::of(&settings),
             home_recent_books: settings.home_recent_books,
             home_reading_stats: settings.home_reading_stats,

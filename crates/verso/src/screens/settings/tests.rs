@@ -371,9 +371,9 @@ fn summaries_follow_the_settings() {
         PageId::Advanced.summary(&store),
         "Light text shaping · hanging punctuation · Kindle Store kept running"
     );
-    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · series numbers");
+    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · series numbers · formats");
     store.update_settings(|s| s.stretch_covers = true).unwrap();
-    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · stretched · series numbers");
+    assert_eq!(PageId::Covers.summary(&store), "Stacked covers · stretched · series numbers · formats");
     assert_eq!(PageId::ProgressBars.summary(&store), "Solid");
     store
         .update_settings(|s| (s.library_progress_style, s.library_progress_by_length) = (ProgressStyle::Dotted, true))

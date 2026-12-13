@@ -177,8 +177,14 @@ impl Details {
             format!("{}{series}", l10n.fmt("book-details-author", &[("author", (&*author).into())])),
             l10n.fmt("book-details-language", &[("language", lang.into())]),
             l10n.fmt(status_key, &[("status", status(state, l10n).into())]),
-            format!("{}{err}", l10n.fmt("book-details-file", &[("path", book.path.display().to_string().into())])),
         ];
+        if let Some(name) = crate::library::format::BookFormat::label(&book.path) {
+            parts.push(l10n.fmt("book-details-format", &[("format", name.into())]));
+        }
+        parts.push(format!(
+            "{}{err}",
+            l10n.fmt("book-details-file", &[("path", book.path.display().to_string().into())])
+        ));
         if let Some(stats) = reading_stats(state, l10n) {
             parts.push(stats);
         }

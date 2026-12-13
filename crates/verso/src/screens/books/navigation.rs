@@ -164,6 +164,10 @@ impl Books {
             self.series_badges = settings.series_badges;
             cx.redraw();
         }
+        if settings.format_tags != self.format_tags {
+            self.format_tags = settings.format_tags;
+            cx.redraw();
+        }
         if progress::Look::of(&settings) != self.progress {
             self.progress = progress::Look::of(&settings);
             cx.redraw();

@@ -645,7 +645,7 @@ fn format_buttons(entry: &Entry, l10n: L10n) -> Vec<FormatButton> {
         } else if entry.acquisitions().iter().filter(|x| x.downloadable()).count() == 1 {
             l10n.t("catalog-download").into_owned()
         } else {
-            l10n.fmt("catalog-download-format", &[("format", format_name(format).into())])
+            l10n.fmt("catalog-download-format", &[("format", format.name().into())])
         };
         buttons.push(FormatButton { acquisition: i, label, sample });
     }
@@ -1915,18 +1915,7 @@ fn format_list(acquisitions: &[Acquisition]) -> String {
         }
     }
     seen.sort_by_key(|f| format_rank(*f));
-    seen.iter().map(|f| format_name(*f)).collect::<Vec<_>>().join(", ")
-}
-
-fn format_name(format: BookFormat) -> &'static str {
-    match format {
-        BookFormat::Epub => "EPUB",
-        BookFormat::Pdf => "PDF",
-        BookFormat::Comic => "CBZ",
-        BookFormat::Fb2 => "FB2",
-        BookFormat::Text => "TXT",
-        BookFormat::Markdown => "MD",
-    }
+    seen.iter().map(|f| f.name()).collect::<Vec<_>>().join(", ")
 }
 
 fn format_rank(format: BookFormat) -> u8 {

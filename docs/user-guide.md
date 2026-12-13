@@ -232,6 +232,10 @@ only such files is hidden.
     ratio.
   - **Series numbers on covers** (on by default): shows each book's series
     number in the top-right corner of its cover.
+  - **Formats on books** (on by default): shows a book's format, such as
+    PDF, CBZ or FB2, in the bottom-left corner of its cover. In List view the
+    format follows the author. EPUB books show no format, since most books are
+    EPUBs. A book's **Details** always name its format.
 - **Progress bars** appear under covers, and under rows in List view. In
   **Settings → Library → Progress bars**, choose a **Style**: *Solid* (default)
   or *Dotted*, where the read part shows as larger dots. **Bar length follows

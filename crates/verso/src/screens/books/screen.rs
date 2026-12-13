@@ -373,6 +373,9 @@ impl Screen for Books {
             if let Some(number) = library::series_badge(book).filter(|_| badge) {
                 draw_number_badge(cx, cover, &number);
             }
+            if let Some(tag) = format_tag(book).filter(|_| self.format_tags && !self.is_home()) {
+                draw_format_badge(cx, cover, tag);
+            }
             let title_style = if finished || did_not_finish {
                 t.small.weight(Weight::SemiBold).gray(FINISHED_TITLE)
             } else {

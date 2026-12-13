@@ -1,6 +1,7 @@
 //! Library grid geometry and cover drawing: `library_grid_dims`,
 //! `library_grid_gaps`, `grid_cover_rect`, `grid_folder_rect`, the badges
-//! (`draw_finished_badge`, `draw_pinned_badge`, `draw_number_badge`), `cover_outline`, the title
+//! (`draw_finished_badge`, `draw_pinned_badge`, `draw_number_badge`, `draw_format_badge` with
+//! `format_tag`), `cover_outline`, the title
 //! styles, and `draw_cover`/`draw_cover_fit` (a title card when there is no image).
 use super::*;
 
@@ -90,6 +91,34 @@ pub(super) fn draw_number_badge(cx: &mut DrawCx, cover: Rect, number: &str) {
     );
     cx.canvas.fill_rounded_rect(badge, r, INK_FILL);
     cx.line(number, style, badge, HAlign::Center);
+}
+
+/// The format tag a book shows in Library and Search: every format but
+/// EPUB, which most books are, so the tag marks the odd ones out.
+pub(super) fn format_tag(book: &Book) -> Option<&'static str> {
+    use crate::library::format::BookFormat;
+    BookFormat::label(&book.path).filter(|_| BookFormat::from_path(&book.path) != Some(BookFormat::Epub))
+}
+
+/// A format tag in a paper label with an ink outline at the cover's
+/// bottom-left, clear of the finished badge (bottom-right) and the selection
+/// tick (top-left).
+pub(super) fn draw_format_badge(cx: &mut DrawCx, cover: Rect, tag: &str) {
+    let t = cx.theme;
+    let style = t.caption.weight(Weight::SemiBold);
+    let h = t.mm(3.6);
+    let inset = t.mm(1.0);
+    // Leave the finished badge's corner (4 mm) free.
+    let room = cover.w - 3 * inset - t.mm(4.0);
+    let w = (cx.text.width(tag, style).ceil() as i32 + t.mm(2.0)).min(room);
+    if w < h {
+        return;
+    }
+    let badge = Rect::new(cover.x + inset, cover.bottom() - inset - h, w, h);
+    let r = h as f32 / 2.0;
+    cx.canvas.fill_rounded_rect(badge, r, PAPER);
+    cx.canvas.stroke_rounded_rect(badge, r, cover_outline(t) as f32, INK);
+    cx.line(tag, style, badge, HAlign::Center);
 }
 
 /// Crisp 2 px cover outline at 300 dpi (1 px at 167 dpi).
