@@ -803,6 +803,7 @@ fn run() -> Result<i32> {
                 }
                 Some(Event::Frontlight(reading)) => app.set_initial_frontlight(reading),
                 Some(Event::Ambient(lux)) => app.on_ambient(lux),
+                Some(Event::LightLevel(level)) => app.on_light_level(level),
                 Some(Event::SleepRefused(why)) => app.on_sleep_refused(why),
                 Some(Event::Turned(orientation)) => app.on_turned(orientation),
                 #[cfg(feature = "desktop")]

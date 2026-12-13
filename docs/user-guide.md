@@ -563,11 +563,18 @@ date and time, such as `2026-12-08 14-03-21.png`, in the
 off by default. Only Kindles with a light sensor have the button, such as the
 Paperwhite Signature Edition, the Colorsoft, the Oasis, the Voyage and the
 Scribe. When Auto is on, Verso checks the light every few seconds while the
-Kindle is awake. When the room gets darker or brighter, the brightness starts
-to follow within about ten seconds and changes in small steps. Warmth stays
-where you set it. Moving the Light slider or tapping **Light** turns Auto off,
+Kindle is awake. When you turn Auto on, the brightness changes at once. After
+that, when the room gets darker or brighter, the brightness follows within
+about ten seconds, in one change. A dark room gets a dim light, and a brighter
+room gets a brighter one, so the screen doesn't glare at night. In direct
+sunlight the light turns off, because the screen reads well without it. Warmth
+stays where you set it. Moving the Light slider or tapping **Light** turns Auto off,
 but changing Warmth doesn't. When you turn Auto off, the brightness stays where
 Auto left it.
+
+While Verso is open, it pauses the Kindle's own automatic brightness, so the
+two don't both move the light. The Kindle's setting comes back when you leave
+Verso.
 
 **Orientation** (also in **Settings → Display**) shows four arrows: tap the one
 on the side that should be the top. Oasis Kindles and the Kindle Scribe 2

@@ -1136,6 +1136,36 @@ absent "${W}/tmp/verso-transfer-firewall"
 [ "$(cat "${W}/rules")" = "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" ] ||
     fail "firewall rules left: $(cat "${W}/rules")"
 
+begin "Amazon's auto brightness: paused while Verso runs, back on after a crash"
+fresh
+echo 1 >"${W}/prop-flAuto"
+echo crash >"${W}/queue-0.1.0"
+launch
+runs_are "0.1.0"
+ui_restored_once
+absent "${W}/tmp/verso-auto-light"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
+    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
+    fail "flAuto not paused and restored: $(cat "${W}/calls")"
+
+begin "Amazon's auto brightness: off or missing, untouched"
+fresh
+echo 0 >"${W}/prop-flAuto"
+launch
+runs_are "0.1.0"
+! grep -q flAuto "${W}/calls" || fail "flAuto touched: $(cat "${W}/calls")"
+
+begin "Amazon's auto brightness: a killed launcher's marker still turns it back on"
+fresh
+echo 0 >"${W}/prop-flAuto"
+: >"${W}/tmp/verso-auto-light"
+launch
+runs_are "0.1.0"
+absent "${W}/tmp/verso-auto-light"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
+    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
+    fail "flAuto not restored from the marker: $(cat "${W}/calls")"
+
 begin "Automatic Wi-Fi: a crash restores the launch state"
 fresh
 echo "1 1" >"${W}/wifi-launch-state"

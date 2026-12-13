@@ -238,8 +238,11 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   **(measured)**.
 - **Light sensor:** the `verso-frontlight` thread probes `alsLux` after the
   light reading; any integer (0 included) means a sensor. The base PW6 has
-  none **(measured)**; sensor models are **(to verify)**. Auto brightness
-  polls `alsLux` and never writes `flAuto`.
+  none **(measured)**. The PW6 SE has one, reading lux: 5 at night, 37–262
+  under lamps (a tester's log). Auto brightness polls `alsLux`. Rust never
+  writes `flAuto`; the launcher sets it to 0 while Verso runs if it was 1
+  (a tester's PW6 SE had it on) and back on exit. Whether powerd moves the
+  light by `flAuto` while the framework is paused is **(to verify)**.
 - **Keep-awake gotcha (measured):** `preventScreenSaver=1` (update downloads,
   guarded by `update/awake`, and `scripts/kindle-awake.sh on`) makes `powerd`
   ignore the power button. Wi-Fi drops while the Kindle is suspended, so SSH

@@ -121,6 +121,10 @@ pub struct App {
     ambient_lux_min: u32,
     ambient_lux_max: u32,
     ambient_last_summary: Option<Instant>,
+    /// When auto brightness last changed the level, so a powerd reading
+    /// taken while that write was in flight isn't read as another
+    /// controller.
+    ambient_changed_at: Option<Instant>,
     pub battery: Option<Battery>,
     usb_prompt: Option<Box<dyn Screen>>,
     usb_connected: bool,
@@ -216,6 +220,7 @@ impl App {
             ambient_lux_min: 0,
             ambient_lux_max: 0,
             ambient_last_summary: None,
+            ambient_changed_at: None,
             battery: None,
             usb_prompt: None,
             usb_connected: false,
@@ -1171,6 +1176,7 @@ impl App {
     /// first reading applies at once), and tell the platform. A failed save
     /// puts the button back, like the drawer's other two-state tiles.
     pub(super) fn set_auto_brightness_from_drawer(&mut self, on: bool) {
+        log::info!("auto brightness {} (Auto button)", if on { "on" } else { "off" });
         self.auto_brightness = on;
         self.auto_brightness_request = Some(on);
         if on {
@@ -1210,6 +1216,7 @@ impl App {
         if !self.auto_brightness {
             return;
         }
+        log::info!("auto brightness off (brightness moved by hand)");
         self.auto_brightness = false;
         self.auto_brightness_request = Some(false);
         if let Some(drawer) = &mut self.drawer
@@ -1261,6 +1268,7 @@ impl App {
             self.frontlight = Some(next_light);
             self.light_request = Some(next_light);
             self.light_changed = true;
+            self.ambient_changed_at = Some(now);
             let bucket = self.follower.bucket().map_or("?", |b| b.name());
             log::info!("ambient: lux={lux} bucket={bucket} level={previous}→{next}");
             if self.drawer.as_mut().is_some_and(|drawer| drawer.set_light_level(next)) {
@@ -1268,6 +1276,27 @@ impl App {
             }
         }
         self.ambient_summary(now);
+    }
+
+    /// powerd's light level, read by the ambient reader once a minute while
+    /// auto brightness is on. A level other than the one Verso set means
+    /// something else moved the light (Amazon's `flAuto`, which the
+    /// launcher pauses, or another tool): logged only, for problem reports.
+    /// Skipped within
+    /// 10 s of Verso's own change, whose write may still be in flight.
+    pub fn on_light_level(&mut self, level: u8) {
+        let Some(light) = self.frontlight else { return };
+        if self.asleep || !self.auto_brightness || light.brightness == level {
+            return;
+        }
+        let now = Instant::now();
+        if self.ambient_changed_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(10)) {
+            return;
+        }
+        if self.drawer.as_ref().is_some_and(|drawer| drawer.light_dragging()) {
+            return;
+        }
+        log::warn!("ambient: powerd's light is at {level}, not Verso's {}: something else moved it", light.brightness);
     }
 
     /// Once a minute while auto brightness is on, one `ambient:` summary line
