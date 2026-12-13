@@ -111,6 +111,49 @@ fn back_to_back_full_screen_frames_defer_baseline_until_partial_frame() {
     assert!((0..app.canvas.width() as i32).all(|x| px(&app, Point::new(x, center.y)) == PAPER));
 }
 
+/// A forced `Ui` refresh (a List page, `Fast` debt) sends its pixels at
+/// `Ui` anyway: they are neither diffed nor binarized under a `Fast` hint
+/// (`BusyDots`), while a change outside it still diffs.
+#[test]
+fn forced_ui_areas_are_not_diffed_or_binarized() {
+    struct Busy {
+        shade: Rc<Cell<u8>>,
+        dot: Rc<Cell<bool>>,
+    }
+    impl Screen for Busy {
+        fn draw(&mut self, cx: &mut DrawCx) {
+            cx.fill(Rect::new(30, 30, 70, 70), self.shade.get());
+            if self.dot.get() {
+                cx.fill(Rect::new(300, 300, 4, 4), 0x44);
+            }
+            cx.hint(cx.bounds(), RefreshMode::Fast);
+        }
+        fn on_gesture(&mut self, _: Gesture, _: &mut EventCx) -> Action {
+            Action::None
+        }
+    }
+    let (shade, dot) = (Rc::new(Cell::new(PAPER)), Rc::new(Cell::new(false)));
+    let info =
+        DeviceInfo { name: "test".into(), width: 600, height: 800, dpi: 150, color: crate::gfx::ColorMode::Gray8 };
+    let mut app = App::new(&info, Theme::for_dpi(150), Box::new(Busy { shade: shade.clone(), dot: dot.clone() }));
+    app.frame();
+    let area = Rect::new(30, 30, 70, 70);
+    shade.set(0x88);
+    dot.set(true);
+    app.forced.push(Update { rect: area, mode: RefreshMode::Ui });
+    app.needs_redraw = true;
+    assert_eq!(
+        app.frame(),
+        vec![
+            Update { rect: Rect::new(288, 288, 16, 16), mode: RefreshMode::Fast },
+            Update { rect: area, mode: RefreshMode::Ui }
+        ]
+    );
+    let px = |app: &App, x: usize, y: usize| app.canvas.raw()[y * 600 + x];
+    assert_eq!((px(&app, 60, 60), px(&app, 301, 301)), (0x88, 0), "grays kept only under the forced Ui");
+    assert!(!app.diff.changed(&app.canvas).any(), "the skipped area is the baseline");
+}
+
 #[test]
 fn non_visual_on_tick_does_not_schedule_a_redraw() {
     let ticks = Rc::new(Cell::new(0));

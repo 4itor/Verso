@@ -713,7 +713,7 @@ impl App {
             if screenshot {
                 self.start_screenshot(screenshot::Shot::of(&self.canvas));
             }
-            let updates = damage::plan(&damage::Tiles::clean(bounds), bounds, &[], RefreshMode::Ui, &forced);
+            let updates = damage::plan_forced(bounds, &forced);
             self.remember_fast_debt(&updates);
             log::trace!("frame: canvas kept, {} update(s)", updates.len());
             return updates;
@@ -786,12 +786,14 @@ impl App {
             self.diff.mark_canvas_as_baseline();
             vec![Update { rect: bounds, mode: strongest }]
         } else {
-            // Pixels covered by a forced flash (Clean or Full) will be sent to the panel
-            // with the strongest mode anyway: tile diffing neither reads them
-            // (most of a grid-only library frame's diff time) nor emits a
+            // Pixels covered by a forced refresh of Ui or stronger (a List
+            // page, a flash, `Fast` debt) go out at that mode anyway, since
+            // DrawCx::hint only emits Fast or Ui: tile diffing neither reads
+            // them (most of a library frame's diff time), nor binarizes a
+            // `Fast` hint's grays there that would go out at Ui, nor emits a
             // redundant Ui update along unaligned edges of the forced rect.
-            let flashed: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Clean).map(|u| u.rect).collect();
-            self.diff.present(&mut self.canvas, &flashed, &hints, RefreshMode::Ui, &forced)
+            let skipped: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Ui).map(|u| u.rect).collect();
+            self.diff.present(&mut self.canvas, &skipped, &hints, RefreshMode::Ui, &forced)
         };
         let diffed = sync_time + diff_started.elapsed();
         self.remember_fast_debt(&updates);

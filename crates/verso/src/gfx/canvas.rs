@@ -980,6 +980,12 @@ impl Canvas {
         let bpp = self.bytes_per_pixel();
         let stride = self.width as usize * bpp;
         let src = self.raw();
+        if r.w == self.width as i32 {
+            // Whole rows are one contiguous run.
+            let span = r.y as usize * stride..r.bottom() as usize * stride;
+            dst[span.clone()].copy_from_slice(&src[span]);
+            return;
+        }
         for y in r.y as usize..r.bottom() as usize {
             let span = y * stride + r.x as usize * bpp..y * stride + r.right() as usize * bpp;
             dst[span.clone()].copy_from_slice(&src[span]);
