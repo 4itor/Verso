@@ -48,9 +48,13 @@ KUAL: **5.16.2.1.1** on the Paperwhite 3, Basic 2, Oasis 1 and Oasis 2,
 
   Over SSH or in kterm, leave out the `;`. You only need to add the
   repository once. Start Verso with `;kpm launch verso`.
-- **KPM without Wi-Fi:** copy `verso-<version>.kpkg` to the top folder of the
-  Kindle drive over USB and eject. Then type
-  `;kpm install file:///mnt/us/verso-<version>.kpkg` in the search bar.
+- **KPM without Wi-Fi:** download the `.kpkg` file from the release, such as
+  `verso-0.5.1.kpkg`. Copy it over USB to the top folder of the Kindle drive,
+  next to the `documents` folder, not inside it. Keep its name exactly as it
+  is; some browsers add `.gz` or `.tar` to it, so remove anything added. Eject
+  the Kindle and type the command with the real file name in the search bar,
+  for example `;kpm install file:///mnt/us/verso-0.5.1.kpkg`. If the name or
+  folder is wrong, KPM returns to the library without a message.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
