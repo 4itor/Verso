@@ -148,10 +148,11 @@ fn paperwhite() -> crate::platform::DeviceInfo {
     }
 }
 
-/// Passes on the library worker's replies while `busy` holds (5 s at
-/// most), and returns the toasts they raised.
+/// Passes on the library worker's replies while `busy` holds (30 s at
+/// most: a first scan takes over 4 s in a debug build, longer under a loaded
+/// full suite), and returns the toasts they raised.
 fn wait_while(books: &mut Books, t: &Theme, screen: Rect, busy: impl Fn(&Books) -> bool) -> Vec<String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut toasts = Vec::new();
     while busy(books) {
         assert!(std::time::Instant::now() < deadline, "the library worker never finished");
