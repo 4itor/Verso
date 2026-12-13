@@ -8,6 +8,7 @@
 //! (no overlay, nothing pending), and notes its page for the rebuild.
 //! Opened from a search result, it marks the row found with a bar in the
 //! margin until the next touch.
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -16,14 +17,13 @@ use crate::gfx::{HAlign, TextRenderer};
 use crate::platform::TextInput;
 use crate::screens::{Action, EventCx, RelayoutState, Screen};
 use crate::store::Store;
-use crate::ui::gesture::Gesture;
+use crate::ui::gesture::{Direction, Gesture};
 use crate::ui::theme::{INK, INK2, Theme};
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{Button, List, ListEvent, Segment, Segmented, Toggle, TopBar, list};
+use crate::ui::widgets::{Button, List, ListEvent, Pager, PagerEvent, Segment, Segmented, Toggle, TopBar, list};
 
-use super::SettingsScreen;
 use super::layout::{self, PageLayout, Placed};
-use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section};
+use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section, Window};
 
 pub(super) struct SettingsPage<P: Page> {
     top: TopBar,
@@ -40,11 +40,20 @@ pub(super) struct SettingsPage<P: Page> {
     /// The row a search result opened the page at, marked until the next
     /// touch.
     pub(super) mark: Option<RowId>,
+    /// A title other than the page's (one catalogue's editor, whose
+    /// `PageId` cannot carry its id).
+    pub(super) title: Option<Cow<'static, str>>,
     /// The rows as last built and laid out.
     laid: Option<Laid>,
     /// Something reached the page (a touch, a key, a worker's news) since
     /// `laid` was built, so its own state may have changed.
-    stale: bool,
+    pub(super) stale: bool,
+    /// The whole screen, for a paging page's orientation.
+    screen: Rect,
+    /// A paged page's pager, shown under the rows (see `Page::window`).
+    pager: Pager,
+    /// The pager strip reserved under the rows, while the page is paged.
+    pager_rect: Rect,
 }
 
 /// A page's rows and their layout, kept between draws so that a press,
@@ -92,17 +101,37 @@ impl<P: Page> SettingsPage<P> {
             widgets: HashMap::new(),
             placed: Vec::new(),
             mark: None,
+            title: None,
             laid: None,
             stale: true,
+            screen,
+            pager: Pager::new(1),
+            pager_rect: Rect::default(),
         }
+    }
+
+    /// The page's window, if it pages: its pager strip is reserved under
+    /// the rows, so the rows are laid out in what is left.
+    fn paged(&self, t: &Theme) -> Option<(Window, Rect)> {
+        let window = self.page.window(t, self.content)?;
+        if window.pages <= 1 {
+            return None;
+        }
+        let strip_h = t.button_h + t.margin;
+        let strip = Rect::new(self.content.x, self.content.bottom() - strip_h, self.content.w, t.button_h);
+        Some((window, strip))
     }
 
     /// The page's rows as they are now, and where they go.
     fn layout(&self, t: &Theme, text: &mut TextRenderer) -> (Vec<Section>, PageLayout) {
-        let sections = self.page.sections();
+        let sections = self.page.shown(t, self.content, self.screen);
+        let rows_area = match self.paged(t) {
+            Some((_, strip)) => Rect { h: (strip.y - self.content.y).max(0), ..self.content },
+            None => self.content,
+        };
         let page = &self.page;
         let mut custom = |id, w, text: &mut TextRenderer| page.custom_height(id, w, t, text);
-        let layout = layout::page(t, text, &sections, self.content, self.two_columns, &mut custom);
+        let layout = layout::page(t, text, &sections, rows_area, self.two_columns, &mut custom);
         (sections, layout)
     }
 
@@ -117,6 +146,7 @@ impl<P: Page> SettingsPage<P> {
     /// whether it reached the page (a row event, or a custom row's action).
     fn route(&mut self, g: &Gesture, cx: &mut EventCx) -> (Action, bool) {
         if self.top.on_gesture(g) {
+            let _ = self.page.flush(Some(cx));
             return (Action::Pop, false);
         }
         for i in 0..self.placed.len() {
@@ -229,7 +259,7 @@ fn update(widget: Option<Widget>, row: &Row, placed: &Placed, t: &Theme) -> Opti
 
 impl<P: Page> Screen for SettingsPage<P> {
     fn name(&self) -> &'static str {
-        self.page.id().log_name()
+        self.page.screen_name()
     }
 
     fn on_return(&mut self, cx: &mut EventCx) {
@@ -239,7 +269,7 @@ impl<P: Page> Screen for SettingsPage<P> {
     }
 
     fn relayout_state(&self, state: &mut RelayoutState) {
-        state.settings.push(SettingsScreen::Page(self.page.id()));
+        state.settings.push(self.page.relayout_screen());
     }
 
     /// The page comes back as it is (`relayout_state`), but an overlay,
@@ -254,7 +284,7 @@ impl<P: Page> Screen for SettingsPage<P> {
         // beside the battery.
         let id = self.page.id();
         let l10n = cx.l10n;
-        let title = id.title(l10n);
+        let title = self.title.clone().unwrap_or_else(|| id.title(l10n));
         let room = self.top.rect().w - 2 * t.margin - t.target + t.mm(1.0) - t.mm(32.0);
         let fits = cx.text.width(&title, t.title) <= room as f32;
         self.top.title = if fits { title } else { id.short_title(l10n) }.into();
@@ -267,6 +297,14 @@ impl<P: Page> Screen for SettingsPage<P> {
             locale: l10n.code(),
         };
         if self.stale || self.laid.as_ref().is_none_or(|laid| laid.key != key) {
+            match self.paged(t) {
+                Some((window, strip)) => {
+                    self.pager_rect = strip;
+                    self.pager.place(strip, t);
+                    self.pager.set(window.page, window.pages);
+                }
+                None => self.pager_rect = Rect::default(),
+            }
             let (sections, layout) = self.layout(t, cx.text);
             self.placed.clear();
             for (row, placed) in sections.iter().flat_map(|s| &s.rows).zip(&layout.rows) {
@@ -307,16 +345,23 @@ impl<P: Page> Screen for SettingsPage<P> {
         if let Some((_, placed)) = self.placed.iter().find(|(id, _)| Some(*id) == self.mark) {
             cx.fill(mark_bar(t, placed.rect), INK);
         }
+        if self.pager.visible() {
+            self.pager.draw(cx);
+        }
         if self.page.has_overlay() {
             self.page.draw_overlay(cx);
         }
     }
 
-    /// Pages have no pages of their own; an overlay may.
+    /// Pages have no pages of their own; an overlay may. A paged page's
+    /// pager turns with the page-turn keys.
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
         if self.page.has_overlay() {
             self.page.overlay_key(key, cx);
             self.stale = true;
+        } else if self.pager.visible() && self.pager.on_key(key).is_some() {
+            self.stale = true;
+            cx.redraw();
         }
         Action::None
     }
@@ -331,13 +376,32 @@ impl<P: Page> Screen for SettingsPage<P> {
             cx.redraw();
             return self.page.overlay_gesture(&g, cx);
         }
+        // A paged page's pager: its arrows, and a swipe across the rows.
+        if self.pager.visible() {
+            let paged = match &g {
+                Gesture::Swipe { dir, from, .. }
+                    if matches!(dir, Direction::Left | Direction::Right) && self.content.contains(*from) =>
+                {
+                    self.pager.on_swipe(*dir).is_some()
+                }
+                _ => matches!(self.pager.on_gesture(&g), Some(PagerEvent::Changed(_))),
+            };
+            if paged {
+                self.stale = true;
+                cx.redraw();
+                return Action::None;
+            }
+        }
         let before = self.pressed();
+        let before_pager = self.pager.visual_state();
         let (action, reached) = self.route(&g, cx);
         let after = self.pressed();
-        // A custom row's press may start work its rows show (Sync now).
+        // A custom row's press may start work its rows show (Sync now),
+        // and a pager's arrow press shows without a page change.
         let page_changed = reached
             || after.2 != before.2
             || self.page.has_overlay()
+            || self.pager.visual_state() != before_pager
             || self.store.settings_saves() != self.settings_seen;
         self.stale |= page_changed;
         if page_changed || marked || after != before || !matches!(action, Action::None) {
@@ -375,6 +439,10 @@ impl<P: Page> Screen for SettingsPage<P> {
         self.page.on_sleep();
     }
 
+    fn on_quit(&mut self) -> anyhow::Result<()> {
+        self.page.flush(None)
+    }
+
     fn after_present(&mut self) {
         self.page.after_present();
     }
@@ -408,6 +476,7 @@ impl<P: Page> Screen for SettingsPage<P> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::SettingsScreen;
     use super::*;
     use crate::ui::fit::text_h;
 
@@ -455,7 +524,7 @@ pub(super) mod tests {
             store.wifi(),
             waker.clone(),
         ));
-        super::super::Env { store: store.clone(), waker, net, open_book: None }
+        super::super::Env { store: store.clone(), waker, net, open_book: None, library: None }
     }
 
     /// Hands `s` the workers' news until it's no longer busy, as the main
@@ -554,7 +623,123 @@ pub(super) mod tests {
         assert!(redraws(&mut library, &t, screen, Gesture::Cancel(folders)));
         assert_eq!(draw(&mut library, &t, screen).gray_data(), plain.gray_data(), "drawn released");
     }
+    /// The screens that used to redraw on every touch: a finger move
+    /// redraws only when it lifts a press — a move over nothing held, and
+    /// a second move after the lift, change no pressed state and redraw
+    /// nothing. The press point is each screen's back arrow unless its
+    /// name says otherwise (UsbPrompt's Exit, SetupScreen's language
+    /// button on Welcome, UpdateScreen's Cancel while it waits).
+    #[test]
+    fn move_redraws_only_when_pressed_state_changes() {
+        use crate::geom::Point;
+        use crate::i18n::L10n;
+        use crate::platform::Waker;
+        use crate::screens::{
+            developer::DeveloperScreen,
+            dictionary_folders::DictionaryFolders,
+            downloads::DownloadsScreen,
+            folders::{FolderPicker, LibraryFolders},
+            gallery::Gallery,
+            get_dictionaries::GetDictionaries,
+            prompts::UsbPrompt,
+            setup::SetupScreen,
+            stats::StatsScreen,
+            transfer::TransferScreen,
+            update::UpdateScreen,
+        };
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
 
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+        let waker = || Waker::new(|| {});
+        let back_p = back(&t).center();
+
+        // A transfer session that serves nothing, as its own tests fake it.
+        let net = Arc::new(Mutex::new(crate::transfer::fake::Net {
+            wifi: true,
+            address: Some(std::net::Ipv4Addr::LOCALHOST),
+            ..Default::default()
+        }));
+        let mut device = crate::transfer::fake::device(&net, dir.path().join("markers"));
+        device.forced = Some(crate::transfer::Phase::Stopped(crate::transfer::Stop::Idle));
+
+        // UpdateScreen reads a job's start from its event context.
+        let version: verso_update::Version = "0.3.0".parse().unwrap();
+        let mut update_redraw = false;
+        let mut update = None;
+        with_cx(&t, screen, &mut update_redraw, |cx| {
+            update =
+                Some(UpdateScreen::new(&t, screen, store.updates(), waker(), crate::update::Job::Update(version), cx));
+        });
+
+        let lang_w = t.mm(34.0).min(screen.w - 2 * t.margin);
+        let rows: Vec<(&str, Box<dyn Screen>, Point)> = vec![
+            ("Developer", Box::new(DeveloperScreen::new(&t, screen, L10n::default())), back_p),
+            (
+                "FolderPicker",
+                Box::new(FolderPicker::at(
+                    &t,
+                    screen,
+                    Box::new(LibraryFolders { store: store.clone(), folders: Vec::new() }),
+                    dir.path().to_path_buf(),
+                    dir.path().to_path_buf(),
+                    L10n::default(),
+                )),
+                back_p,
+            ),
+            ("Downloads", Box::new(DownloadsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            ("GetDictionaries", Box::new(GetDictionaries::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "SettingsSearch",
+                Box::new(super::super::search::SettingsSearch::new(&t, screen, env(&store), "")),
+                back_p,
+            ),
+            (
+                "DictionaryFolders",
+                Box::new(DictionaryFolders::new(&t, screen, store.clone(), waker(), L10n::default())),
+                back_p,
+            ),
+            (
+                "Dictionaries",
+                Box::new(crate::screens::dictionaries::Dictionaries::new(&t, screen, store.clone(), waker(), None)),
+                back_p,
+            ),
+            (
+                "UsbPrompt",
+                Box::new(UsbPrompt::new(&t, screen, L10n::default())),
+                Point::new(screen.w / 2, screen.bottom() - t.mm(24.0) + t.button_h / 2),
+            ),
+            ("Gallery", Box::new(Gallery::new(&t, screen, Rc::new(crate::document::thread::Worker::stub()))), back_p),
+            ("Stats", Box::new(StatsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "Setup",
+                Box::new(SetupScreen::new(&t, screen, store.clone(), waker(), false)),
+                Point::new(screen.right() - t.margin - lang_w / 2, screen.y + t.margin + t.button_h / 2),
+            ),
+            ("Transfer", Box::new(TransferScreen::with_device(&t, screen, store.clone(), device, waker())), back_p),
+            (
+                "Update",
+                Box::new(update.expect("built above")),
+                Point::new(screen.w / 2, screen.bottom() - t.margin - t.button_h / 2),
+            ),
+            ("Drawer", Box::new(super::super::drawer::DrawerScreen::new(&t, screen, store.clone())), back_p),
+            (
+                "Folders",
+                Box::new(super::super::library::FoldersScreen::new(&t, screen, store.clone(), waker())),
+                back_p,
+            ),
+        ];
+
+        for (name, mut s, p) in rows {
+            draw(&mut *s, &t, screen);
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a move with nothing held");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Down(p)), "{name}: pressing redraws");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: the move lifting the press");
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a second move changes nothing");
+        }
+    }
     /// The rows kept between draws are built again for a save made
     /// elsewhere, and a page rebuilt after a turn lays itself out anew.
     #[test]

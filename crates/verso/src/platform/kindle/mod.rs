@@ -27,7 +27,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::eink::display::{Display, Setup};
 pub use super::eink::display::{restore_fb_grayscale, restore_fb_rotate};
 use super::eink::event_loop::{
-    drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
+    POLL_FAILED, drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
 };
 use super::eink::input::{self, KeySource, Remote, TouchInput};
 use super::kindle_light::FrontlightWriter;
@@ -66,7 +66,7 @@ pub struct Kindle {
     /// and its readings. The thread isn't joined on stop: a `lipc` read in
     /// flight finishes on its own.
     ambient_stop: Option<(std::sync::Arc<AtomicBool>, std::thread::Thread)>,
-    ambient_rx: Option<std::sync::mpsc::Receiver<u32>>,
+    ambient_rx: Option<std::sync::mpsc::Receiver<super::ambient::Sample>>,
     opening: Option<std::thread::JoinHandle<Result<Inputs>>>,
     queue: VecDeque<Event>,
     wake_fd: std::sync::Arc<std::os::fd::OwnedFd>,
@@ -138,7 +138,7 @@ impl Inputs {
         for i in (0..pfds.len()).rev().filter(|&i| pfds[i].revents != 0) {
             let source = &mut self.keys[i];
             let before = queue.len();
-            let read = if pfds[i].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            let read = if pfds[i].revents & POLL_FAILED != 0 {
                 Err(anyhow!("poll flags {:#x}", pfds[i].revents))
             } else {
                 source.read(orientation, &mut self.gate, queue)
@@ -441,7 +441,14 @@ impl Kindle {
             let stop = std::sync::Arc::new(AtomicBool::new(false));
             let (thread_stop, waker) = (stop.clone(), self.waker());
             let spawned = std::thread::Builder::new().name("verso-ambient".into()).spawn(move || {
-                super::ambient::run(tx, waker, thread_stop, super::ambient::POLL, || super::ambient::read_lux());
+                super::ambient::run(
+                    tx,
+                    waker,
+                    thread_stop,
+                    super::ambient::POLL,
+                    super::ambient::read_lux,
+                    super::ambient::read_light,
+                );
             });
             match spawned {
                 Ok(handle) => {
@@ -482,8 +489,11 @@ impl Kindle {
         if let Ok(e) = self.power_rx.try_recv() {
             return Some(Some(self.system_event(e)));
         }
-        if let Some(lux) = self.ambient_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            return Some(Some(Event::Ambient(lux)));
+        if let Some(sample) = self.ambient_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            return Some(Some(match sample {
+                super::ambient::Sample::Lux(lux) => Event::Ambient(lux),
+                super::ambient::Sample::Light(level) => Event::LightLevel(level),
+            }));
         }
         if let Some(turn) = self.motion_watcher.as_ref().and_then(|w| w.turns.try_recv().ok()) {
             return Some(Some(Event::Turned(turn)));
@@ -795,7 +805,7 @@ impl Platform for Kindle {
                     }
                 }
                 let pfd = &self.pfds[0];
-                if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if pfd.revents & POLL_FAILED != 0 {
                     bail!("the touchscreen stopped working (poll flags {:#x})", pfd.revents);
                 }
                 let inputs = self.inputs.as_mut().expect("finish_startup opened the inputs");

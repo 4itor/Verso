@@ -1,10 +1,112 @@
-//! Drawing helpers shared by the reader's files: `bar_data` (what the bars
-//! show) and `same_pixels` (whether a page draws as the one shown).
+//! The page beneath the overlays (`draw_page`), what the bars show
+//! (`bar_data`) and whether a page draws as the one shown (`same_pixels`).
 use super::*;
+
+impl Reader {
+    pub(super) fn draw_page(&mut self, cx: &mut DrawCx) {
+        let t = cx.theme;
+        // Once per draw: the bars, the bookmark mark and the folded search bar.
+        let geometry = self.page_geometry(t.dpi);
+        if let Some(page) = &self.shown {
+            if page.dark == self.dark {
+                match page.color {
+                    crate::gfx::ColorMode::Gray8 => cx.canvas.set_gray(&page.pixels),
+                    crate::gfx::ColorMode::Color32 => cx.canvas.set_rgba_opaque(&page.pixels),
+                }
+            }
+            let layout = &self.settings.page_layout;
+            if layout.top.on || layout.bottom.on || layout.progress != crate::page_layout::ProgressLine::Off {
+                let started = Instant::now();
+                if layout.chapter_marks && self.bars.ticks.is_none() {
+                    let ticks = bar_data(
+                        &self.toc,
+                        &self.metadata,
+                        &self.page_map,
+                        Some(page),
+                        self.target,
+                        self.pages,
+                        &self.bars,
+                        stable_pages(
+                            &self.bars,
+                            self.bars.stable_screen,
+                            self.settings.page_chars(),
+                            self.pdf.is_some(),
+                        ),
+                        cx.l10n,
+                    )
+                    .chapter_starts();
+                    self.bars.ticks = Some(ticks);
+                }
+                let data = bar_data(
+                    &self.toc,
+                    &self.metadata,
+                    &self.page_map,
+                    Some(page),
+                    self.target,
+                    self.pages,
+                    &self.bars,
+                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
+                    cx.l10n,
+                );
+                bars::draw(cx, layout, &geometry, &data, self.is_rtl());
+                log::debug!("bars drawn in {} us", started.elapsed().as_micros());
+            }
+        } else if let Some(error) = &self.error {
+            let width = self.screen.w - 2 * t.margin;
+            let r = Rect::new(t.margin, self.screen.h / 2 - t.mm(10.0), width, t.mm(20.0));
+            cx.paragraph(error, t.body, r, HAlign::Center);
+        } else {
+            self.opening_dots.draw_notice(cx, &cx.l10n.t("reader-opening-book"), self.screen.inset(t.margin));
+        }
+        let matching_page = self.shown.as_ref().is_some_and(|p| p.dark == self.dark);
+        if let Some(page) = &self.shown
+            && page.dark == self.dark
+        {
+            // About 0.2 mm on gray screens, half as thick again in colour so
+            // a line reads at Kaleido's half-resolution colour.
+            let line = t.mm(0.2).max(1);
+            let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
+            crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
+        }
+        if matching_page && let Some((_, rects)) = &self.highlight {
+            for rect in rects {
+                cx.canvas.invert_rect(*rect);
+            }
+        }
+        // Looked up at draw time, so toggling never renders the page again.
+        let mark = self.mark_in(t, &geometry);
+        if self.page_bookmarked() {
+            cx.icons.draw(cx.canvas, Icon::BookmarkRibbon, mark, INK);
+        }
+        if let Some(page) = &self.shown
+            && page.dark == self.dark
+            && self.settings.reading_mark
+        {
+            self.reading_mark.draw(cx, self.screen, &geometry, &page.position);
+        }
+        if let Some(bar) = &mut self.extension {
+            bar.draw(cx, self.target, self.pages, self.selection.busy() || self.layout.running());
+        }
+        // After the bar, so a handle over its buttons stays visible.
+        if matching_page {
+            self.selection.draw(cx, self.handle_cover(t));
+        }
+        // Folded, the search bar shows in the bottom bar's band (the page
+        // bars' geometry), or on the bottom edge; with no page there is
+        // nothing to fold onto.
+        if !self.selection.extending
+            && self.search_bar.as_ref().is_some_and(|bar| !bar.folded() || self.shown.is_some())
+            && let Some(bar) = &mut self.search_bar
+        {
+            bar.place_folded(geometry.bottom_bar);
+            bar.draw(cx, &self.search);
+        }
+    }
+}
 
 /// Whether `next` draws exactly as `shown` does, highlights included.
 pub(super) fn same_pixels(shown: &Page, next: &Page) -> bool {
-    (shown.color, shown.dark, shown.contrast) == (next.color, next.dark, next.contrast)
+    (shown.color, shown.dark, shown.contrast, shown.hinting) == (next.color, next.dark, next.contrast, next.hinting)
         && shown
             .painted
             .iter()

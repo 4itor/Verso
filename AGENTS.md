@@ -81,7 +81,10 @@ don't link paths inside it from public files.
 - **The launcher owns the Kindle UI.** Rust never signals Amazon's processes.
 - **Interface text** lives in `crates/verso/locales/*.ftl`. Change only
   `en.ftl` with the code: other languages may lag and show English, so never
-  block on them or machine-translate new text into them. A message whose
+  block on them or machine-translate new text into them. Two exceptions: a
+  translation PR's review pass before merge fills its missing messages and
+  fixes it, and a translation that fails a check (a removed ID, text that no
+  longer fits) gets that message fixed. A message whose
   meaning changes gets a new ID; typo and punctuation fixes edit in place. A
   removed message is deleted from every locale file.
 

@@ -5,7 +5,8 @@
 # checks scripts/release-assets.sh: a Kindle and a Kobo release share one flat
 # asset list with the Kindle's names unchanged, and split restores the
 # package layout the update mirror serves. Last, verso-release's trusted
-# comments: the Kobo's names the platform, so a Kindle manifest fails its check.
+# comments: the Kobo's names the platform, so a Kindle manifest fails its check;
+# embed-signature and verify need the first-install zip.
 #
 #   scripts/test-release.sh
 set -uo pipefail
@@ -85,8 +86,21 @@ check "the Kobo's names the platform too" \
     test "$("$TOOL" trusted-comment --manifest "$FIX/latest.json" --kobo)" = "verso 0.3.0 kobo"
 mkdir -p "$W/signed"
 cp "$FIX"/latest.json "$FIX"/latest.json.minisig "$FIX"/*-0.3.0.tar.gz "$W/signed/"
-check "a Kindle release verifies as one" \
-    sh -c '"$1" verify --release "$2" --key "$3" >/dev/null' - "$TOOL" "$W/signed" "$FIX/test.pub"
 check "and not as a Kobo release" \
     sh -c '"$1" verify --release "$2" --kobo --key "$3" 2>&1 | grep -q "verso 0.3.0 kobo"' - "$TOOL" "$W/signed" "$FIX/test.pub"
+# The first-install zip carries the manifest, and embed-signature its signature;
+# a Kobo release checks the trusted comment before the zip.
+check "verify refuses a folder without its zip" \
+    sh -c '"$1" verify --release "$2" --key "$3" 2>&1 | grep -q "verso-0.3.0.zip"' - "$TOOL" "$W/signed" "$FIX/test.pub"
+python3 -I - "$W/signed/verso-0.3.0.zip" "$FIX/latest.json" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.write(sys.argv[2], "verso/update/release/0.3.0/latest.json")
+PY
+check "verify refuses a zip with the manifest but no signature" \
+    sh -c '"$1" verify --release "$2" --key "$3" 2>&1 | grep -q "holds no signature"' - "$TOOL" "$W/signed" "$FIX/test.pub"
+check "embed-signature appends the signature" \
+    sh -c '"$1" embed-signature --release "$2" --key "$3" >/dev/null' - "$TOOL" "$W/signed" "$FIX/test.pub"
+check "a Kindle release verifies as one" \
+    sh -c '"$1" verify --release "$2" --key "$3" >/dev/null' - "$TOOL" "$W/signed" "$FIX/test.pub"
 exit "$FAILED"

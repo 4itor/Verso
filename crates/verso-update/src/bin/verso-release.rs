@@ -5,6 +5,7 @@
 //! verso-release pack --components dist/components.json --stage DIR --out DIR --version 0.3.0 --released 2026-12-01 --notes FILE [--kpm DIR | --kobo [--root-file FILE]...]
 //! verso-release installed --components dist/components.json --stage DIR --version 0.3.0 [--dev] --out FILE
 //! verso-release trusted-comment --manifest latest.json [--kobo]
+//! verso-release embed-signature --release DIR [--kobo] [--key FILE]...
 //! verso-release verify --release DIR [--kobo] [--key FILE]...
 //! verso-release catalog --entries DIR --generated 2026-12-01 --out FILE
 //! verso-release trusted-comment --catalog catalog.json
@@ -12,13 +13,18 @@
 //! ```
 //!
 //! `pack` writes one archive per component, `latest.json`, the first-install
-//! zip, and (with `--kpm`) `verso-<version>.kpkg`. With `--kobo` the zip is the
+//! zip (which also holds `latest.json`, unsigned), and (with `--kpm`)
+//! `verso-<version>.kpkg` and `kpm.json`. With `--kobo` the zip is the
 //! Kobo's, `verso-<version>-kobo.zip`, with each `--root-file` at its root. `installed` writes an
 //! `installed.json` for the staged files and prints `id hash` lines.
-//! `trusted-comment` prints what the signature must carry. `verify` checks a
-//! signed release folder with the keys built into this binary, or with `--key`
-//! files. Both take `--kobo` for a Kobo release, whose signature names the
-//! platform.
+//! `trusted-comment` prints what the signature must carry. `embed-signature`
+//! appends `latest.json.minisig` to the platform's zip, beside its
+//! `latest.json`, once the folder is signed: it checks that the zip's manifest
+//! is the folder's and that the signature verifies, and does nothing if this
+//! signature is already there. `verify` checks a signed release folder with
+//! the keys built into this binary, or with `--key` files, and that its zip
+//! carries the manifest and signature. These take `--kobo` for a Kobo release,
+//! whose signature names the platform.
 //!
 //! `catalog` gathers the `<id>.json` entries `vdict-build` wrote into the
 //! dictionary catalog, and `verify-catalog` checks a signed catalog
@@ -41,6 +47,7 @@ const USAGE: &str =
     "usage: verso-release pack --components FILE --stage DIR --out DIR --version V --released DATE --notes FILE [--kpm DIR | --kobo [--root-file FILE]...]
        verso-release installed --components FILE --stage DIR --version V [--dev] --out FILE
        verso-release trusted-comment --manifest FILE [--kobo]
+       verso-release embed-signature --release DIR [--kobo] [--key FILE]...
        verso-release verify --release DIR [--kobo] [--key FILE]...
        verso-release catalog --entries DIR --generated DATE --out FILE
        verso-release trusted-comment --catalog FILE
@@ -178,16 +185,21 @@ fn run() -> Result<()> {
             }
             println!("{}: signature and {} archives verified", path.display(), catalog.packs.len());
         }
+        "embed-signature" => {
+            let dir = need(args.release, "release")?;
+            let files = read_keys(&args.keys)?;
+            let (keys, _) = release_keys_or(&files)?;
+            let appended = release::embed_signature(&dir, &keys, platform)?;
+            println!(
+                "{}: {}",
+                dir.display(),
+                if appended { "signature embedded in the zip" } else { "zip already holds it" }
+            );
+        }
         "verify" => {
             let dir = need(args.release, "release")?;
             let files = read_keys(&args.keys)?;
-            let (keys, from): (Vec<&str>, String) = if files.is_empty() {
-                let names = release_key_names();
-                ensure!(!names.is_empty(), "no release keys are built in: add crates/verso-update/keys/main.pub");
-                (release_keys(), format!("built-in keys ({})", names.join(", ")))
-            } else {
-                (files.iter().map(String::as_str).collect(), "the given keys".into())
-            };
+            let (keys, from) = release_keys_or(&files)?;
             let manifest = release::verify_release(&dir, &keys, platform)?;
             println!(
                 "{} {}: signature and {} archives verified with {from}",
@@ -200,6 +212,17 @@ fn run() -> Result<()> {
         other => bail!("unknown command {other:?}\n{USAGE}"),
     }
     Ok(())
+}
+
+/// The keys from `--key` files, else the built-in ones, and what to call them.
+fn release_keys_or(files: &[String]) -> Result<(Vec<&str>, String)> {
+    if files.is_empty() {
+        let names = release_key_names();
+        ensure!(!names.is_empty(), "no release keys are built in: add crates/verso-update/keys/main.pub");
+        Ok((release_keys(), format!("built-in keys ({})", names.join(", "))))
+    } else {
+        Ok((files.iter().map(String::as_str).collect(), "the given keys".into()))
+    }
 }
 
 fn read_keys(paths: &[PathBuf]) -> Result<Vec<String>> {

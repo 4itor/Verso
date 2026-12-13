@@ -431,7 +431,7 @@ report() {
     section 'Optional platform queries'
     if command -v lipc-get-prop >/dev/null 2>&1; then
         printf '%s\n' 'Kindle LIPC tool detected (inference; not a model identification).'
-        for property in state flIntensity flMaxIntensity currentAmberLevel battStateInfo; do
+        for property in state flIntensity flMaxIntensity currentAmberLevel flAuto alsLux battStateInfo; do
             bounded_query "powerd $property" lipc-get-prop com.lab126.powerd "$property"
         done
     else

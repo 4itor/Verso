@@ -380,7 +380,50 @@ impl Screen for DrawerScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    /// The tiles changed elsewhere, or Bluetooth was found.
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if self.store.settings_saves() != self.settings_seen
+            || self.store.has_bluetooth() != self.tiles.support.bluetooth
+        {
+            let before = (self.tiles.shown(), self.tiles.more());
+            self.load(cx.theme);
+            if (self.tiles.shown(), self.tiles.more()) != before {
+                // A held press would act on whichever tile moved under it.
+                self.shown.cancel_press();
+                self.more.cancel_press();
+            }
+            cx.redraw();
+        }
+    }
+}
+
+impl DrawerScreen {
+    /// What shows pressed: the back arrow, the pager, the Shown and More
+    /// tile lists and Reset.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (bool, (usize, usize, bool, bool, bool), (usize, Option<usize>, bool), (usize, Option<usize>, bool), bool, bool)
+    {
+        (
+            self.top.is_pressed(),
+            self.pager.visual_state(),
+            self.shown.visual_state(),
+            self.more.visual_state(),
+            self.reset_here && self.reset.is_pressed(),
+            self.reset_here,
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if self.top.on_gesture(&g) {
             return Action::Pop;
         }
@@ -424,22 +467,6 @@ impl Screen for DrawerScreen {
             }
         }
         Action::None
-    }
-
-    /// The tiles changed elsewhere, or Bluetooth was found.
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if self.store.settings_saves() != self.settings_seen
-            || self.store.has_bluetooth() != self.tiles.support.bluetooth
-        {
-            let before = (self.tiles.shown(), self.tiles.more());
-            self.load(cx.theme);
-            if (self.tiles.shown(), self.tiles.more()) != before {
-                // A held press would act on whichever tile moved under it.
-                self.shown.cancel_press();
-                self.more.cancel_press();
-            }
-            cx.redraw();
-        }
     }
 }
 

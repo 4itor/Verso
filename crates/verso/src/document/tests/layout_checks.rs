@@ -66,7 +66,6 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     write_sections_epub(&single, &[chapter(0, 240)]);
     let worker =
         Worker::with_engine(engine, paths, 300, crate::gfx::ColorMode::Gray8, crate::platform::Waker::new(|| {}));
-    worker.start();
     // Replies up to the first that `last` accepts (Fonts and TextMap left
     // out).
     let until = |last: &dyn Fn(&Reply) -> bool| {
@@ -126,6 +125,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         other => panic!("{} replies, not Opened and Page", other.len()),
     };
 
+    // An Open that beats Start must start the worker and still be handled.
     open(1, &book, &base, Position::default());
     let ((pages, ..), _) = full(until(&is_page));
     worker.send(Command::Page { generation: 1, number: pages / 2, part: 0, dark: false, prefetch: false });
@@ -292,10 +292,14 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     assert_eq!(shown_again.annotation_revision, 4);
     assert_eq!(rects(&shown_again).len(), picked[0].rects.len() + picked[1].rects.len());
 
-    // A PDF relayout in another view keeps its contents.
+    // A PDF relayout in another view keeps its contents, shared rather
+    // than copied.
     let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/text.pdf");
     open(9, &pdf, &base, Position::default());
-    let ((.., contents), _) = full(until(&is_page));
+    let replies = until(&is_page);
+    let Some(Reply::Opened { toc: first, .. }) = replies.first() else { panic!("no Opened") };
+    let first = std::sync::Arc::clone(first);
+    let ((.., contents), _) = full(replies);
     worker.send(Command::Layout {
         generation: 10,
         typography: base.clone(),
@@ -306,7 +310,36 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         shaping: None,
         language: None,
     });
-    assert_eq!(full(until(&is_page)).0.2, contents);
+    let replies = until(&is_page);
+    assert!(matches!(replies.first(), Some(Reply::Opened { toc, .. }) if std::sync::Arc::ptr_eq(toc, &first)));
+    assert_eq!(full(replies).0.2, contents);
+
+    // Hinting draws the page again in the same layout, and holds for the next
+    // book (the engine's mode outlives a view; crengine-sys tests that a new
+    // view doesn't reset it).
+    let turn = |generation| {
+        worker.send(Command::Page { generation, number: 1, part: 0, dark: false, prefetch: false });
+        match until(&is_page).as_slice() {
+            [Reply::Page(p)] => p.clone(),
+            other => panic!("{} replies, not one page", other.len()),
+        }
+    };
+    open(11, &book, &base, Position::default());
+    until(&is_page);
+    let automatic = turn(11);
+    worker.send(Command::Hinting(FontHinting::FontsOwn));
+    let own = turn(11);
+    assert!(own.pixels != automatic.pixels, "the font's own hinting draws differently");
+    assert_eq!(own.position, automatic.position);
+    worker.send(Command::Hinting(FontHinting::Automatic));
+    assert!(turn(11).pixels == automatic.pixels, "and back");
+    // Sent with no book open, it applies to the next one.
+    worker.send(Command::Close);
+    worker.send(Command::Hinting(FontHinting::FontsOwn));
+    open(12, &book, &base, Position::default());
+    until(&is_page);
+    assert!(turn(12).pixels == own.pixels, "a mode sent between books applies to the next");
+    worker.send(Command::Hinting(FontHinting::Automatic)); // the engine's mode is the process's
 }
 
 /// Trying text settings in partial layout ends where a clean full layout

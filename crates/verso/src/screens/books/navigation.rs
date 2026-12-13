@@ -53,9 +53,88 @@ impl Books {
     pub(super) fn apply_folder_changes(&mut self, cx: &mut EventCx) {
         self.apply_settings_changes(cx);
     }
+    /// Re-lays out the top bar's tray for the Catalogs icon: it sits just
+    /// left of Wi-Fi transfer, which keeps its place, so the buttons left
+    /// of it flow one step wider when a catalogue exists. The battery slot
+    /// and title follow the search button, as in `with_library`.
+    fn layout_catalogs_action(&mut self, t: &Theme) {
+        let cy = t.top_bar / 2;
+        let screen = self.screen;
+        let narrow = screen.w < t.mm(100.0);
+        let group_step = if narrow { t.mm(10.0) } else { t.mm(12.2) };
+        // On a narrow screen the icon also tightens Exit's gap, moving
+        // Settings and Wi-Fi transfer right by the difference (as in
+        // `with_library`); Exit itself is anchored at the right edge.
+        if narrow {
+            let exit_step = if self.has_catalogs { t.target } else { t.mm(10.0) };
+            let settings_cx = self.exit.rect().center().x - exit_step;
+            self.settings_action.place_at(Point::new(settings_cx, cy), t);
+            self.transfer_action.place_at(Point::new(settings_cx - t.target, cy), t);
+        }
+        let transfer_cx = self.transfer_action.rect().center().x;
+        self.catalogs_action.enabled = self.has_catalogs;
+        if self.has_catalogs && !narrow {
+            let catalogs_cx = transfer_cx - group_step;
+            self.catalogs_action.place_at(Point::new(catalogs_cx, cy), t);
+            self.rescan_action.place_at(Point::new(catalogs_cx - t.target, cy), t);
+            self.search_action.place_at(Point::new(catalogs_cx - 2 * t.target, cy), t);
+        } else if self.has_catalogs {
+            // Narrow: touch-target gaps only; the battery slot below
+            // gives up the rest (as in `with_library`).
+            let catalogs_cx = transfer_cx - t.target;
+            self.catalogs_action.place_at(Point::new(catalogs_cx, cy), t);
+            self.rescan_action.place_at(Point::new(catalogs_cx - t.target, cy), t);
+            self.search_action.place_at(Point::new(catalogs_cx - 2 * t.target, cy), t);
+        } else {
+            let refresh_cx = transfer_cx - group_step;
+            self.rescan_action.place_at(Point::new(refresh_cx, cy), t);
+            self.search_action.place_at(Point::new(refresh_cx - t.target, cy), t);
+        }
+        let search_left = self.search_action.rect().x;
+        self.battery_rect = if narrow && self.has_catalogs {
+            // As in `with_library`: the title keeps its width, the
+            // battery slot gives the room up.
+            let title_end = t.margin + t.mm(18.0);
+            let avail = (search_left - title_end - t.mm(0.5)).max(0);
+            let slot_w = t.mm(14.5).min(avail).max(t.icon).min(avail);
+            let x = title_end + (avail - slot_w) / 2;
+            Rect::new(x, 0, slot_w, t.top_bar)
+        } else if narrow {
+            let title_end = t.margin + t.mm(16.5);
+            let avail = (search_left - title_end - t.mm(1.5)).max(0);
+            let slot_w = t.mm(14.5).min(avail);
+            let x = title_end + (avail - slot_w) / 2;
+            Rect::new(x, 0, slot_w, t.top_bar)
+        } else {
+            let x = search_left - t.mm(16.2);
+            let w = (search_left - x - t.mm(1.5)).max(0);
+            Rect::new(x, 0, w, t.top_bar)
+        };
+        self.title_rect = Rect::new(t.margin, 0, (self.battery_rect.x - t.margin - t.mm(2.0)).max(0), t.top_bar);
+    }
+    /// Takes a catalogue added or removed in Settings or the web app while
+    /// Books was under it: the icon appears or goes, and the tray is laid
+    /// out again. Cheap when nothing changed (`catalog_saves` is a counter).
+    pub(super) fn sync_catalogs_action(&mut self, cx: &mut EventCx) {
+        if self.store.catalog_saves() == self.catalogs_seen {
+            return;
+        }
+        self.catalogs_seen = self.store.catalog_saves();
+        let has = self.store.has_catalogs();
+        if has == self.has_catalogs {
+            return;
+        }
+        self.has_catalogs = has;
+        self.layout_catalogs_action(cx.theme);
+        cx.redraw();
+    }
     /// Applies Settings changes and returns whether a new library scan started.
     pub(super) fn apply_settings_changes(&mut self, cx: &mut EventCx) -> bool {
         self.drain_sort_saves();
+        // A catalogue save is not a settings save, so it is taken in
+        // before the early return below: the icon follows the flag even
+        // when nothing in settings.json changed.
+        self.sync_catalogs_action(cx);
         let saves = self.store.settings_saves();
         if saves == self.settings_seen {
             return false;
@@ -83,6 +162,10 @@ impl Books {
         // tiles' own hints refresh what changed, without a flash.
         if settings.series_badges != self.series_badges {
             self.series_badges = settings.series_badges;
+            cx.redraw();
+        }
+        if settings.format_tags != self.format_tags {
+            self.format_tags = settings.format_tags;
             cx.redraw();
         }
         if progress::Look::of(&settings) != self.progress {
@@ -195,10 +278,12 @@ impl Books {
     pub(super) fn overlay_open(&self) -> bool {
         self.overlay.is_some()
     }
-    pub(super) fn apply_pending(&mut self, cx: &mut EventCx) {
+    /// Returns whether applying the updates rebuilt the current view.
+    pub(super) fn apply_pending(&mut self, cx: &mut EventCx) -> bool {
         if self.touching || self.overlay_open() || self.reader.is_some() {
-            return;
+            return false;
         }
+        let mut refreshed = false;
         self.apply_update_status(cx);
         if let Some(mut home) = self.pending_home.take()
             && {
@@ -223,6 +308,7 @@ impl Books {
             self.home = home;
             if self.is_home() {
                 self.refresh(cx.theme);
+                refreshed = true;
                 cx.redraw();
             }
         }
@@ -232,18 +318,19 @@ impl Books {
         self.redraw_home_status(cx);
         // Retain only the newest index while Home is visible. Do not prepare it.
         if self.is_home() {
-            return;
+            return refreshed;
         }
         let opened_changed = std::mem::take(&mut self.pending_opened);
         let old_grid = self.grid.rect();
         let before_visible = (opened_changed && self.sort == Sort::RecentlyRead).then(|| self.visible_book_ids());
-        let mut refreshed = false;
         let mut grid_flashed = false;
         if let Some(mut snapshot) = self.pending.take() {
             let mut replayed = false;
             for (revision, change) in &self.changes {
                 if *revision > snapshot.revision {
-                    change.apply(&mut snapshot.index);
+                    // A publication older than a queued edit must not undo
+                    // it: replay the edit over the snapshot, as below.
+                    change.apply(Arc::make_mut(&mut snapshot.index));
                     replayed = true;
                 }
             }
@@ -251,6 +338,7 @@ impl Books {
             cx.redraw();
             self.sort_keys.index_changed(&self.index.books, &snapshot.index.books);
             self.index = snapshot.index;
+            self.books.clear_indexed();
             self.index_revision = snapshot.revision;
             self.prune_changes();
             self.use_collections(snapshot.collections.take(), snapshot.groups.take(), replayed);
@@ -293,6 +381,7 @@ impl Books {
         if let Some(before) = before_visible {
             if !refreshed {
                 self.refresh(cx.theme);
+                refreshed = true;
             }
             if !grid_flashed && self.visible_book_ids() != before {
                 self.refresh_grid(cx, old_grid);
@@ -300,6 +389,7 @@ impl Books {
         } else if opened_changed && !refreshed && self.browsing_ready {
             self.prioritize();
         }
+        refreshed
     }
     pub(super) fn toggle_search(&mut self, cx: &mut EventCx) {
         self.end_selection(cx);
@@ -405,7 +495,7 @@ impl Books {
         }
         let status = self.updates.status();
         self.update_revision = status.revision;
-        let notice = status.notice().cloned();
+        let notice = status.notice_with_file().map(|(offer, file)| (offer.clone(), file));
         let dot = status.update().is_some();
         if notice != self.notice || dot != self.update_dot {
             self.notice = notice;
@@ -476,6 +566,7 @@ pub(super) fn relayout_stack_from(
     kept: Option<KeptReader>,
 ) -> Vec<Box<dyn Screen>> {
     let screen = books.screen;
+    let library = books.library_snapshot();
     books.reopen_after_relayout(state, t, kept);
     // The KOReader import leaves out the book open under Settings.
     let open = books.open_book_id().map(str::to_owned);
@@ -489,8 +580,13 @@ pub(super) fn relayout_stack_from(
             stats,
         )));
     }
-    let env =
-        crate::screens::settings::Env { store: store.clone(), waker: waker.clone(), net, open_book: open.clone() };
+    let env = crate::screens::settings::Env {
+        store: store.clone(),
+        waker: waker.clone(),
+        net,
+        open_book: open.clone(),
+        library,
+    };
     screens.extend(crate::screens::settings::rebuild(&state.settings, t, screen, &env));
     if let Some(setup) = &state.setup {
         let setup = crate::screens::setup::SetupScreen::resume(t, screen, store, waker, setup);

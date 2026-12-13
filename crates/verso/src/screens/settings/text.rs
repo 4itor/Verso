@@ -17,7 +17,7 @@ use crate::ui::theme::{INK, INK2, PAPER, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::TopBar;
 
-use super::{Env, PageId, SettingsScreen, save};
+use super::{Env, PageId, PendingSave, SettingsScreen};
 
 /// Current font and size, for Reading's link row and Settings search.
 pub(super) fn summary(s: &Settings, l10n: L10n) -> String {
@@ -34,8 +34,7 @@ pub(super) struct TextScreen {
     font_list: Option<FontList>,
     fonts: Vec<FontFace>,
     fonts_pending: bool,
-    settings_seen: u64,
-    save_pending: bool,
+    pending: PendingSave,
 }
 
 impl TextScreen {
@@ -44,22 +43,11 @@ impl TextScreen {
         top.show_battery = true;
         top.place(screen, t);
         let typography = env.store.settings().typography;
-        let settings_seen = env.store.settings_saves();
+        let pending = PendingSave::new(&env.store);
         let fonts = env.store.fonts();
         let fonts_pending = env.store.fonts_pending();
         let sheet = TextSheet::embedded(t, screen, &typography, env.store.l10n());
-        Self {
-            env,
-            screen,
-            top,
-            typography,
-            sheet,
-            font_list: None,
-            fonts,
-            fonts_pending,
-            settings_seen,
-            save_pending: false,
-        }
+        Self { env, screen, top, typography, sheet, font_list: None, fonts, fonts_pending, pending }
     }
 
     fn open_fonts(&mut self, t: &Theme) {
@@ -106,23 +94,21 @@ impl TextScreen {
         }
     }
 
-    fn flush_save(&mut self, cx: Option<&mut EventCx>) {
-        let typography = self.typography.clone();
-        match cx {
-            Some(cx) => {
-                if !save(&self.env.store, cx, "settings-what-text", |s| s.typography = typography) {
-                    self.typography = self.env.store.settings().typography;
-                    self.sheet.sync(&self.typography);
-                }
-            }
-            None => {
-                if let Err(e) = self.env.store.update_settings(|s| s.typography = typography) {
-                    log::warn!("saving text settings: {e:#}");
-                }
-            }
+    fn save_typography(&mut self, cx: &mut EventCx) {
+        if !self.pending.save_now(&self.env.store, cx, "settings-what-text", |s| s.typography = self.typography.clone())
+        {
+            self.typography = self.env.store.settings().typography;
+            self.sheet.sync(&self.typography);
         }
-        self.save_pending = false;
-        self.settings_seen = self.env.store.settings_saves();
+    }
+
+    fn flush_save(&mut self, cx: &mut EventCx) {
+        if !self.pending.flush(&self.env.store, cx, "settings-what-text", |(), s| {
+            s.typography = self.typography.clone();
+        }) {
+            self.typography = self.env.store.settings().typography;
+            self.sheet.sync(&self.typography);
+        }
     }
 }
 
@@ -136,7 +122,7 @@ impl Screen for TextScreen {
     }
 
     fn can_auto_turn(&self) -> bool {
-        !self.save_pending && self.font_list.is_none()
+        !self.pending.is_pending() && self.font_list.is_none()
     }
 
     fn busy(&self) -> bool {
@@ -202,7 +188,7 @@ impl Screen for TextScreen {
                 Some(FontEvent::Chosen(name)) => {
                     self.typography.font = name;
                     self.font_list = None;
-                    self.flush_save(Some(cx));
+                    self.save_typography(cx);
                 }
                 Some(FontEvent::More) => {
                     return Action::Push(Box::new(DownloadsScreen::new(
@@ -217,9 +203,7 @@ impl Screen for TextScreen {
             return Action::None;
         }
         if self.top.on_gesture(&g) {
-            if self.save_pending {
-                self.flush_save(Some(cx));
-            }
+            self.flush_save(cx);
             return Action::Pop;
         }
         let before = self.sheet.visual_state();
@@ -229,21 +213,19 @@ impl Screen for TextScreen {
         }
         match event {
             Some(TextEvent::Fonts) => {
-                if self.save_pending {
-                    self.flush_save(Some(cx));
-                }
+                self.flush_save(cx);
                 self.open_fonts(cx.theme);
             }
             Some(TextEvent::Changed) => {
                 if self.sheet.deadline().is_some() {
-                    self.save_pending = true;
+                    self.pending.mark(());
                 } else {
-                    self.flush_save(Some(cx));
+                    self.save_typography(cx);
                 }
             }
             Some(TextEvent::Close) | None => {
-                if self.save_pending && self.sheet.deadline().is_none() {
-                    self.flush_save(Some(cx));
+                if self.sheet.deadline().is_none() {
+                    self.flush_save(cx);
                 }
             }
         }
@@ -252,7 +234,7 @@ impl Screen for TextScreen {
 
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
         if self.font_list.is_none() && self.sheet.on_tick(cx.now, &mut self.typography) {
-            self.save_pending = true;
+            self.pending.mark(());
             cx.redraw();
         }
         Action::None
@@ -267,8 +249,7 @@ impl Screen for TextScreen {
             }
             cx.redraw();
         }
-        if !self.save_pending && self.env.store.settings_saves() != self.settings_seen {
-            self.settings_seen = self.env.store.settings_saves();
+        if self.pending.changed_elsewhere(&self.env.store) {
             self.typography = self.env.store.settings().typography;
             self.sheet.sync(&self.typography);
             cx.redraw();
@@ -279,8 +260,7 @@ impl Screen for TextScreen {
         if self.font_list.is_some() {
             self.open_fonts(cx.theme);
         }
-        if !self.save_pending && self.env.store.settings_saves() != self.settings_seen {
-            self.settings_seen = self.env.store.settings_saves();
+        if self.pending.changed_elsewhere(&self.env.store) {
             self.typography = self.env.store.settings().typography;
             self.sheet.sync(&self.typography);
         }
@@ -288,19 +268,11 @@ impl Screen for TextScreen {
     }
 
     fn on_sleep(&mut self) {
-        if self.save_pending {
-            self.flush_save(None);
-        }
+        self.pending.flush_on_sleep(&self.env.store, "text settings", |(), s| s.typography = self.typography.clone());
     }
 
     fn on_quit(&mut self) -> anyhow::Result<()> {
-        if self.save_pending {
-            let typography = self.typography.clone();
-            self.env.store.update_settings(|s| s.typography = typography)?;
-            self.save_pending = false;
-            self.settings_seen = self.env.store.settings_saves();
-        }
-        Ok(())
+        self.pending.flush_on_quit(&self.env.store, |(), s| s.typography = self.typography.clone())
     }
 }
 
@@ -339,7 +311,7 @@ mod tests {
             s.on_gesture(Gesture::Down(p), cx);
             s.on_gesture(Gesture::LongPress(p), cx);
         });
-        assert!(s.save_pending);
+        assert!(s.pending.is_pending());
         assert_eq!(store.settings_saves(), saves_before, "not flushed mid-hold");
         let due = s.deadline().expect("repeat deadline");
         with_cx(&t, PW, &mut redraw, |cx| {
@@ -350,7 +322,7 @@ mod tests {
         with_cx(&t, PW, &mut redraw, |cx| {
             s.on_gesture(Gesture::End(p), cx);
         });
-        assert!(!s.save_pending);
+        assert!(!s.pending.is_pending());
         assert_eq!(store.settings_saves(), saves_before + 1);
         assert_eq!(store.settings().typography.size_pt, before_size + 3.0);
 

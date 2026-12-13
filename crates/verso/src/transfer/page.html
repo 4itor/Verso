@@ -569,6 +569,45 @@ footer a { color: inherit; }
         <button type="submit" class="primary" id="sync-save" data-i18n="web-save">Save</button>
         <p class="settings-hint" data-i18n="web-sync-password-hint">Only a hash of the password is kept on this {{DEVICE}}, and it is never shown again: leave the password empty to keep the saved one. This page isn’t encrypted, so others on the network could read the login: enter it only on a network you trust.</p>
       </form>
+
+      <h2 class="settings-title" data-i18n="web-settings-catalogs">Catalogs</h2>
+      <p id="catalog-readonly" class="readonly-note" hidden></p>
+      <div id="catalog-notices" class="notices" aria-live="polite"></div>
+      <div class="settings-card">
+        <div id="catalog-list"></div>
+        <div class="key-form" id="catalog-add-row">
+          <button type="button" class="primary" id="catalog-add" data-i18n="web-catalog-add">Add catalogue</button>
+        </div>
+        <form id="catalog-form" class="settings-group" hidden>
+          <div class="login-field">
+            <label class="settings-label" for="catalog-preset" data-i18n="web-catalog-preset">Preset</label>
+            <select id="catalog-preset"></select>
+          </div>
+          <div class="login-field">
+            <label class="settings-label" for="catalog-name" data-i18n="web-catalog-name">Name</label>
+            <input type="text" id="catalog-name" autocomplete="off" spellcheck="false" autocapitalize="off">
+          </div>
+          <div class="login-field">
+            <label class="settings-label" for="catalog-address" data-i18n="web-catalog-address">Address</label>
+            <input type="text" id="catalog-address" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off">
+            <p id="catalog-address-hint" class="settings-hint" hidden></p>
+          </div>
+          <div class="login-field">
+            <label class="settings-label" for="catalog-username" data-i18n="web-catalog-username">Username</label>
+            <input type="text" id="catalog-username" autocomplete="username" spellcheck="false" autocapitalize="off">
+          </div>
+          <div class="login-field">
+            <label class="settings-label" for="catalog-password" data-i18n="web-catalog-password">Password</label>
+            <input type="password" id="catalog-password" autocomplete="new-password">
+          </div>
+          <div class="key-form">
+            <button type="submit" class="primary" id="catalog-save" data-i18n="web-catalog-save">Save catalogue</button>
+            <button type="button" id="catalog-remove" data-i18n="web-catalog-remove" hidden>Remove</button>
+            <button type="button" id="catalog-cancel" data-i18n="web-cancel">Cancel</button>
+          </div>
+          <p class="settings-hint" data-i18n="web-catalog-password-hint">The password is never shown again: leave it empty to keep the saved one. This page isn’t encrypted, so others on the network could read the login: enter it only on a network you trust.</p>
+        </form>
+      </div>
     </section>
   </main>
 </div>
@@ -631,6 +670,9 @@ footer a { color: inherit; }
 </template>
 <template id="icon-rename">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg>
+</template>
+<template id="icon-edit">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
 </template>
 <template id="icon-move">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/><path d="M10 13h6"/><path d="M13 10l3 3-3 3"/></svg>
@@ -768,6 +810,7 @@ async function loadStatus() {
 const messages = {
   wrong: tr("web-login-wrong"),
   "new-code": tr("web-login-new-code"),
+  locked: tr("web-login-locked"),
   busy: tr("web-login-busy"),
 };
 
@@ -785,13 +828,14 @@ async function signIn(code, retries = 2) {
       if (await loadStatus()) await Promise.all([loadBooks(), loadDictionaries()]);
       return;
     }
-    if (response.status === 429 && retries > 0) {
+    const error = (await response.json().catch(() => ({}))).error;
+    if (response.status === 429 && error !== "locked" && retries > 0) {
       const wait = 1000 * (Number(response.headers.get("Retry-After")) || 1);
       await new Promise((resolve) => setTimeout(resolve, wait));
       return await signIn(code, retries - 1);
     }
     let reason = "busy";
-    if (response.status === 401) reason = (await response.json().catch(() => ({}))).error;
+    if (response.status === 401 || error === "locked") reason = error;
     show("signin");
     $("error").textContent = messages[reason] || messages.wrong;
     $("code").select();
@@ -838,6 +882,7 @@ function select(name) {
   if (!$("app").hidden && name === "settings") {
     loadTranslate().catch(() => {});
     loadSync().catch(() => {});
+    loadCatalogs().catch(() => {});
   }
 }
 select("books");
@@ -2958,6 +3003,9 @@ $("sync-form").addEventListener("submit", async (ev) => {
   else if (!syncData.has_password) {
     addSyncNotice(tr("web-sync-enter-password"), true);
     return;
+  } else if (payload.address !== syncData.address) {
+    addSyncNotice(tr("web-sync-address-needs-password"), true);
+    return;
   }
   $("sync-save").disabled = true;
   try {
@@ -2984,6 +3032,244 @@ $("sync-form").addEventListener("submit", async (ev) => {
   }
 });
 
+// ---- Settings tab: Catalogs ----
+
+let catalogData = { catalogs: [], presets: [], max: 50, restart: false };
+// The catalogue being edited's id, or null while adding one.
+let editingCatalog = null;
+
+function addCatalogNotice(text, isError) {
+  addNoticeTo("catalog-notices", text, isError);
+}
+
+function catalogPresetName(key) {
+  const preset = catalogData.presets.find((p) => p.key === key);
+  return preset ? preset.name : tr("web-settings-catalogs");
+}
+
+function catalogDisplayName(catalog) {
+  return catalog.name.trim() || catalog.url || catalogPresetName(catalog.preset);
+}
+
+async function loadCatalogs() {
+  const response = await call("/api/catalogs");
+  if (response.status === 401) {
+    show("signin");
+    return;
+  }
+  if (!response.ok) return;
+  catalogData = await response.json();
+  // The catalogue being edited may have been removed on the device.
+  if (editingCatalog && !catalogData.catalogs.some((c) => c.id === editingCatalog)) editingCatalog = null;
+  closeCatalogForm();
+  renderCatalogs();
+}
+
+function renderCatalogs() {
+  const locked = !!catalogData.restart;
+  const note = $("catalog-readonly");
+  note.hidden = !locked;
+  note.replaceChildren(svgIcon("icon-lock"), document.createTextNode(tr("web-catalog-readonly")));
+
+  const list = $("catalog-list");
+  list.replaceChildren();
+  if (catalogData.catalogs.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "settings-hint";
+    empty.textContent = tr("web-catalog-empty");
+    list.appendChild(empty);
+  } else {
+    const ul = document.createElement("ul");
+    ul.className = "book-list";
+    for (const catalog of catalogData.catalogs) {
+      const li = document.createElement("li");
+      li.className = "book-row";
+      const info = document.createElement("div");
+      info.className = "book-info";
+      const title = document.createElement("span");
+      title.className = "book-title";
+      title.textContent = catalogDisplayName(catalog);
+      info.appendChild(title);
+      const meta = document.createElement("div");
+      meta.className = "book-meta";
+      const sub = document.createElement("span");
+      sub.textContent = catalog.url || catalogPresetName(catalog.preset);
+      meta.appendChild(sub);
+      if (!locked) {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "icon-btn";
+        edit.title = tr("web-catalog-edit", { name: catalogDisplayName(catalog) });
+        edit.setAttribute("aria-label", tr("web-catalog-edit", { name: catalogDisplayName(catalog) }));
+        edit.appendChild(svgIcon("icon-edit"));
+        edit.addEventListener("click", () => openCatalogForm(catalog));
+        meta.appendChild(edit);
+      }
+      li.append(info, meta);
+      ul.appendChild(li);
+    }
+    list.appendChild(ul);
+  }
+
+  $("catalog-add").disabled = locked || catalogData.catalogs.length >= catalogData.max;
+  if (!$("catalog-form").hidden) renderCatalogForm();
+}
+
+function renderCatalogPresets(selected) {
+  const select = $("catalog-preset");
+  select.replaceChildren();
+  for (const preset of catalogData.presets) {
+    const option = document.createElement("option");
+    option.value = preset.key;
+    option.textContent = preset.name;
+    option.selected = preset.key === selected;
+    select.appendChild(option);
+  }
+  if (!catalogData.presets.some((p) => p.key === selected)) select.value = "";
+}
+
+function onCatalogPresetChange() {
+  // Like the Kindle's preset picker: a preset fills an address still
+  // untouched — empty, or holding nothing but some preset's pattern —
+  // with its own pattern; a typed address is never overwritten.
+  const preset = catalogData.presets.find((p) => p.key === $("catalog-preset").value);
+  const address = $("catalog-address");
+  const typed = address.value;
+  const untouched =
+    !preset && !typed.trim()
+      ? false
+      : !typed.trim() || catalogData.presets.some((p) => p.pattern && p.pattern === typed);
+  if (preset && untouched) address.value = preset.pattern || "";
+  renderCatalogAddressHint();
+}
+
+function renderCatalogAddressHint() {
+  const hint = $("catalog-address-hint");
+  const address = $("catalog-address").value;
+  const preset = catalogData.presets.find((p) => p.key === $("catalog-preset").value);
+  const untouched = !address.trim() || (preset && preset.placeholder.endsWith(address.trim()));
+  if (isPlainHttp(address) && ($("catalog-password").value || editingHasPassword())) {
+    hint.textContent = tr("web-catalog-http-hint");
+  } else if (untouched && preset && preset.placeholder && preset.placeholder !== preset.pattern) {
+    hint.textContent = preset.placeholder;
+  } else {
+    hint.textContent = "";
+  }
+  hint.hidden = !hint.textContent;
+}
+
+function editingHasPassword() {
+  if (!editingCatalog) return false;
+  const catalog = catalogData.catalogs.find((c) => c.id === editingCatalog);
+  return !!(catalog && catalog.has_password);
+}
+
+function renderCatalogForm() {
+  const locked = !!catalogData.restart;
+  for (const id of ["catalog-preset", "catalog-name", "catalog-address", "catalog-username", "catalog-password", "catalog-save", "catalog-cancel"]) {
+    $(id).disabled = locked;
+  }
+  $("catalog-remove").hidden = !editingCatalog;
+  $("catalog-remove").disabled = locked;
+  $("catalog-save").textContent = tr(editingCatalog ? "web-save" : "web-catalog-add");
+  $("catalog-password").placeholder = editingHasPassword() ? tr("web-catalog-password-placeholder") : "";
+  renderCatalogAddressHint();
+}
+
+function openCatalogForm(catalog) {
+  editingCatalog = catalog ? catalog.id : null;
+  renderCatalogPresets(catalog ? catalog.preset : "");
+  $("catalog-name").value = catalog ? catalog.name : "";
+  $("catalog-address").value = catalog ? catalog.url : "";
+  $("catalog-username").value = catalog ? catalog.username : "";
+  $("catalog-password").value = "";
+  $("catalog-form").hidden = false;
+  $("catalog-add-row").hidden = true;
+  renderCatalogForm();
+  $("catalog-name").focus();
+}
+
+function closeCatalogForm() {
+  editingCatalog = null;
+  $("catalog-form").hidden = true;
+  $("catalog-add-row").hidden = false;
+}
+
+$("catalog-add").addEventListener("click", () => openCatalogForm(null));
+$("catalog-address").addEventListener("input", renderCatalogAddressHint);
+$("catalog-password").addEventListener("input", renderCatalogAddressHint);
+$("catalog-preset").addEventListener("change", onCatalogPresetChange);
+$("catalog-cancel").addEventListener("click", closeCatalogForm);
+$("catalog-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const payload = {
+    name: $("catalog-name").value.trim(),
+    url: $("catalog-address").value.trim(),
+    username: $("catalog-username").value.trim(),
+    preset: $("catalog-preset").value,
+  };
+  if (editingCatalog) payload.id = editingCatalog;
+  const password = $("catalog-password").value;
+  if (password) payload.password = password;
+  const wasAdding = !editingCatalog;
+  $("catalog-save").disabled = true;
+  try {
+    const response = await call("/api/catalogs", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (response.status === 401) {
+      show("signin");
+      return;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      addCatalogNotice(data.error || tr("web-catalog-save-failed"), true);
+      if (data.restart) loadStatus().catch(() => {});
+      return;
+    }
+    catalogData = data;
+    closeCatalogForm();
+    renderCatalogs();
+    addCatalogNotice(
+      wasAdding
+        ? tr("web-catalog-saved", { name: payload.name || payload.url || catalogPresetName(payload.preset) })
+        : tr("web-catalog-save-edited"),
+      false,
+    );
+  } finally {
+    $("catalog-save").disabled = !!catalogData.restart;
+  }
+});
+$("catalog-remove").addEventListener("click", async () => {
+  if (!editingCatalog) return;
+  const catalog = catalogData.catalogs.find((c) => c.id === editingCatalog);
+  if (!catalog) return;
+  const name = catalogDisplayName(catalog);
+  if (!(await ask(tr("web-confirm-delete-title", { name }), tr("web-catalog-confirm-delete"), tr("web-catalog-remove"), true))) return;
+  $("catalog-remove").disabled = true;
+  try {
+    const response = await call("/api/catalogs?id=" + encodeURIComponent(catalog.id), { method: "DELETE" });
+    if (response.status === 401) {
+      show("signin");
+      return;
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      addCatalogNotice(data.error || tr("web-catalog-delete-failed"), true);
+      if (data.restart) loadStatus().catch(() => {});
+      return;
+    }
+    catalogData = data;
+    closeCatalogForm();
+    renderCatalogs();
+    addCatalogNotice(tr("web-deleted-item", { name }), false);
+  } finally {
+    $("catalog-remove").disabled = !!catalogData.restart;
+  }
+});
+
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !$("app").hidden) {
     loadStatus().then((ok) => {
@@ -2995,6 +3281,7 @@ document.addEventListener("visibilitychange", () => {
       if (activeTab === "settings") {
         loadTranslate().catch(() => {});
         loadSync().catch(() => {});
+        loadCatalogs().catch(() => {});
       }
     }).catch(() => {});
   }

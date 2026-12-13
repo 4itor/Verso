@@ -6,7 +6,7 @@
 //! in the panel's channel order (`RGBA`/`RGB32` or `BGRA`/`BGR32`).
 
 use crate::geom::Rect;
-use crate::gfx::{Canvas, RotateScratch};
+use crate::gfx::{Canvas, ColorMode, RotateScratch};
 use crate::platform::{FrameCheck, Orientation};
 
 /// Panel rows `Writer::check` compares: enough to notice a status bar.
@@ -96,11 +96,20 @@ pub struct Writer {
     layout: Layout,
     /// The landscape transpose's bands, kept between frames.
     scratch: RotateScratch,
+    /// `check`'s canvas pixels of one strip and the panel row they make,
+    /// kept between checks.
+    strip: Canvas,
+    expected: Vec<u8>,
 }
 
 impl Writer {
     pub fn new(layout: Layout) -> Self {
-        Self { layout, scratch: RotateScratch::default() }
+        Self {
+            layout,
+            scratch: RotateScratch::default(),
+            strip: Canvas::with_mode(1, 1, ColorMode::Gray8),
+            expected: Vec::new(),
+        }
     }
 
     pub fn inverted(&self) -> bool {
@@ -158,7 +167,7 @@ impl Writer {
         // shows, cropped, held in the same orientation.
         let row_bytes = l.width as usize * l.format.bytes();
         let one_row = Layout { stride: row_bytes, origin: (0, 0), height: 1, ..l };
-        let mut expected = vec![0u8; row_bytes];
+        self.expected.resize(row_bytes, 0);
         let mut check = FrameCheck { strips: 0, changed: 0, rows: (0, 0) };
         let (cw, ch) = (canvas.width() as i32, canvas.height() as i32);
         for i in 0..CHECK_STRIPS.min(l.height) {
@@ -167,13 +176,14 @@ impl Writer {
             if rect.intersect(&canvas.bounds()) != Some(rect) {
                 continue;
             }
-            let part = canvas.crop(rect);
-            if Self::write_in(one_row, &mut self.scratch, &part, part.bounds(), orientation, &mut expected).is_none() {
+            canvas.crop_into(rect, &mut self.strip);
+            let (strip, expected) = (&self.strip, &mut self.expected);
+            if Self::write_in(one_row, &mut self.scratch, strip, strip.bounds(), orientation, expected).is_none() {
                 continue;
             }
             let start = (l.origin.1 as usize + row as usize) * l.stride + l.origin.0 as usize * l.format.bytes();
             check.strips += 1;
-            if fb[start..start + row_bytes] != expected[..] {
+            if fb[start..start + row_bytes] != self.expected[..] {
                 check.rows = (if check.changed == 0 { row } else { check.rows.0 }, row);
                 check.changed += 1;
             }

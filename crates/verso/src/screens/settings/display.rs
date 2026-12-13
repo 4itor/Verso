@@ -1,7 +1,8 @@
 //! Settings → Display: orientation (the rotation picker, and Auto-rotate's
 //! four modes on Kindles with a motion sensor), the link to Full refresh, Page turn animation
-//! (on Kindles whose display can), and the Interface
+//! (on Kindles whose display can), Font's own hinting, and the Interface
 //! (font, Dark mode, Top Drawer) and Sleep screen pages.
+use crate::document::FontHinting;
 use crate::geom::{Point, Rect};
 use crate::gfx::{HAlign, TextRenderer};
 use crate::i18n::{self, L10n};
@@ -10,12 +11,13 @@ use crate::screens::format;
 use crate::screens::{Action, EventCx, RelayoutState, Screen};
 use crate::store::{AutoRotate, Settings, Store};
 use crate::ui::gesture::Gesture;
-use crate::ui::theme::{INK2, PAPER, Theme};
+use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{List, ListEvent, Pager, PagerEvent, RotationPicker, Row as ListRow, TopBar, rotation_picker};
+use crate::ui::widgets::{RotationPicker, Row as ListRow, rotation_picker};
 
 use super::layout::{LABEL_MM, NOTE_GAP_MM};
 use super::model::{Page, Row, RowEvent, RowId, Section};
+use super::picker::{ChecklistEvent, PagedChecklist};
 use super::{Env, PageId, SettingsScreen, join, save};
 
 pub(super) fn summary(s: &Settings, store: &Store) -> String {
@@ -107,6 +109,11 @@ impl Page for DisplayPage {
                     .keywords(l10n.keywords("display-kw-animation")),
             );
         }
+        refresh.push(
+            Row::switch("hinting", l10n.t("display-hinting"), s.font_hinting == FontHinting::FontsOwn)
+                .note(l10n.t("display-hinting-note"))
+                .keywords(l10n.keywords("display-kw-hinting")),
+        );
         vec![
             Section::new(orientation),
             Section::new(refresh),
@@ -122,6 +129,11 @@ impl Page for DisplayPage {
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
         let store = &self.env.store;
         match (id, event) {
+            ("hinting", RowEvent::Switch(on)) => {
+                save(store, cx, "settings-what-font-hinting", |s| {
+                    s.font_hinting = if on { FontHinting::FontsOwn } else { FontHinting::Automatic }
+                });
+            }
             ("page_animation", RowEvent::Switch(on)) => {
                 save(store, cx, "settings-what-page-animation", |s| s.page_animation = on);
             }
@@ -186,18 +198,13 @@ impl Page for DisplayPage {
 
 pub(super) struct LanguageScreen {
     env: Env,
-    screen: Rect,
-    top: TopBar,
-    list: List,
-    pager: Pager,
+    picker: PagedChecklist,
 }
 
 impl LanguageScreen {
     pub(super) fn new(t: &Theme, screen: Rect, env: Env) -> Self {
-        let mut top = TopBar::new(PageId::Language.title(env.store.l10n()), true);
-        top.show_battery = true;
-        top.place(screen, t);
-        let mut this = Self { env, screen, top, list: List::new(Vec::new()), pager: Pager::new(1) };
+        let title = PageId::Language.title(env.store.l10n());
+        let mut this = Self { env, picker: PagedChecklist::new(title, t, screen) };
         this.reload(t);
         this
     }
@@ -211,18 +218,7 @@ impl LanguageScreen {
                 if loc.code() == current { row.check() } else { row }
             })
             .collect();
-        let page = self.list.page;
-        self.list = List::new(rows);
-        self.list.page = page;
-        let below = self.screen.split_top(t.top_bar).1;
-        let pager_h = t.button_h + t.margin;
-        let (list_rect, pager_rect) = (
-            Rect { h: below.h - pager_h, ..below },
-            Rect::new(below.x + t.margin, below.bottom() - pager_h, below.w - 2 * t.margin, t.button_h),
-        );
-        self.list.place(list_rect, t.row, t.margin);
-        self.pager.place(pager_rect, t);
-        self.pager.set(self.list.page, self.list.paging().pages());
+        self.picker.set_rows(rows, t);
     }
 }
 
@@ -240,61 +236,32 @@ impl Screen for LanguageScreen {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        cx.fill(self.screen, PAPER);
-        self.top.draw(cx);
-        self.list.draw(cx);
-        if self.list.paging().pages() > 1 {
-            self.pager.draw(cx);
-        }
+        self.picker.draw(cx);
     }
 
     /// Page buttons page the list, as the pager's arrows do.
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
-        if let Some(p) = self.pager.on_key(key) {
-            self.list.page = p;
-            cx.redraw();
-        }
+        self.picker.on_key(key, cx);
         Action::None
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        if self.top.on_gesture(&g) {
-            return Action::Pop;
-        }
-        if self.list.paging().pages() > 1
-            && let Some(PagerEvent::Changed(p)) = self.pager.on_gesture(&g)
-        {
-            self.list.page = p;
-            self.pager.set(p, self.list.paging().pages());
-            cx.redraw();
-            return Action::None;
-        }
-        let before = self.list.visual_state();
-        let event = self.list.on_gesture(&g);
-        if event.is_some() || self.list.visual_state() != before {
-            cx.redraw();
-        }
-        // A swipe on the list turns its page, after the list has let the
-        // touch go so no row stays pressed.
-        if let Gesture::Swipe { dir, from, .. } = g
-            && self.list.rect().contains(from)
-            && let Some(p) = self.pager.on_swipe(dir)
-        {
-            self.list.page = p;
-            cx.redraw();
-            return Action::None;
-        }
-        if let Some(ListEvent::Tapped(i)) = event
-            && let Some(&loc) = i18n::locales().get(i)
-            && loc != cx.l10n
-        {
-            if save(&self.env.store, cx, "settings-what-language", |s| s.set_language(loc.code())) {
-                self.reload(cx.theme);
-                return Action::Language;
+        match self.picker.on_gesture(&g, cx) {
+            ChecklistEvent::Back => Action::Pop,
+            ChecklistEvent::Tapped(i) => {
+                if let Some(&loc) = i18n::locales().get(i)
+                    && loc != cx.l10n
+                {
+                    if save(&self.env.store, cx, "settings-what-language", |s| s.set_language(loc.code())) {
+                        self.reload(cx.theme);
+                        return Action::Language;
+                    }
+                    self.reload(cx.theme);
+                }
+                Action::None
             }
-            self.reload(cx.theme);
+            ChecklistEvent::None => Action::None,
         }
-        Action::None
     }
 }
 

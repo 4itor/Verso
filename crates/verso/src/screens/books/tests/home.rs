@@ -31,7 +31,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         let point = books.home_view.continue_rect.center();
         books.on_gesture(Gesture::Down(point), cx);
         books.pending_home = Some(Summary::default());
-        books.pending = Some(Snapshot { index: index.clone(), ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.home_view.continue_id.as_deref(), Some("5"));
         books.on_gesture(Gesture::LongPress(point), cx);
@@ -44,7 +44,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         books.apply_pending(cx);
         assert!(books.pending_home.is_some());
         books.overlay = None;
-        books.apply_pending(cx);
+        assert!(books.apply_pending(cx));
         assert!(books.books.is_empty() && books.home_view.continue_id.is_none());
         assert!(books.pending.is_some());
         assert!(!books.browsing_ready && books.states.is_empty());
@@ -697,7 +697,7 @@ fn changing_library_folders_shows_scanning_on_home_library_card_until_new_scan_f
 
     // 2. With browsing_ready and existing counts > 0, adding a second folder
     // still shows "Scanning…" on both subtitle and fallback until the pass finishes.
-    books.index = index;
+    books.index = Arc::new(index);
     books.roots = old_roots.clone();
     books.scanned = Some(old_roots.clone());
     books.browsing_ready = true;
@@ -721,6 +721,31 @@ fn changing_library_folders_shows_scanning_on_home_library_card_until_new_scan_f
     assert_eq!(books.library_card_fallback(), "9 books");
 
     drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn home_notice_for_an_update_from_a_file_reads_differently() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("home-notice-file")?;
+    let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+    let mut books =
+        Books::with_library(&t, screen, Rc::new(Worker::stub()), store.clone(), Some(LibraryWorker::stub()));
+    let file = crate::screens::update::sample_file(&[], &[], &[]);
+    let offer = file.found.update.as_ref().unwrap().offer.clone();
+    let mut notice_pixels = |file: Option<Arc<crate::update::FileOffer>>| {
+        books.notice = Some((offer.clone(), file));
+        let (mut canvas, mut text, mut icons) = renderers(1272, 1696);
+        books.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut Vec::new()));
+        let r = books.home_view.notice_rect;
+        let gray = canvas.gray_data();
+        (r.y..r.bottom())
+            .flat_map(|y| (r.x..r.right()).map(move |x| gray[y as usize * 1272 + x as usize]))
+            .collect::<Vec<_>>()
+    };
+    let online = notice_pixels(None);
+    assert!(online.iter().any(|&p| p < PAPER), "the notice draws");
+    assert_ne!(notice_pixels(Some(file)), online, "from a file it says so");
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

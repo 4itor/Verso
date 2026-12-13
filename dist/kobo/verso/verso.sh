@@ -155,15 +155,48 @@ find_product() {
     export PRODUCT PLATFORM
 }
 
-# Bluetooth off, then Nickel and its companions stopped. Nickel's own DHCP
-# daemon goes too, so Verso can run its own. The flag is set before acting,
-# so an interruption can't skip bringing Nickel back.
+# proc_field PID FIELD: a field of /proc/PID/status ("State", "SigIgn").
+proc_field() {
+    sed -n "s/^$2:[[:space:]]*//p" "${SYS}/proc/$1/status" 2>/dev/null
+}
+
+# term_ignored PID: the process ignores SIGTERM (bit 15 of SigIgn), as every
+# Nickel restarted by Verso 0.5.1 and older did: their restore ignored TERM
+# and the processes it started inherited that. Only a restart cleared it.
+term_ignored() {
+    [ -n "$1" ] || return 1
+    ign="$(proc_field "$1" SigIgn)"
+    low="${ign#"${ign%????????}"}"
+    case "${low}" in '' | *[!0-9a-fA-F]*) return 1 ;; esac
+    [ $((0x${low} & 0x4000)) -ne 0 ]
+}
+
+# kill_term_ignorers NAME...: SIGKILL for the processes of each NAME that
+# ignore SIGTERM, which the TERM before can't have stopped. Only for what the
+# launcher itself starts again: other processes may ignore TERM by design.
+kill_term_ignorers() {
+    for name in "$@"; do
+        for pid in $(pidof "${name}" 2>/dev/null); do
+            if term_ignored "${pid}"; then
+                log "${name} (${pid}) ignores SIGTERM; stopping it with SIGKILL"
+                killall -q -KILL "${name}"
+                break
+            fi
+        done
+    done
+}
+
+# Bluetooth off, then Nickel and its companions stopped, all in one go as
+# KOReader does. Nickel's own DHCP daemon goes too, so Verso can run its own.
+# The flag is set before acting, so an interruption can't skip bringing
+# Nickel back.
 stop_nickel() {
     log "stopping Nickel"
     if grep -q '^sdio_bt_pwr ' "${SYS}/proc/modules" 2>/dev/null; then
         rmmod sdio_bt_pwr
     fi
-    # Nickel's database is safer with the disks flushed.
+    # Nickel's database is safer with the disks flushed. A SIGKILL below
+    # comes after this too; SQLite's journal covers a write it interrupts.
     sync
     NICKEL_STOPPED=yes
     more=""
@@ -171,16 +204,24 @@ stop_nickel() {
     # shellcheck disable=SC2086 # more holds names
     killall -q -TERM nickel hindenburg sickel fickel strickel fontickel adobehost foxitpdf iink \
         dhcpcd-dbus dhcpcd bluealsa bluetoothd fmon nanoclock.lua memorylogger QtWebEngineProcess ${more}
+    # What an older restore started can't be stopped with TERM. Without this,
+    # Verso never starts again until a restart, and KOReader draws over a live
+    # Nickel (it stops waiting after 4 s).
+    kill_term_ignorers nickel hindenburg fmon
     n=0
     while pidof nickel >/dev/null 2>&1; do
         if [ "${n}" -ge 16 ]; then
-            log "Nickel is still running after 4 s; not starting Verso"
+            pid="$(pidof nickel 2>/dev/null)"
+            pid="${pid%% *}"
+            log "Nickel is still running after 4 s; not starting Verso (pid ${pid:-unknown}, state $(proc_field "${pid}" State), SigIgn $(proc_field "${pid}" SigIgn))"
+            log "its companions were sent SIGTERM too (hindenburg, dhcpcd, fmon and the rest)"
             NICKEL_STOPPED=no
             return 1
         fi
         usleep 250000 2>/dev/null || sleep 1
         n=$((n + 1))
     done
+    log "Nickel stopped after $((n * 250)) ms"
     rm -f "${HARDWARE_FIFO}"
 }
 
@@ -289,6 +330,9 @@ start_nickel() {
     fi
     log "starting Nickel"
     (
+        # restore() ignores these, and ignored signals are inherited: Nickel
+        # and the rest started here would never stop on SIGTERM.
+        trap - INT TERM HUP
         cd / || exit 1
         unset VERSO_LAUNCHER_PID VERSO_LAUNCHER_PROTOCOL VERSO_STARTED_MARKER
         # Nickel shows an "unrecognized FS" popup for an SD card it didn't

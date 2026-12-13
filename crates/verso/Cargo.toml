@@ -50,6 +50,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-normalization = { workspace = true }
 caseless = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
+# Percent-encoding for OPDS hrefs and search queries (already brought in by ureq;
+# named here so the OPDS resolver doesn't need the `url` crate's IDNA tables).
+percent-encoding = "2"
 verso-update = { path = "../verso-update", default-features = false }
 # Text files without a BOM or valid UTF-8: Mozilla's detector guesses the
 # legacy encoding (windows-1251, KOI8-R, …) and encoding_rs decodes it.
@@ -76,6 +79,8 @@ unic-langid = "0.9.6"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Tests sign release zips with a key made for the run.
+minisign = "0.11"
 # Tests write small word-form packs with the builder.
 verso-wordforms = { path = "../verso-wordforms", features = ["build"] }
 # Tests build dictionary packs with the builder.

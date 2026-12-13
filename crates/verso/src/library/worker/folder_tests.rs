@@ -246,7 +246,9 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
     // Drain the initial empty snapshot so the next `take()` comes from `add_book`.
     let _ = a.take();
 
-    let epub = library.join("added.epub");
+    // Into a new folder: Home's Library card counts it as well as the book.
+    std::fs::create_dir_all(library.join("New"))?;
+    let epub = library.join("New/added.epub");
     let unscanned = library.join("unscanned.epub");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
     std::fs::copy(&fixture, &epub)?;
@@ -282,6 +284,21 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
     assert_eq!(snapshot.index.books.len(), 1);
     assert_eq!(snapshot.index.books[0].id, added.id);
     assert!(!snapshot.index.books.iter().any(|book| book.path == unscanned));
+    // Home after the add is what a full rebuild gives.
+    let (home, opened) = (store.home_summary().unwrap(), store.opened());
+    assert_eq!((home.library_root_count, home.library_folders, home.library_books), (1, 1, 1));
+    assert_eq!(home.shelf(1)[0].book.id, added.id);
+    store.rebuild_home_summary(&snapshot.index)?;
+    assert_eq!((Some(home), opened), (store.home_summary(), store.opened()));
+
+    // Adding an empty folder through apply_sync updates Home's folder count without scanning.
+    let empty = library.join("Empty");
+    std::fs::create_dir_all(&empty)?;
+    b.apply_sync(vec![PathChange::AddEmpty(empty)]);
+    let snapshot = a.take().expect("AddEmpty publishes the updated index");
+    assert!(!snapshot.index.books.iter().any(|book| book.path == unscanned));
+    let home = store.home_summary().unwrap();
+    assert_eq!((home.library_root_count, home.library_folders, home.library_books), (1, 2, 1));
     Ok(())
 }
 
@@ -482,5 +499,135 @@ fn set_stretch_covers_regenerates_thumbnails_and_replaces_old_files() -> Result<
     let stretch_key = wait_key(true);
     assert_ne!(fit_key, stretch_key);
     assert!(!store.cover_path(&fit_key).exists(), "old unstretched cover removed");
+    Ok(())
+}
+
+#[test]
+fn added_book_gets_cover_without_full_pass_or_orphan_sweep_and_updates_home() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("library");
+    std::fs::create_dir_all(&root)?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(fixtures.join("library2.epub"), root.join("existing.epub"))?;
+    let store = Store::at(dir.path().join("data"));
+    let worker = Worker::new(store.clone(), vec![root.clone()], Waker::new(|| {}));
+
+    let wait_idle = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = worker.take_status()
+                && !status.working
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline, "worker never became idle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_idle();
+    let existing = worker.current().books[0].clone();
+    let Cover::Ready(existing_key) = existing.cover else {
+        panic!("expected ready cover for existing book");
+    };
+    assert!(store.cover_path(&existing_key).exists());
+
+    // Plant an orphan thumbnail and delete the existing book's cached file:
+    // a full cover pass would sweep the orphan and regenerate the existing book.
+    let orphan = covers::in_shard(store.cover_path("deadbeef0000"));
+    std::fs::write(&orphan, b"orphan")?;
+    std::fs::remove_file(store.cover_path(&existing_key))?;
+
+    let added_path = root.join("added.epub");
+    std::fs::copy(fixtures.join("library3.epub"), &added_path)?;
+    let added = worker
+        .add_book(Book {
+            path: added_path.clone(),
+            id: String::new(),
+            annotation_id: String::new(),
+            legacy_id: crate::store::book_id(&added_path)?,
+            fingerprint: fingerprint_for_test(&added_path)?,
+            fingerprint_attempted: true,
+            stamp: stamp(&std::fs::metadata(&added_path)?)?,
+            metadata: read_metadata(&added_path)?,
+            error: None,
+            cover: Cover::Pending,
+            available: true,
+            metadata_pending: false,
+        })
+        .expect("book inserted");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let added_key = loop {
+        let index = worker.current();
+        if let Some(book) = index.books.iter().find(|b| b.id == added.id)
+            && let Cover::Ready(k) = &book.cover
+            && store.home_summary().is_some_and(|h| {
+                h.books.iter().any(|e| e.book.id == added.id && matches!(&e.book.cover, Cover::Ready(hk) if hk == k))
+            })
+        {
+            break k.clone();
+        }
+        assert!(Instant::now() < deadline, "added book cover never reached index and Home");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    wait_idle();
+    assert!(store.cover_path(&added_key).exists(), "added book thumbnail was written");
+    assert!(orphan.exists(), "pending cover pass must not run sweep_orphans");
+    assert!(!store.cover_path(&existing_key).exists(), "pending cover pass must not run a full cover pass");
+    Ok(())
+}
+
+#[test]
+fn replaced_book_removes_old_cover_and_keeps_new_cover() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("library");
+    std::fs::create_dir_all(&root)?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let path = root.join("book.epub");
+    std::fs::copy(fixtures.join("library2.epub"), &path)?;
+    let store = Store::at(dir.path().join("data"));
+    let worker = Worker::new(store.clone(), vec![root], Waker::new(|| {}));
+
+    let wait_ready = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(book) = worker.current().books.first()
+                && let Cover::Ready(k) = &book.cover
+                && store.cover_path(k).exists()
+            {
+                return k.clone();
+            }
+            assert!(Instant::now() < deadline, "cover never became ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let old_key = wait_ready();
+
+    // Replace the file at the same path with a different book (new stamp/key).
+    std::fs::copy(fixtures.join("library3.epub"), &path)?;
+    let replacement = Book {
+        path: path.clone(),
+        id: String::new(),
+        annotation_id: String::new(),
+        legacy_id: crate::store::book_id(&path)?,
+        fingerprint: fingerprint_for_test(&path)?,
+        fingerprint_attempted: true,
+        stamp: stamp(&std::fs::metadata(&path)?)?,
+        metadata: read_metadata(&path)?,
+        error: None,
+        cover: Cover::Pending,
+        available: true,
+        metadata_pending: false,
+    };
+    worker.add_book(replacement.clone()).expect("replacement inserted");
+    assert!(!store.cover_path(&old_key).exists(), "replaced book's old cover must be removed");
+
+    let new_key = wait_ready();
+    assert_ne!(old_key, new_key);
+    assert!(store.cover_path(&new_key).exists(), "new book's cover must exist");
+
+    // Re-adding the same book with the same key keeps its cover on disk.
+    worker.add_book(replacement).expect("same book re-inserted");
+    assert!(store.cover_path(&new_key).exists(), "re-added book with unchanged key keeps its cover");
     Ok(())
 }

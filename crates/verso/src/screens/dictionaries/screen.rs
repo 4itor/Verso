@@ -100,7 +100,140 @@ impl Screen for Dictionaries {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
+        let Some(editor) = &mut self.editor else { return false };
+        match input {
+            TextInput::Submit => self.save_editor(cx),
+            TextInput::Dismiss => {
+                editor.keyboard.visible = false;
+                editor.input.focused = false;
+            }
+            _ => {
+                editor.input.edit(input);
+            }
+        }
         cx.redraw();
+        true
+    }
+    fn busy(&self) -> bool {
+        self.pending
+    }
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if self.returning {
+            self.returning = false;
+            self.catalog(false);
+            self.layout(cx.theme);
+        }
+        if let Some(reply) = self.worker.receive()
+            && reply.id == self.request
+        {
+            // The delete's reply, or a newer request's reply that reached it
+            // in the worker's order, ends the deleting state. A successful
+            // delete then leaves the dictionary's page for its set's list.
+            let after_delete = self.delete_request.is_some_and(|delete| reply.id >= delete);
+            let deleted = after_delete && self.deleting.is_some() && reply.change_error.is_none();
+            if after_delete {
+                self.deleting = None;
+                self.delete_request = None;
+            }
+            self.pending = false;
+            self.sets = reply.sets;
+            self.unprepared = reply.unprepared;
+            // The worker applied the active set to the found dictionaries;
+            // missing ones take their saved place and state.
+            self.dictionaries = reply.dictionaries.into_iter().map(Item::Found).collect();
+            if let Some(set) = self.sets.iter().find(|s| s.id == reply.active_set) {
+                self.dictionaries.extend(reply.missing.into_iter().map(|id| Item::Missing {
+                    disabled: set.dictionaries.iter().find(|p| p.id == id).is_none_or(|p| p.disabled),
+                    id,
+                }));
+                self.order_items(&reply.active_set);
+            }
+            self.sources = reply.sources;
+            self.warnings = reply.warnings;
+            // Only catalog replies list word forms; a lookup reply never reaches here.
+            self.word_forms = reply.word_forms;
+            self.offer = wants_russian_forms(&self.sets, &self.word_forms)
+                .then(|| self.store.updates().offer(RUSSIAN_FORMS))
+                .flatten();
+            if let Some(error) = reply.change_error {
+                cx.toast(error, None);
+            }
+            if let Some(error) = reply.save_error {
+                cx.toast(cx.l10n.fmt("dicts-save-prefs-error", &[("error", error.text(cx.l10n).into())]), None);
+            }
+            if deleted && let View::Dictionary(set, _) = &self.view {
+                self.view = View::Set(set.clone());
+                self.list.page = 0;
+            }
+            // A post-delete reply may find the dictionary gone without the
+            // delete's own reply having landed; that is the delete finishing,
+            // not a disappearance to announce.
+            let quiet = after_delete && self.dictionary_index().is_none();
+            self.settle_view(cx, quiet);
+            self.layout(cx.theme);
+            cx.redraw();
+        }
+    }
+    fn on_quit(&mut self) -> anyhow::Result<()> {
+        // The app exits next and the worker with it, so an edit still queued
+        // behind a pack install or scan keeps the app open until it's saved.
+        match self.worker.flush_within(FLUSH_WAIT)? {
+            Flushed::Saved => Ok(()),
+            Flushed::StillSaving => Err(anyhow::anyhow!(self.store.l10n().t("exit-dictionary-busy"))),
+        }
+    }
+}
+
+impl Dictionaries {
+    /// What shows pressed or open: the install, details and confirm
+    /// sheets, the editor and its keyboard, the back arrow, the toolbar,
+    /// the footer buttons, the pager and the list.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        Option<[bool; 3]>,
+        Option<(bool, (usize, usize, bool, bool, bool), bool)>,
+        Option<([bool; 3], bool)>,
+        Option<(bool, (Rect, (bool, usize, bool, u8, Option<usize>)), bool, bool)>,
+        bool,
+        Vec<bool>,
+        bool,
+        bool,
+        (usize, usize, bool, bool, bool),
+        (usize, Option<usize>, bool),
+    ) {
+        (
+            self.install.as_ref().map(|s| s.visual_state()),
+            self.details.as_ref().map(|d| d.visual_state()),
+            self.confirm.as_ref().map(|c| c.visual_state()),
+            self.editor.as_ref().map(|e| {
+                (
+                    e.input.focused,
+                    (e.keyboard.rect(), e.keyboard.visual_state()),
+                    e.cancel.is_pressed(),
+                    e.save.is_pressed(),
+                )
+            }),
+            self.top.is_pressed(),
+            self.toolbar.iter().map(|b| b.is_pressed()).collect(),
+            self.folders.is_pressed(),
+            self.rescan.is_pressed(),
+            self.pager.visual_state(),
+            self.list.visual_state(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if let Some(install) = &mut self.install {
             match install.on_gesture(&g) {
                 Some(true) => {
@@ -211,83 +344,5 @@ impl Screen for Dictionaries {
             _ => {}
         }
         Action::None
-    }
-    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        let Some(editor) = &mut self.editor else { return false };
-        match input {
-            TextInput::Submit => self.save_editor(cx),
-            TextInput::Dismiss => {
-                editor.keyboard.visible = false;
-                editor.input.focused = false;
-            }
-            _ => {
-                editor.input.edit(input);
-            }
-        }
-        cx.redraw();
-        true
-    }
-    fn busy(&self) -> bool {
-        self.pending
-    }
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if self.returning {
-            self.returning = false;
-            self.catalog(false);
-            self.layout(cx.theme);
-        }
-        if let Some(reply) = self.worker.receive()
-            && reply.id == self.request
-        {
-            // The delete's reply, or a newer request's reply that reached it
-            // in the worker's order, ends the deleting state. A successful
-            // delete then leaves the dictionary's page for its set's list.
-            let after_delete = self.delete_request.is_some_and(|delete| reply.id >= delete);
-            let deleted = after_delete && self.deleting.is_some() && reply.change_error.is_none();
-            if after_delete {
-                self.deleting = None;
-                self.delete_request = None;
-            }
-            self.pending = false;
-            self.sets = reply.sets;
-            self.unprepared = reply.unprepared;
-            // The worker applied the active set to the found dictionaries;
-            // missing ones take their saved place and state.
-            self.dictionaries = reply.dictionaries.into_iter().map(Item::Found).collect();
-            if let Some(set) = self.sets.iter().find(|s| s.id == reply.active_set) {
-                self.dictionaries.extend(reply.missing.into_iter().map(|id| Item::Missing {
-                    disabled: set.dictionaries.iter().find(|p| p.id == id).is_none_or(|p| p.disabled),
-                    id,
-                }));
-                self.order_items(&reply.active_set);
-            }
-            self.sources = reply.sources;
-            self.warnings = reply.warnings;
-            // Only catalog replies list word forms; a lookup reply never reaches here.
-            self.word_forms = reply.word_forms;
-            self.offer = wants_russian_forms(&self.sets, &self.word_forms)
-                .then(|| self.store.updates().offer(RUSSIAN_FORMS))
-                .flatten();
-            if let Some(error) = reply.change_error {
-                cx.toast(error, None);
-            }
-            if let Some(error) = reply.save_error {
-                cx.toast(cx.l10n.fmt("dicts-save-prefs-error", &[("error", error.text(cx.l10n).into())]), None);
-            }
-            if deleted && let View::Dictionary(set, _) = &self.view {
-                self.view = View::Set(set.clone());
-                self.list.page = 0;
-            }
-            // A post-delete reply may find the dictionary gone without the
-            // delete's own reply having landed; that is the delete finishing,
-            // not a disappearance to announce.
-            let quiet = after_delete && self.dictionary_index().is_none();
-            self.settle_view(cx, quiet);
-            self.layout(cx.theme);
-            cx.redraw();
-        }
-    }
-    fn on_quit(&mut self) -> anyhow::Result<()> {
-        self.worker.flush()
     }
 }

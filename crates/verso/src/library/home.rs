@@ -1,6 +1,6 @@
 //! A bounded display cache, never the authoritative reading position.
-use super::Book;
 use super::format::TextFiles;
+use super::{Book, Metadata};
 use crate::store::BookState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -52,39 +52,110 @@ pub struct Entry {
 }
 impl Entry {
     pub fn new(book: &Book, state: &BookState) -> Self {
-        let mut book = book.clone();
-        book.fingerprint.clear();
-        book.metadata.identifier.clear();
-        book.metadata.language.clear();
-        book.metadata.cover = None;
-        book.metadata.series.clear();
-        book.metadata.series_index.clear();
-        book.metadata.author_sort.clear();
-        book.metadata.title_sort.clear();
-        book.metadata.creators.clear();
-        book.metadata.subjects.clear();
-        book.metadata.title = book.metadata.title.chars().take(512).collect();
-        book.metadata.authors = book.metadata.authors.chars().take(512).collect();
-        // Only whether there is one.
-        book.error = book.error.map(|_| String::new());
-        Self { book, status: state.into() }
+        Self::with_status(book, state.into())
     }
+    pub fn with_status(book: &Book, status: Status) -> Self {
+        Self { book: stripped(book), status }
+    }
+    #[cfg(test)]
     pub fn can_resume(&self) -> bool {
+        self.keys().can_resume()
+    }
+    /// Pinned to Home's Recent books row, available, and not hidden or did-not-finish.
+    pub fn is_pinned(&self) -> bool {
+        self.keys().is_pinned()
+    }
+    /// Pinned, or opened, not hidden or did-not-finish, and still in progress (or being re-read): eligible for Recent books.
+    pub fn can_recent(&self) -> bool {
+        self.keys().can_recent()
+    }
+}
+
+/// `book` without its source parsing fields. A struct literal without `..`,
+/// so a new field of `Book` or `Metadata` must be decided here.
+fn stripped(book: &Book) -> Book {
+    let m = &book.metadata;
+    Book {
+        path: book.path.clone(),
+        id: book.id.clone(),
+        annotation_id: book.annotation_id.clone(),
+        legacy_id: book.legacy_id.clone(),
+        fingerprint: String::new(),
+        fingerprint_attempted: book.fingerprint_attempted,
+        stamp: book.stamp.clone(),
+        metadata: Metadata {
+            identifier: String::new(),
+            title: m.title.chars().take(512).collect(),
+            title_sort: String::new(),
+            authors: m.authors.chars().take(512).collect(),
+            language: String::new(),
+            cover: None,
+            synopsis: m.synopsis,
+            series: String::new(),
+            series_index: String::new(),
+            author_sort: String::new(),
+            creators: Vec::new(),
+            subjects: Vec::new(),
+            length: m.length,
+            page_progression: m.page_progression,
+            version: m.version,
+        },
+        // Only whether there is one.
+        error: book.error.as_ref().map(|_| String::new()),
+        cover: book.cover.clone(),
+        available: book.available,
+        metadata_pending: book.metadata_pending,
+    }
+}
+
+/// A Home candidate as selection sees it: a book and its reading status.
+/// The full rebuild selects on borrowed books and builds an [`Entry`] only
+/// for the winners.
+pub(crate) trait Candidate {
+    fn book(&self) -> &Book;
+    fn status(&self) -> &Status;
+    fn keys(&self) -> Keys<'_> {
+        Keys { book: self.book(), status: self.status() }
+    }
+}
+impl Candidate for Entry {
+    fn book(&self) -> &Book {
+        &self.book
+    }
+    fn status(&self) -> &Status {
+        &self.status
+    }
+}
+impl Candidate for (&Book, Status) {
+    fn book(&self) -> &Book {
+        self.0
+    }
+    fn status(&self) -> &Status {
+        &self.1
+    }
+}
+
+/// What selection reads: availability, error, path, stamp, id and status.
+#[derive(Clone, Copy)]
+pub(crate) struct Keys<'a> {
+    book: &'a Book,
+    status: &'a Status,
+}
+impl Keys<'_> {
+    fn can_resume(self) -> bool {
         self.book.available
             && self.status.has_position
             && !self.status.did_not_finish
             && (!self.status.finished || self.status.rereading)
             && !self.status.hidden_from_continue
     }
-    /// Pinned to Home's Recent books row, available, and not hidden or did-not-finish.
-    pub fn is_pinned(&self) -> bool {
+    fn is_pinned(self) -> bool {
         self.book.available
             && self.status.pinned_at > 0
             && !self.status.did_not_finish
             && !self.status.hidden_from_continue
     }
-    /// Pinned, or opened, not hidden or did-not-finish, and still in progress (or being re-read): eligible for Recent books.
-    pub fn can_recent(&self) -> bool {
+    fn can_recent(self) -> bool {
         self.is_pinned()
             || (self.book.available
                 && self.status.last_opened > 0
@@ -93,7 +164,7 @@ impl Entry {
                 && (!self.status.finished || self.status.rereading))
     }
     /// Never opened, readable and not finished or did-not-finish elsewhere.
-    fn can_start(&self) -> bool {
+    fn can_start(self) -> bool {
         self.book.available
             && self.status.last_opened == 0
             && !self.status.has_position
@@ -152,11 +223,11 @@ impl Default for Summary {
 }
 /// The book Continue reading features: the one opened last that can resume.
 /// Pinned books sort first, so it isn't simply the first one.
-fn resume_of(books: &[Entry]) -> Option<&Entry> {
+fn resume_of<T: Candidate>(books: &[T]) -> Option<&T> {
     books
         .iter()
-        .filter(|entry| entry.can_resume())
-        .max_by(|a, b| (a.status.last_opened, &a.book.id).cmp(&(b.status.last_opened, &b.book.id)))
+        .filter(|c| c.keys().can_resume())
+        .max_by(|a, b| (a.status().last_opened, &a.book().id).cmp(&(b.status().last_opened, &b.book().id)))
 }
 impl Summary {
     pub const VERSION: u32 = 7;
@@ -200,41 +271,48 @@ impl Summary {
         if !self.recents(1).is_empty() {
             return Vec::new();
         }
-        self.books.iter().filter(|entry| entry.can_start()).take(limit).collect()
+        self.books.iter().filter(|entry| entry.keys().can_start()).take(limit).collect()
     }
     /// Keeps the recents and the resume book. Without recents it also keeps
     /// never-opened books, so an empty selection means an empty library.
     pub fn select(candidates: impl IntoIterator<Item = Entry>) -> Self {
-        let mut books: Vec<_> = candidates.into_iter().filter(|entry| entry.book.available).collect();
-        // Sort by recent-row priority: pinned books first (by pinned_at), then by last_opened.
-        // Deduplicate on the same order so the newest copy wins.
-        books.sort_by(|a, b| {
-            let a_pin = if a.is_pinned() { a.status.pinned_at } else { 0 };
-            let b_pin = if b.is_pinned() { b.status.pinned_at } else { 0 };
-            (b_pin, b.status.last_opened, &b.book.id).cmp(&(a_pin, a.status.last_opened, &a.book.id))
-        });
-        let mut seen = HashSet::new();
-        books.retain(|entry| seen.insert(entry.book.id.clone()));
-        let resume = resume_of(&books).map(|entry| entry.book.id.clone());
-        let is_resume = |entry: &Entry| Some(&entry.book.id) == resume.as_ref();
-        let (mut books, mut rest): (Vec<_>, Vec<_>) =
-            books.into_iter().partition(|entry| entry.can_recent() || is_resume(entry));
-        let mut recent = 0;
-        books.retain(|entry| {
-            let keep_recent = entry.can_recent() && recent < RECENT_CANDIDATES;
-            recent += usize::from(keep_recent);
-            keep_recent || is_resume(entry)
-        });
-        if books.iter().all(is_resume) {
-            // Newest first, the order pre-layout prepares unopened books in.
-            let newest = |e: &Entry| (e.book.stamp.modified_secs, e.book.stamp.modified_nanos);
-            rest.sort_by(|a, b| {
-                (!a.can_start(), newest(b), &a.book.path).cmp(&(!b.can_start(), newest(a), &b.book.path))
-            });
-            books.extend(rest.into_iter().take(SHELF));
-        }
-        Self { books, ..Default::default() }
+        Self { books: select(candidates), ..Default::default() }
     }
+}
+
+/// [`Summary::select`] over any candidates, in the order Home keeps them.
+pub(crate) fn select<T: Candidate>(candidates: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut books: Vec<_> = candidates.into_iter().filter(|c| c.book().available).collect();
+    // Sort by recent-row priority: pinned books first (by pinned_at), then by last_opened.
+    // Deduplicate on the same order so the newest copy wins.
+    let pin = |c: &T| if c.keys().is_pinned() { c.status().pinned_at } else { 0 };
+    books.sort_by(|a, b| {
+        (pin(b), b.status().last_opened, &b.book().id).cmp(&(pin(a), a.status().last_opened, &a.book().id))
+    });
+    let first: Vec<bool> = {
+        let mut seen = HashSet::new();
+        books.iter().map(|c| seen.insert(c.book().id.as_str())).collect()
+    };
+    let mut first = first.into_iter();
+    books.retain(|_| first.next().unwrap_or(false));
+    let resume = resume_of(&books).map(|c| c.book().id.clone());
+    let is_resume = |c: &T| Some(&c.book().id) == resume.as_ref();
+    let (mut books, mut rest): (Vec<_>, Vec<_>) =
+        books.into_iter().partition(|c| c.keys().can_recent() || is_resume(c));
+    let mut recent = 0;
+    books.retain(|c| {
+        let keep_recent = c.keys().can_recent() && recent < RECENT_CANDIDATES;
+        recent += usize::from(keep_recent);
+        keep_recent || is_resume(c)
+    });
+    if books.iter().all(is_resume) {
+        // Newest first, the order pre-layout prepares unopened books in.
+        let newest = |c: &T| (c.book().stamp.modified_secs, c.book().stamp.modified_nanos);
+        let start = |c: &T| c.keys().can_start();
+        rest.sort_by(|a, b| (!start(a), newest(b), &a.book().path).cmp(&(!start(b), newest(a), &b.book().path)));
+        books.extend(rest.into_iter().take(SHELF));
+    }
+    books
 }
 
 #[cfg(test)]
@@ -272,7 +350,7 @@ mod tests {
         assert!(!summary.books.iter().any(|e| e.book.id == "23"), "finished book is excluded from recents");
         assert!(!summary.books.iter().any(|e| e.book.id == "19"), "hidden book is excluded from recents");
         assert!(!summary.books.iter().any(|e| e.book.id == "18"), "did-not-finish book is excluded from recents");
-        assert!(!Entry::new(&book(18), &BookState { did_not_finish: true, ..Default::default() }).can_start());
+        assert!(!Entry::new(&book(18), &BookState { did_not_finish: true, ..Default::default() }).keys().can_start());
         assert!(!serde_json::to_string(&summary).unwrap().contains("saved"));
     }
 

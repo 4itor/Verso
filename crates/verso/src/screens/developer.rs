@@ -47,7 +47,23 @@ impl Screen for DeveloperScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+}
+
+impl DeveloperScreen {
+    /// What shows pressed or on: the back arrow and the switch. The
+    /// switch's own press draws nothing, so holding it isn't visual.
+    fn visual_state(&self) -> (bool, bool) {
+        (self.top.is_pressed(), self.keep_awake.on)
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if self.top.on_gesture(&g) {
             return Action::Pop;
         }

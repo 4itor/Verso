@@ -425,7 +425,63 @@ impl Screen for SettingsSearch {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
+        if !self.field.focused {
+            return false;
+        }
+        self.edit(input, cx);
+        true
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.debounce_at
+    }
+
+    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        if self.debounce_at.is_some_and(|at| cx.now >= at) {
+            self.apply(cx.theme);
+            cx.redraw();
+        }
+        Action::None
+    }
+
+    /// Scripted screenshots wait for the results.
+    fn busy(&self) -> bool {
+        self.debounce_at.is_some()
+    }
+}
+
+impl SettingsSearch {
+    /// What shows pressed or open: the keyboard and its pressed key, the
+    /// back arrow, the field, the pager and each results column.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        (bool, Rect, (bool, usize, bool, u8, Option<usize>)),
+        bool,
+        bool,
+        (usize, usize, bool, bool, bool),
+        Vec<(usize, Option<usize>, bool)>,
+    ) {
+        (
+            (self.keyboard.visible, self.keyboard.rect(), self.keyboard.visual_state()),
+            self.top.is_pressed(),
+            self.field.focused,
+            self.pager.visual_state(),
+            self.columns.iter().map(|c| c.visual_state()).collect(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         let t = cx.theme;
         if self.keyboard.visible
             && let Some(input) = self.keyboard.on_gesture_inside(&g, t)
@@ -462,31 +518,6 @@ impl Screen for SettingsSearch {
             }
         }
         Action::None
-    }
-
-    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        if !self.field.focused {
-            return false;
-        }
-        self.edit(input, cx);
-        true
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.debounce_at
-    }
-
-    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        if self.debounce_at.is_some_and(|at| cx.now >= at) {
-            self.apply(cx.theme);
-            cx.redraw();
-        }
-        Action::None
-    }
-
-    /// Scripted screenshots wait for the results.
-    fn busy(&self) -> bool {
-        self.debounce_at.is_some()
     }
 }
 
@@ -564,8 +595,8 @@ mod tests {
         let index = index(&t, SCREEN, &env(&store));
         let names = |query| find(&index, query).into_iter().map(|i| index[i].name.as_str()).collect::<Vec<_>>();
         assert_eq!(names("night"), ["Dark mode", "Use dark mode"]);
-        // "font" is in Interface font's title, a keyword of Text.
-        assert_eq!(names("font")[..2], ["Interface font", "Text"]);
+        // "font" is in two titles, then a keyword of Text.
+        assert_eq!(names("font")[..3], ["Font’s own hinting", "Interface font", "Text"]);
         assert_eq!(names("ui")[0], "Interface font");
         assert_eq!(names("interface")[..2], ["Interface", "Interface font"]);
         assert!(names("typeface").contains(&"Interface font"));

@@ -19,6 +19,7 @@ use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Grid, GridEvent, Pager, PagerEvent, TopBar};
 
 use super::model::{Page, Row, RowEvent, RowId, Section};
+use super::picker::{top_bar, top_bar_gesture};
 use super::{Env, PageId, SettingsScreen, save};
 
 fn sleep_shows(l10n: L10n) -> [(SleepShow, Cow<'static, str>); 3] {
@@ -349,9 +350,7 @@ const NAME_GAP_MM: f32 = 0.8;
 impl SleepPictureScreen {
     pub(super) fn new(t: &Theme, screen: Rect, env: Env) -> Self {
         let pictures = env.store.running_library_worker().map(|w| w.sleep_pictures()).unwrap_or_default();
-        let mut top = TopBar::new(PageId::SleepPicture.title(env.store.l10n()), true);
-        top.show_battery = true;
-        top.place(screen, t);
+        let top = top_bar(PageId::SleepPicture.title(env.store.l10n()), screen, t);
         let mut this =
             Self { env, screen, top, grid: Grid::new(0, 1, 1), pager: Pager::new(1), thumbs: HashMap::new(), pictures };
         this.reload(t);
@@ -535,14 +534,19 @@ impl Screen for SleepPictureScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        if self.top.on_gesture(&g) {
+        if top_bar_gesture(&mut self.top, &g, cx) {
             return Action::Pop;
         }
-        if self.grid.paging().pages() > 1
-            && let Some(PagerEvent::Changed(p)) = self.pager.on_gesture(&g)
-        {
-            self.show_page(p, cx);
-            return Action::None;
+        if self.grid.paging().pages() > 1 {
+            let before = self.pager.visual_state();
+            let event = self.pager.on_gesture(&g);
+            if self.pager.visual_state() != before {
+                cx.redraw();
+            }
+            if let Some(PagerEvent::Changed(p)) = event {
+                self.show_page(p, cx);
+                return Action::None;
+            }
         }
         let before = self.grid.pressed();
         let event = self.grid.on_gesture(&g);

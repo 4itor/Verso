@@ -609,7 +609,7 @@ fn adjust_fixture(name: &str) -> (Reader, std::sync::mpsc::Receiver<Command>) {
     ];
     r.pages = 10;
     r.layout = LayoutState::Idle { trying: false };
-    r.toc = vec![];
+    r.toc = Default::default();
     (r, commands)
 }
 /// Page `number` holding highlight 0, rendered under `revision`.
@@ -1091,6 +1091,7 @@ fn selection_composes_on_canvas_and_dismissal_or_sleep_restores_cached_pixels() 
             part_at: None,
             annotation_revision: 0,
             contrast: 0,
+            hinting: Default::default(),
             dark: false,
             annotations: vec![],
             painted: vec![],

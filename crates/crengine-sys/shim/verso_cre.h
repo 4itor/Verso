@@ -206,6 +206,12 @@ VersoCreDoc *verso_cre_new(int width, int height, int dpi);
 /* Text shaping (crengine's kerning mode): 1 FreeType kerning, 2 HarfBuzz
    light (default), 3 full HarfBuzz with ligatures. Set before loading. */
 void verso_cre_set_shaping(VersoCreDoc *doc, int mode);
+/* Glyph hinting: 2 FreeType's autohinter (default), 1 the font's own
+   instructions, 0 none. The mode is global, like the gamma: it outlives the
+   doc and every later one starts in it. crengine's glyphs are hinted
+   vertically only and its widths come from the outlines, so a change redraws
+   and does not lay out again. */
+void verso_cre_set_hinting(VersoCreDoc *doc, int mode);
 void verso_cre_free(VersoCreDoc *doc);
 
 /* Settings. Apply before verso_cre_load where possible: changing them after

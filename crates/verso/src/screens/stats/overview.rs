@@ -252,6 +252,20 @@ impl Overview {
         self.next.enabled = history.step(self.period, true).is_some();
     }
 
+    /// What shows pressed or picked in the overview and the goal picker.
+    pub fn visual_state(&self) -> (usize, bool, bool, bool, usize, Option<Step>, bool, bool) {
+        (
+            self.spans.selected,
+            self.prev.is_pressed(),
+            self.next.is_pressed(),
+            self.picker,
+            self.kinds.selected,
+            self.goals.pressed(),
+            self.pill.is_down(),
+            self.done.is_down(),
+        )
+    }
+
     /// What a tap on the picker saves, when one does.
     pub fn on_gesture(&mut self, g: &Gesture, history: &History, l10n: L10n) -> Option<GoalPick> {
         self.sync(history);

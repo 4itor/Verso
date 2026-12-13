@@ -17,7 +17,7 @@ use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::ButtonKind;
 
-use super::PageId;
+use super::{PageId, SettingsScreen};
 
 /// A row's stable name on its page: its widget is kept by it, and its
 /// touches come back with it.
@@ -254,7 +254,25 @@ pub(super) enum RowEvent {
 pub(super) trait Page {
     fn id(&self) -> PageId;
 
+    /// The screen's log name; defaults to `self.id().log_name()`.
+    fn screen_name(&self) -> &'static str {
+        self.id().log_name()
+    }
+
+    /// The settings screen remembered across a screen turn; defaults to
+    /// `SettingsScreen::Page(self.id())`.
+    fn relayout_screen(&self) -> SettingsScreen {
+        SettingsScreen::Page(self.id())
+    }
+
     fn sections(&self) -> Vec<Section>;
+
+    /// `sections` as shown in `content` (for a paging page, its window's
+    /// slice); the default is `sections`. Search uses `sections`, so it
+    /// indexes every row however long the page.
+    fn shown(&self, _t: &Theme, _content: Rect, _screen: Rect) -> Vec<Section> {
+        self.sections()
+    }
 
     /// A row was changed or tapped. Save through `settings::save`; the next
     /// draw shows what was stored.
@@ -314,6 +332,11 @@ pub(super) trait Page {
 
     /// The device is going to sleep.
     fn on_sleep(&mut self) {}
+    /// Flush any deferred save before leaving the page: `Some(cx)` on pop
+    /// (toast on failure), `None` on quit (return the error).
+    fn flush(&mut self, _cx: Option<&mut EventCx>) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Called after this page's pixels reach the screen. A page that times
     /// something starts its window here, so its own draw and diff fall
     /// outside the measurement.
@@ -347,4 +370,21 @@ pub(super) trait Page {
 
     /// The app refused to exit: drop any exit the page asked for.
     fn exit_refused(&mut self) {}
+
+    /// A long page's visible window: the pager `SettingsPage` draws under
+    /// the rows. `None` (the default) is the whole page, unpaged. The page
+    /// reports the same count on every call so the pager can be placed
+    /// before the rows are built.
+    fn window(&self, _t: &Theme, _content: Rect) -> Option<Window> {
+        None
+    }
+}
+
+/// A paged page's window, as `SettingsPage` draws it: how many of each
+/// section's rows show per page, how many pages there are in all, and
+/// the page shown. Sections are never split between pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Window {
+    pub(super) page: usize,
+    pub(super) pages: usize,
 }

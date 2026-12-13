@@ -53,6 +53,54 @@ fn bars_take_the_clock_and_battery_only_on_reader_redraws() {
 }
 
 #[test]
+fn full_screen_lists_skip_the_page_but_keep_save_errors_and_reset_pill_targets() {
+    use crate::gfx::{Canvas, IconRenderer, TextRenderer};
+    let theme = Theme::for_dpi(150);
+    let (mut r, _commands) = test_reader("reader-lists");
+    r.pages = 20;
+    r.layout = LayoutState::Idle { trying: false };
+    r.settings.page_layout = with_bars(false, true).page_layout;
+    place(&mut r, 3);
+    let (mut text, mut icons) = (TextRenderer::new(), IconRenderer::default());
+    let mut draw = |r: &mut Reader| {
+        let mut canvas = Canvas::new(600, 800);
+        let mut hints = vec![];
+        r.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &theme, &mut hints));
+        (canvas, hints)
+    };
+    let mut check_list = |r: &mut Reader| {
+        r.bars.ticks = None;
+        r.back_rect = r.screen;
+        r.sync.rect = r.screen;
+        let (plain, hints) = draw(r);
+        assert!(r.back_rect.is_empty() && r.sync.rect.is_empty());
+        r.save_error = Some("write failed".into());
+        let (error, error_hints) = draw(r);
+        assert!(plain.gray_data() != error.gray_data(), "the save error must show above the list");
+        assert_eq!(hints, error_hints);
+        assert!(r.bars.ticks.is_none(), "the hidden page bars should not be drawn");
+        r.save_error = None;
+        let back = crate::geom::Point::new(theme.margin + theme.target / 2, theme.top_bar / 2);
+        tap_at(r, &theme, back);
+        // Contents returns to the menu. Search and Notes close to the book.
+        draw(r);
+        assert!(r.bars.ticks.is_some(), "draw the page again, including under the menu");
+    };
+    r.open_contents(&theme);
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::Menu(_)));
+    test_cx(&theme, |cx| r.open_search(Some("word"), cx));
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::None));
+    test_cx(&theme, |cx| r.open_highlights(None, cx));
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::None));
+    let center = r.screen.center();
+    tap_at(&mut r, &theme, center);
+    assert!(matches!(r.overlay, Overlay::Menu(_)));
+}
+
+#[test]
 fn grayscale_pages_restore_after_menus_usb_and_wake_with_or_without_bars() {
     use crate::{
         app::App,
@@ -81,6 +129,7 @@ fn grayscale_pages_restore_after_menus_usb_and_wake_with_or_without_bars() {
                 part_at: None,
                 annotation_revision: 0,
                 contrast: 0,
+                hinting: Default::default(),
                 dark: false,
                 annotations: vec![],
                 painted: vec![],
@@ -186,6 +235,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
             part_at: None,
             annotation_revision: 0,
             contrast: 0,
+            hinting: Default::default(),
             dark: false,
             annotations: vec![],
             painted: vec![],
@@ -198,7 +248,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
             contents_pending: false,
             generation: 1,
             metadata: Metadata::default(),
-            toc: Vec::new(),
+            toc: Default::default(),
             page_map: Default::default(),
             pages: 10,
             current: 0,
@@ -840,4 +890,64 @@ fn slow_book_open_animates_dots_after_five_seconds_and_stops_on_page_or_error() 
 
     remove_store("opening-dots");
     remove_store("opening-dots-err");
+}
+
+/// The overlays that used to redraw on every touch (Notes, the module
+/// install sheet and the remove-bookmark confirmation): a finger move
+/// redraws only when it lifts a press on one of their controls.
+#[test]
+fn overlay_moves_redraw_only_when_pressed_state_changes() {
+    use crate::geom::Point;
+
+    let theme = Theme::for_dpi(150);
+    // A sheet's close button: at its top-right corner, mm(62) from the bottom.
+    let close_p = Point::new(600 - theme.margin - theme.mm(2.0), 800 - theme.mm(62.0) + theme.mm(6.5));
+    let back_p = Point::new(theme.margin + theme.target / 2 - theme.mm(2.0), theme.top_bar / 2);
+    let check = |r: &mut Reader, p: Point, name: &str| {
+        let redraws = |r: &mut Reader, g: Gesture| {
+            refreshes(&theme, |cx| {
+                r.on_gesture(g, cx);
+            })
+            .1
+        };
+        assert!(!redraws(r, Gesture::Move(p)), "{name}: a move with nothing held");
+        assert!(redraws(r, Gesture::Down(p)), "{name}: pressing redraws");
+        assert!(redraws(r, Gesture::Move(p)), "{name}: the move lifting the press");
+        assert!(!redraws(r, Gesture::Move(p)), "{name}: a second move changes nothing");
+    };
+
+    let (mut r, _) = test_reader("overlay-move-highlights");
+    test_cx(&theme, |cx| r.open_highlights(None, cx));
+    check(&mut r, back_p, "Highlights");
+
+    let (mut r, _) = test_reader("overlay-move-install");
+    let module = verso_update::check::Module {
+        id: "fonts-serif".into(),
+        name: "Serif fonts".into(),
+        description: "Charis, Source Serif 4 and EB Garamond".into(),
+        download: 4_200_000,
+        unpacked: 9_800_000,
+        min_app: None,
+        hash: String::new(),
+        install: "verso/fonts/serif".into(),
+    };
+    r.overlay = Overlay::Install(Box::new(ModuleSheet::new(&theme, r.screen, module, false, None, L10n::default())));
+    check(&mut r, close_p, "Install");
+
+    let (mut r, _) = test_reader("overlay-move-remove");
+    r.overlay = Overlay::RemoveBookmark(Box::new(ConfirmDelete::with_action(
+        &theme,
+        r.screen,
+        true,
+        "Remove bookmark?",
+        "This bookmark has a note.".into(),
+        "Remove",
+        Icon::Trash,
+        L10n::default(),
+    )));
+    check(&mut r, close_p, "RemoveBookmark");
+
+    remove_store("overlay-move-highlights");
+    remove_store("overlay-move-install");
+    remove_store("overlay-move-remove");
 }

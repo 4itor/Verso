@@ -1,7 +1,7 @@
 //! `settings.json`: the user's settings, their defaults and the fixes
 //! applied when an older or hand-edited file is read.
 use super::{DarkPictures, DarkRefresh, Orientation, TapZones, TranslateProvider, read_to_edit};
-use crate::document::{TextShaping, Typography};
+use crate::document::{FontHinting, TextShaping, Typography};
 use crate::library::format::TextFiles;
 use crate::page_layout::{BarItem, PageLayout, PageNumbers};
 use crate::screens::top_drawer::Tile;
@@ -32,6 +32,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_folder: Option<PathBuf>, // Legacy single-folder setting.
     pub library_folders: Option<Vec<PathBuf>>,
+    /// Where downloaded catalogue books go, inside a library folder;
+    /// `None` is the root with the most books. Omitted from reports
+    /// (`report.sh`'s denylist), like the folders themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_folder: Option<PathBuf>,
     /// Page turns between full flashes that clear ghosting; 0 never flashes
     /// periodically (chapter starts and pictures still do).
     pub page_flash: u32,
@@ -77,6 +82,8 @@ pub struct Settings {
     pub hostname: String,
     /// Settings → Advanced. Applies from the next book open.
     pub text_shaping: TextShaping,
+    /// Settings → Display. Redraws the open book; no new layout.
+    pub font_hinting: FontHinting,
     /// Settings → Advanced. Applies from the next book open.
     pub hanging_punctuation: bool,
     /// Check for updates when Verso starts or the Kindle wakes (at most every
@@ -88,6 +95,9 @@ pub struct Settings {
     pub library_sort: crate::library::sort::Sort,
     /// Series numbers on library covers. Settings → Library.
     pub series_badges: bool,
+    /// A format tag (PDF, CBZ…) on books in Library and Search; EPUB has
+    /// none. Settings → Library → Covers.
+    pub format_tags: bool,
     /// Stretch book covers to fill their 2:3 frame without margins.
     /// Settings → Library.
     pub stretch_covers: bool,
@@ -275,6 +285,7 @@ impl Default for Settings {
             legacy_footer: None,
             library_folder: None,
             library_folders: None,
+            catalog_folder: None,
             page_flash: DEFAULT_PAGE_FLASH,
             screen_flash: 0,
             tap_zones: TapZones::Standard,
@@ -289,11 +300,13 @@ impl Default for Settings {
             developer: false,
             hostname: verso_mdns::DEFAULT_LABEL.to_owned(),
             text_shaping: TextShaping::default(),
+            font_hinting: FontHinting::default(),
             hanging_punctuation: true,
             check_updates: true,
             folder_preview: FolderPreview::default(),
             library_sort: Default::default(),
             series_badges: true,
+            format_tags: true,
             stretch_covers: false,
             library_view: LibraryView::default(),
             library_progress_style: ProgressStyle::default(),
@@ -928,6 +941,7 @@ mod tests {
             "progress_sync",
             "language",
             "hostname",
+            "font_hinting",
             "page_numbers",
             "page_chars",
             "footer",
@@ -975,11 +989,13 @@ mod tests {
                 "developer",
                 "hostname",
                 "text_shaping",
+                "font_hinting",
                 "hanging_punctuation",
                 "check_updates",
                 "folder_preview",
                 "library_sort",
                 "series_badges",
+                "format_tags",
                 "stretch_covers",
                 "library_view",
                 "library_progress_style",
@@ -1322,12 +1338,12 @@ mod tests {
         let mut restored: Settings = serde_json::from_str(&serde_json::to_string(&migrated)?)?;
         restored.normalize();
         assert_eq!(restored.page_layout, migrated.page_layout);
-        // Out-of-range margins and sizes are clamped.
-        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0}}"#;
+        // Out-of-range margins, sizes and contrast are clamped.
+        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0,"contrast":40}}"#;
         let mut wild: Settings = serde_json::from_str(wild)?;
         wild.normalize();
         assert_eq!((wild.page_layout.margins.sides, wild.page_layout.margins.top), (2, 20));
-        assert_eq!(wild.typography.size_pt, 48.0);
+        assert_eq!((wild.typography.size_pt, wild.typography.contrast), (48.0, 34));
         Ok(())
     }
     #[test]
@@ -1381,13 +1397,17 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn text_shaping_defaults_to_light_and_round_trips() -> Result<()> {
+    fn text_shaping_and_font_hinting_default_and_round_trip() -> Result<()> {
         let mut settings: Settings = serde_json::from_str(r#"{"footer":true}"#)?;
         assert_eq!(settings.text_shaping, TextShaping::Light, "existing settings switch to light");
+        assert_eq!(settings.font_hinting, FontHinting::Automatic, "settings saved before it read as automatic");
         settings.text_shaping = TextShaping::FreeType;
+        settings.font_hinting = FontHinting::FontsOwn;
         let json = serde_json::to_string(&settings)?;
         assert!(json.contains(r#""text_shaping":"freetype""#), "{json}");
-        assert_eq!(serde_json::from_str::<Settings>(&json)?.text_shaping, TextShaping::FreeType);
+        assert!(json.contains(r#""font_hinting":"fonts_own""#), "{json}");
+        let back = serde_json::from_str::<Settings>(&json)?;
+        assert_eq!((back.text_shaping, back.font_hinting), (TextShaping::FreeType, FontHinting::FontsOwn));
         let full: Settings = serde_json::from_str(r#"{"text_shaping":"full"}"#)?;
         assert_eq!(full.text_shaping, TextShaping::Full);
         Ok(())

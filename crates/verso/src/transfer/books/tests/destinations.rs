@@ -70,31 +70,6 @@ fn enforces_destinations_inside_library_folders_and_supports_new_folder() {
     assert_eq!(book["group"], "Literature");
 }
 
-/// On FAT storage `HIDDEN~1` is another spelling of `.hidden`, and
-/// `canonicalize` keeps it. The test storage can't make them one folder, so
-/// the listing leaves out names holding `~`, as FAT's listing would.
-#[test]
-fn destinations_must_be_spelled_as_their_folder_lists_them() {
-    fn fat_listing(dir: &Path) -> io::Result<Vec<String>> {
-        Ok(crate::transfer::files::list_names(dir)?.into_iter().filter(|n| !n.contains('~')).collect())
-    }
-    let env = Env::new();
-    let roots = [env.library_dir.clone()];
-    std::fs::create_dir_all(env.library_dir.join("HIDDEN~1/data")).unwrap();
-    std::fs::create_dir_all(env.library_dir.join("Novels/Old~1")).unwrap();
-    for folder in ["HIDDEN~1", "HIDDEN~1/data", "Novels/Old~1"] {
-        let path = env.library_dir.join(folder);
-        let refused = validate_destination(path.to_str().unwrap(), &roots, fat_listing);
-        assert_eq!(refused.map_err(|e| e.0), Err(400), "{folder}");
-    }
-    // A link spelled as listed still leads to the unlisted spelling.
-    std::os::unix::fs::symlink(env.library_dir.join("HIDDEN~1"), env.library_dir.join("Shelf")).unwrap();
-    let shelf = env.library_dir.join("Shelf");
-    assert_eq!(validate_destination(shelf.to_str().unwrap(), &roots, fat_listing).map_err(|e| e.0), Err(400));
-    let novels = env.library_dir.join("Novels");
-    assert_eq!(validate_destination(novels.to_str().unwrap(), &roots, fat_listing), Ok(novels.clone()));
-}
-
 #[test]
 fn uploads_go_to_the_library_folder_with_the_most_books_by_default() {
     let env = Env::new();

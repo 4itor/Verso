@@ -661,7 +661,6 @@ impl Canvas {
         let height = area.h as usize;
         let size = band_width * height * 4;
         // Sized up front, then seeded from the canvas rows.
-        self.shape_rgba.clear();
         self.shape_rgba.resize(size, 255);
         for (row, dst) in self.shape_rgba.chunks_exact_mut(band_width * 4).enumerate() {
             let offset = (area.y as usize + row) * self.width as usize + area.x as usize;
@@ -954,22 +953,24 @@ impl Canvas {
         );
     }
 
-    /// The pixels of `rect` (inside the canvas) as a canvas of their own,
-    /// dark like this one.
-    #[cfg_attr(not(any(feature = "kindle", test)), allow(dead_code))] // the Kindle's frame check
-    pub fn crop(&self, rect: Rect) -> Canvas {
+    /// Makes `out` hold the pixels of `rect` (inside the canvas), dark like
+    /// this one, reusing its pixel buffer.
+    #[cfg_attr(not(any(feature = "kindle", feature = "kobo", test)), allow(dead_code))] // the frame check
+    pub fn crop_into(&self, rect: Rect, out: &mut Canvas) {
         let bpp = self.bytes_per_pixel();
         let stride = self.width as usize * bpp;
         let (x0, x1) = (rect.x as usize * bpp, rect.right() as usize * bpp);
-        let mut out = Vec::with_capacity(rect.w as usize * rect.h as usize * bpp);
+        let (Pixels::Gray(mut buf) | Pixels::Rgba(mut buf)) =
+            std::mem::replace(&mut out.pixels, Pixels::Gray(Vec::new()));
+        buf.clear();
         for row in self.raw().chunks_exact(stride).skip(rect.y as usize).take(rect.h as usize) {
-            out.extend_from_slice(&row[x0..x1]);
+            buf.extend_from_slice(&row[x0..x1]);
         }
-        let pixels = match self.pixels {
-            Pixels::Gray(_) => Pixels::Gray(out),
-            Pixels::Rgba(_) => Pixels::Rgba(out),
+        out.pixels = match self.pixels {
+            Pixels::Gray(_) => Pixels::Gray(buf),
+            Pixels::Rgba(_) => Pixels::Rgba(buf),
         };
-        Canvas { width: rect.w as u32, height: rect.h as u32, pixels, dark: self.dark, shape_rgba: Vec::new() }
+        (out.width, out.height, out.dark) = (rect.w as u32, rect.h as u32, self.dark);
     }
 
     /// Copies `rect` as stored (gray or RGBA) into a buffer laid out like
@@ -979,6 +980,12 @@ impl Canvas {
         let bpp = self.bytes_per_pixel();
         let stride = self.width as usize * bpp;
         let src = self.raw();
+        if r.w == self.width as i32 {
+            // Whole rows are one contiguous run.
+            let span = r.y as usize * stride..r.bottom() as usize * stride;
+            dst[span.clone()].copy_from_slice(&src[span]);
+            return;
+        }
         for y in r.y as usize..r.bottom() as usize {
             let span = y * stride + r.x as usize * bpp..y * stride + r.right() as usize * bpp;
             dst[span.clone()].copy_from_slice(&src[span]);

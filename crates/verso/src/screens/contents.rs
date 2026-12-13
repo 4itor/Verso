@@ -18,6 +18,7 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK2, LINE, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{List, ListEvent, MenuEvent, Pager, PopupMenu, Row, ToggleCell, TopBar};
+use std::sync::Arc;
 
 /// Nesting deeper than this draws at this depth: deep tables would push
 /// titles off the screen.
@@ -38,7 +39,7 @@ pub struct Contents {
     divider: Rect,
     list: List,
     pager: Pager,
-    entries: Vec<TocEntry>,
+    entries: Arc<[TocEntry]>,
     /// Per entry: formatted page label (`None` before the first book-page marker).
     labels: Vec<Option<String>>,
     /// Per entry: its parent entry, and whether entries sit under it.
@@ -74,7 +75,7 @@ impl Contents {
     pub fn new(
         t: &Theme,
         screen: Rect,
-        toc: &[TocEntry],
+        toc: Arc<[TocEntry]>,
         numbering: PageNumbering<'_>,
         text: Option<&TextMap>,
         current_offset: Option<u64>,
@@ -109,7 +110,7 @@ impl Contents {
         list.place(area, t.row, pad);
         let per = (area.h / t.row).max(1) as usize;
 
-        let (parent, has_children) = tree(toc);
+        let (parent, has_children) = tree(&toc);
         let mut open = vec![toc.len() <= 2 * per; toc.len()];
         let current_entry = toc.iter().rposition(|e| e.page <= current);
         let mut ancestor = current_entry.and_then(|i| parent[i]);
@@ -126,7 +127,7 @@ impl Contents {
             level = (only + 1..toc.len()).filter(|&i| parent[i] == Some(only)).collect();
         }
 
-        let labels = entry_labels(numbering, toc, text);
+        let labels = entry_labels(numbering, &toc, text);
         let position = format_position(numbering, current, current_offset, pages, pages_stale, l10n);
         let mut contents = Self {
             screen,
@@ -136,7 +137,7 @@ impl Contents {
             divider,
             list,
             pager,
-            entries: toc.to_vec(),
+            entries: toc,
             labels,
             parent,
             has_children,
@@ -189,7 +190,7 @@ impl Contents {
     /// Marks the entries `section` names as left out of progress or not.
     pub fn set_left_out(&mut self, section: &HiddenSection, on: bool) {
         let Some(left_out) = &mut self.left_out else { return };
-        for (flag, e) in left_out.iter_mut().zip(&self.entries) {
+        for (flag, e) in left_out.iter_mut().zip(self.entries.iter()) {
             if e.position.0 == section.position && e.level == section.level {
                 *flag = on;
             }
@@ -389,7 +390,7 @@ impl Contents {
                     return Some(ContentsEvent::LeaveOut(section, hide));
                 }
                 Some(MenuEvent::Dismissed) => self.popup = None,
-                Some(MenuEvent::Switched(_)) | None => {}
+                Some(MenuEvent::Switched(_) | MenuEvent::Paged) | None => {}
             }
             return None;
         }
@@ -506,6 +507,7 @@ mod tests {
                 toc.push(entry(&format!("Part {p} ch {c}"), 4, p * 10 + c * 3 + 1));
             }
         }
+        let toc: Arc<[TocEntry]> = toc.into();
         let empty = PageMap::default();
         let l10n = L10n::default();
         let screen_num = PageNumbering {
@@ -514,7 +516,8 @@ mod tests {
             mode: PageNumbers::Screen,
             hidden: crate::reader::hidden::Hidden::none(),
         };
-        let mut c = Contents::new(&theme, screen, &toc, screen_num, None, None, 54, 200, false, None, None, l10n);
+        let mut c =
+            Contents::new(&theme, screen, toc.clone(), screen_num, None, None, 54, 200, false, None, None, l10n);
         assert_eq!(c.position, "p. 55 / 200");
         // The root opens by itself, and only the current part shows its chapters.
         let mut expected = vec!["Book".to_string()];
@@ -552,7 +555,7 @@ mod tests {
         assert!(matches!(jump, Some(ContentsEvent::Position(Position(p))) if p == "Part 6"));
 
         // A table that fits on two pages opens unfolded.
-        let c = Contents::new(&theme, screen, &toc[..5], screen_num, None, None, 0, 200, false, None, None, l10n);
+        let c = Contents::new(&theme, screen, toc[..5].into(), screen_num, None, None, 0, 200, false, None, None, l10n);
         assert_eq!(c.shown.len(), 5);
 
         // Book pages: entries use the first label on their screen page (blank before
@@ -566,29 +569,33 @@ mod tests {
                 PageMapEntry { page: 20, label: "340".into() },
             ],
         };
-        let short_toc = vec![entry("Cover", 1, 0), entry("Preface", 1, 2), entry("Chapter 1", 1, 7)];
+        let short_toc: Arc<[TocEntry]> =
+            [entry("Cover", 1, 0), entry("Preface", 1, 2), entry("Chapter 1", 1, 7)].into();
         let book_num = PageNumbering {
             stable: GeneratedPages::Screen,
             map: &map,
             mode: PageNumbers::Book,
             hidden: crate::reader::hidden::Hidden::none(),
         };
-        let c = Contents::new(&theme, screen, &short_toc, book_num, None, None, 7, 25, false, None, None, l10n);
+        let c = Contents::new(&theme, screen, short_toc.clone(), book_num, None, None, 7, 25, false, None, None, l10n);
         assert_eq!(c.position(), "p. 12–13 / 340");
         assert_eq!(c.row_values(), vec![None, Some("iv"), Some("12")]);
-        let front = Contents::new(&theme, screen, &short_toc, book_num, None, None, 0, 25, false, None, None, l10n);
+        let front =
+            Contents::new(&theme, screen, short_toc.clone(), book_num, None, None, 0, 25, false, None, None, l10n);
         assert_eq!(front.position(), "");
         assert!(!front.loading);
-        let roman = Contents::new(&theme, screen, &short_toc, book_num, None, None, 2, 25, false, None, None, l10n);
+        let roman =
+            Contents::new(&theme, screen, short_toc.clone(), book_num, None, None, 2, 25, false, None, None, l10n);
         assert_eq!(roman.position(), "p. iv");
         // While pages are stale, the header is hidden in both modes; rows keep theirs.
-        let stale_book = Contents::new(&theme, screen, &short_toc, book_num, None, None, 7, 25, true, None, None, l10n);
+        let stale_book =
+            Contents::new(&theme, screen, short_toc.clone(), book_num, None, None, 7, 25, true, None, None, l10n);
         assert_eq!(stale_book.position(), "");
         assert_eq!(stale_book.row_values(), vec![None, Some("iv"), Some("12")]);
         let stale_screen = Contents::new(
             &theme,
             screen,
-            &short_toc,
+            short_toc,
             PageNumbering {
                 stable: GeneratedPages::Screen,
                 map: &map,

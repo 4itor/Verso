@@ -152,7 +152,13 @@ fn turning_the_screen_keeps_home_library_page_open_book_and_settings() -> anyhow
         store.wifi(),
         worker.waker(),
     ));
-    let env = Env { store: store.clone(), waker: worker.waker(), net: net.clone(), open_book: Some(id.clone()) };
+    let env = Env {
+        store: store.clone(),
+        waker: worker.waker(),
+        net: net.clone(),
+        open_book: Some(id.clone()),
+        library: books.library_snapshot(),
+    };
     let list = crate::screens::settings::open_list(&t, portrait, &env);
     let (display, dark) = (PageId::Display.open(&t, portrait, &env), PageId::DarkMode.open(&t, portrait, &env));
     // Setup run again over Settings keeps its page.
@@ -386,7 +392,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
         b.set_sort(Sort::RecentlyRead, cx);
     });
     assert_eq!(books.pager.pages, 2);
-    let page2_first = books.books[12].id.clone();
+    let page2_first = books.shown_book(12).unwrap().id.clone();
     assert!(!books.visible_book_ids().contains(&page2_first));
 
     // Background opened_changed moving a page-2 book to the top reorders with a grid-only Clean flash.
@@ -397,7 +403,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
     assert_eq!(updates, vec![crate::platform::Update { rect: books.grid.rect(), mode: RefreshMode::Clean }]);
 
     // When the visible page's book IDs are unchanged (editing page-1 order while viewing page 2), skip the flash.
-    let page1_second = books.books[1].id.clone();
+    let page1_second = books.shown_book(1).unwrap().id.clone();
     run_cx(&mut books, &|b, cx| b.go_to_page(1, cx));
     let page2_before = books.visible_book_ids();
     mark_opened(&books, &page1_second, 200)?;
@@ -405,11 +411,11 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
     let updates = run_cx(&mut books, &|b, cx| b.on_background(cx));
     assert_eq!(books.visible_book_ids(), page2_before);
     assert!(updates.is_empty(), "unchanged visible page skips the Clean flash: {updates:?}");
-    assert_eq!(books.books[0].id, page1_second, "off-screen page 1 still reordered");
+    assert_eq!(books.shown_book(0).unwrap().id, page1_second, "off-screen page 1 still reordered");
 
     // Defer while touching or while an overlay is open, then apply once both end.
     run_cx(&mut books, &|b, cx| b.go_to_page(0, cx));
-    let deferred_id = books.books[15].id.clone();
+    let deferred_id = books.shown_book(15).unwrap().id.clone();
     mark_opened(&books, &deferred_id, 300)?;
     books.library.post_opened_changed();
     let updates = run_cx(&mut books, &|b, cx| {
@@ -431,7 +437,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
 
     // Closing the overlay consumes pending_opened and flashes the grid.
     books.overlay = None;
-    let updates = run_cx(&mut books, &|b, cx| b.apply_pending(cx));
+    let updates = run_cx(&mut books, &|b, cx| assert!(b.apply_pending(cx)));
     assert!(!books.pending_opened);
     assert_eq!(books.visible_book_ids()[0], deferred_id);
     assert_eq!(updates, vec![crate::platform::Update { rect: books.grid.rect(), mode: RefreshMode::Clean }]);
@@ -450,7 +456,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
         b.toggle_search(cx);
         b.search.as_mut().unwrap().keyboard.visible = false;
     });
-    let search_target = books.books.last().unwrap().id.clone();
+    let search_target = books.shown_books().next_back().unwrap().id.clone();
     assert_ne!(books.visible_book_ids()[0], search_target);
     mark_opened(&books, &search_target, 400)?;
     books.library.post_opened_changed();
@@ -565,12 +571,22 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
-    let b = &mut books.index.books[0];
-    b.path = path.clone();
-    b.metadata = library::epub::read(&path)?;
-    let id = b.id.clone();
-    covers::prepare_sleep(b, &store, 600, 800, false, crate::store::SleepBackground::Black)?;
-    b.path = root.join("source-book-removed.epub");
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    index.books[0].metadata = library::epub::read(&path)?;
+    books.index = Arc::new(index);
+    let id = books.index.books[0].id.clone();
+    covers::prepare_sleep(
+        &books.index.books[0].clone(),
+        &store,
+        600,
+        800,
+        false,
+        crate::store::SleepBackground::Black,
+    )?;
+    let mut index = (*books.index).clone();
+    index.books[0].path = root.join("source-book-removed.epub");
+    books.index = Arc::new(index);
     books.set_book_state(id, BookState { last_opened: 10, ..Default::default() });
     books.home_view.continue_id = None;
     let cover = |books: &mut Books| matches!(books.sleep_art(600, 800), Some(SleepArt::Cover(_)));
@@ -581,7 +597,9 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     // with white bars, and shows it. Until it is prepared, the other
     // background's cover shows instead of the title. (The book's source
     // is the removed path above, so prepare from the fixture again.)
-    books.index.books[0].path = path.clone();
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    books.index = Arc::new(index);
     covers::prepare_sleep(
         &books.index.books[0].clone(),
         &store,
@@ -590,7 +608,9 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
         false,
         crate::store::SleepBackground::White,
     )?;
-    books.index.books[0].path = root.join("source-book-removed.epub");
+    let mut index = (*books.index).clone();
+    index.books[0].path = root.join("source-book-removed.epub");
+    books.index = Arc::new(index);
     let white_path = covers::sleep_path(
         &store,
         &covers::key(&books.index.books[0], store.color_mode(), false),
@@ -609,14 +629,18 @@ fn sleep_art_follows_the_last_book_when_search_or_collections_hide_continue() ->
     assert!(cover(&mut books), "the black cover covers until the white one is prepared");
     assert!(covers::load_sleep(&white_path, 600, 800, store.color_mode()).is_err());
     // Without a cover that decodes, the title and authors.
-    let b = &mut books.index.books[0];
+    let mut index = (*books.index).clone();
+    let b = &mut index.books[0];
     (b.metadata.cover, b.path) = (None, root.join("gone.epub"));
     b.stamp.size += 1;
     let (title, authors) = (b.metadata.title.clone(), b.metadata.authors.clone());
+    books.index = Arc::new(index);
     assert!(
         matches!(books.sleep_art(600, 800), Some(SleepArt::Title { title: t, authors: a }) if t == title && a == authors)
     );
-    books.index.books[0].available = false;
+    let mut index = (*books.index).clone();
+    index.books[0].available = false;
+    books.index = Arc::new(index);
     assert!(books.sleep_art(600, 800).is_none());
     drop(books);
     std::fs::remove_dir_all(root)?;
@@ -632,10 +656,11 @@ fn sleep_shows_pictures_by_setting_and_falls_back_to_the_cover() -> anyhow::Resu
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
-    let b = &mut books.index.books[0];
-    b.path = path.clone();
-    b.metadata = library::epub::read(&path)?;
-    let book = b.clone();
+    let mut index = (*books.index).clone();
+    index.books[0].path = path.clone();
+    index.books[0].metadata = library::epub::read(&path)?;
+    books.index = Arc::new(index);
+    let book = books.index.books[0].clone();
     covers::prepare_sleep(&book, &store, 600, 800, false, crate::store::SleepBackground::Black)?;
     books.set_book_state(book.id.clone(), BookState { last_opened: 10, ..Default::default() });
     books.home_view.continue_id = None;
@@ -1036,7 +1061,7 @@ fn finding_notices_animate_dots_after_five_seconds_and_stop_when_done() -> anyho
     // Also stops when books appear on Home even if scanning is still running.
     books.scanning = true;
     books.home_active = true;
-    books.books.push(book(1));
+    books.books = ShownBooks::Home(vec![book(1)]);
     with_cx(&t, screen, |cx| books.sync_scanning_dots(cx.now));
     assert!(!books.showing_finding_notice());
     assert_eq!(books.deadline(), None);
@@ -1119,13 +1144,14 @@ fn complete_snapshot_fills_open_reader_next_book_and_relayout_keeps_it() -> anyh
 
     // A partial scan checkpoint does not fill next_book.
     with_cx(&t, portrait, |cx| {
-        books.receive(Snapshot { index: index.clone(), partial: true, revision: 1, ..Default::default() }, cx);
+        books
+            .receive(Snapshot { index: Arc::new(index.clone()), partial: true, revision: 1, ..Default::default() }, cx);
     });
     assert_eq!(books.reader.as_ref().unwrap().cached_next_book(), None);
 
     // A complete snapshot fills next_book even while the reader is open.
     with_cx(&t, portrait, |cx| {
-        books.receive(Snapshot { index, partial: false, revision: 2, ..Default::default() }, cx);
+        books.receive(Snapshot { index: Arc::new(index), partial: false, revision: 2, ..Default::default() }, cx);
     });
     assert_eq!(books.reader.as_ref().unwrap().cached_next_book(), Some(&expected_next));
 
@@ -1183,6 +1209,74 @@ fn the_guide_reopens_by_path_and_stays_off_home_and_the_sleep_cover() -> anyhow:
     books.on_quit()?;
     drop(books);
     assert!(still_staged());
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// A catalogue sheet's *Open* (`Action::OpenBook`): the book a download
+/// just added opens the normal way even though this screen's index
+/// hasn't taken the worker's new snapshot yet — the carried `Book` is
+/// what opens, by id and path, with `Command::Open` sent to the thread
+/// (whose `prelayout.before_open` runs before the layout).
+#[test]
+fn opening_a_downloaded_book_needs_no_snapshot_yet() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("open-downloaded")?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let (worker, commands) = Worker::recording_stub();
+    let mut books = browsing_books(&t, screen, Rc::new(worker), store.clone());
+    // A download finished while the catalogue was up: `add_book`
+    // returned this book, but Books' index doesn't hold it yet.
+    let mut added = book(99);
+    added.path = PathBuf::from("/books/Fiction/Nested/just-downloaded.epub");
+    assert!(books.book(&added.id).is_none(), "the snapshot hasn't caught up");
+    let mut opened = false;
+    with_cx(&t, screen, |cx| {
+        opened = books.open_book_via_screen(&added, cx);
+    });
+    assert!(opened, "the downloaded book opens");
+    assert_eq!(books.open_book_id(), Some(added.id.as_str()));
+    assert_eq!(books.reader_path.as_deref(), Some(added.path.as_path()));
+    let sent_open = commands.try_iter().any(|c| match c {
+        Command::Open { path, .. } => *path == added.path,
+        _ => false,
+    });
+    assert!(sent_open, "the book thread was asked to open it");
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn returning_to_library_applies_queued_snapshot_and_restores_page() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("library-return")?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
+    with_cx(&t, screen, |cx| {
+        let nested = PathBuf::from("/books/Fiction/Nested");
+        books.navigate(Some(nested.clone()), cx);
+        books.go_to_page(1, cx);
+        let id = books.visible_book_ids()[0].clone();
+        books.open(id.clone(), cx);
+        assert!(books.reader.is_some());
+        books.returned(cx);
+        assert_eq!(books.pager.page, 1);
+        assert_eq!(books.visible_book_ids()[0], id);
+
+        books.open(id, cx);
+        let mut index = store.library();
+        index.books.retain(|b| !b.path.starts_with(&nested));
+        books.receive(Snapshot { index: Arc::new(index), ..Default::default() }, cx);
+        assert!(books.pending.is_some());
+        books.returned(cx);
+        assert!(books.pending.is_none());
+        assert_eq!(books.navigation.folder, Some("/books".into()));
+        assert_eq!(books.pager.page, 0);
+        assert_eq!(books.navigation.page(), 0);
+        assert_eq!(books.visible_book_ids(), ["20"]);
+    });
+    drop(books);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

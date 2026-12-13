@@ -185,10 +185,7 @@ pub fn delete_book(id: &str, path: &Path, store: &Store) -> Result<BookDeletion>
     Ok(BookDeletion { changes, sidecar_error })
 }
 
-/// The caller removes the returned books from its view; covers belong to the
-/// worker. Only books whose files are gone lose their reading state, so a book
-/// that a failed delete left in place keeps its progress.
-pub fn delete_folder(path: &Path, index: &LibraryIndex, store: &Store) -> Deletion {
+fn remove_folder_files(path: &Path, index: &LibraryIndex) -> Deletion {
     let error = std::fs::remove_dir_all(path).context("Couldn't delete folder").err();
     let books: Vec<_> = index
         .books
@@ -200,10 +197,18 @@ pub fn delete_folder(path: &Path, index: &LibraryIndex, store: &Store) -> Deleti
         })
         .map(|b| (b.id.clone(), b.path.clone()))
         .collect();
-    if let Err(e) = store.remove_books(books.iter().map(|(id, _)| id.as_str())) {
+    Deletion { books, error }
+}
+
+/// The caller removes the returned books from its view; covers belong to the
+/// worker. Only books whose files are gone lose their reading state, so a book
+/// that a failed delete left in place keeps its progress.
+pub fn delete_folder(path: &Path, index: &LibraryIndex, store: &Store) -> Deletion {
+    let deletion = remove_folder_files(path, index);
+    if let Err(e) = store.remove_books(deletion.books.iter().map(|(id, _)| id.as_str())) {
         log::warn!("removing deleted books' state: {e:#}");
     }
-    Deletion { books, error }
+    deletion
 }
 
 /// A batch uses filesystem paths captured by the confirmation; it never deletes
@@ -272,15 +277,11 @@ pub fn delete_selection(items: &[DeleteItem], index: &LibraryIndex, store: &Stor
                         log::warn!("deleting sidecar of {}: {e:#}", path.display());
                         result.sidecar_errors.push(format!("{}: {e:#}", path.display()));
                     }
-                    // The worker retries this for every removed book.
-                    if let Err(e) = store.remove_book(id) {
-                        log::warn!("removing reading state of {}: {e:#}", path.display());
-                    }
                     None
                 }
             },
             DeleteItem::Folder(path) => {
-                let deletion = delete_folder(path, index, store);
+                let deletion = remove_folder_files(path, index);
                 result.removed_books.extend(deletion.books.iter().map(|(id, _)| id.clone()));
                 if deletion.error.is_none() {
                     result.changes.push(super::PathChange::Remove(path.clone()));
@@ -306,6 +307,12 @@ pub fn delete_selection(items: &[DeleteItem], index: &LibraryIndex, store: &Stor
         } else {
             result.deleted += 1;
         }
+    }
+    // The worker retries this for every removed book.
+    if !result.removed_books.is_empty()
+        && let Err(e) = store.remove_books(result.removed_books.iter().map(String::as_str))
+    {
+        log::warn!("removing deleted books' state: {e:#}");
     }
     result.changes.extend(parents.into_iter().filter(|p| is_empty(p)).map(super::PathChange::AddEmpty));
     result
@@ -788,7 +795,13 @@ mod tests {
             selection_contents(&items, &TextFiles::default())?,
             Contents { books: 4, folders: 1, other_files: 0 }
         );
+        let remove_calls = crate::store::remove_books_calls();
         let result = delete_selection(&items, &index, &store);
+        assert_eq!(
+            crate::store::remove_books_calls() - remove_calls,
+            1,
+            "deleting a selection removes every state in one remove_books call"
+        );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
         assert_eq!(result.deleted, 3, "a book whose sidecar stayed behind is still deleted");
         assert_eq!(result.errors.len(), 1);

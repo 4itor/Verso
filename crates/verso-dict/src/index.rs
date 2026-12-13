@@ -669,6 +669,8 @@ impl Index {
         );
         result
     }
+    /// Returns each matching definition (offset, size) at most once, even
+    /// when several aliases point to it. Exact spellings come first.
     pub fn find(&mut self, query: &str, current: &impl Fn() -> bool) -> Result<Vec<Entry>> {
         ensure!(query.len() <= MAX_WORD_BYTES, "Query is too long");
         let key = fold(query.trim());
@@ -777,6 +779,16 @@ mod tests {
         (index, built.get())
     }
     const QUERIES: [&str; 6] = ["apple", "Apple", "fruit", "cafe\u{301}", "ежик", "missing"];
+
+    #[test]
+    fn repeated_aliases_keep_distinct_definitions_in_source_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let words = [("bank", "fund"), ("bank", "land")];
+        let aliases = [("banks", 0), ("banks", 1), ("banks", 0)];
+        let (ifo, info, data_len) = write_fixture(dir.path(), &words, &aliases, false);
+        let (mut index, _) = open_counting(&ifo, &dir.path().join("cache"), &info, data_len);
+        assert_eq!(index.find("banks", &|| true).unwrap(), [("bank".into(), 0, 4), ("bank".into(), 4, 4)]);
+    }
 
     #[test]
     fn an_adopted_index_answers_like_a_device_build_without_building() {

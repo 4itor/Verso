@@ -851,6 +851,8 @@ impl Downloads {
         match saved {
             Ok(()) => {}
             Err(SaveError::Cancelled) => return Err(InstallError::Cancelled),
+            // `save` never stalls (only `save_chunked` asks before writing).
+            Err(SaveError::Stalled) => return Err(InstallError::Cancelled),
             Err(SaveError::Fetch(e)) => return Err(InstallError::Download(e)),
             Err(SaveError::Io(e)) => {
                 if e.kind() == io::ErrorKind::StorageFull {

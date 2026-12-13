@@ -39,7 +39,7 @@ impl Selection {
         let width = screen.w - 2 * t.margin;
         // Proportional button widths matching the Paperwhite mockup while keeping
         // every label untruncated on 6" panels alongside the selection count.
-        let (all_w, move_w, del_w, cancel_w) = (t.mm(18.0), t.mm(13.0), t.mm(17.5), t.mm(16.0));
+        let (all_w, move_w, del_w, cancel_w) = (t.mm(17.5), t.mm(13.5), t.mm(17.5), t.mm(18.0));
         let buttons_total = all_w + move_w + del_w + cancel_w + 3 * gap;
         let max_buttons = (width - t.mm(10.5)).max(1);
         let scale = |w: i32| if buttons_total > max_buttons { w * max_buttons / buttons_total } else { w };
@@ -126,7 +126,7 @@ impl Books {
             .filter(|p| !self.folder_protected(p))
             .cloned()
             .map(Target::Folder)
-            .chain(self.books.iter().map(|b| Target::Book(b.id.clone())))
+            .chain(self.shown_books().map(|b| Target::Book(b.id.clone())))
             .collect()
     }
     pub(super) fn retain_selection(&mut self) {
@@ -245,11 +245,21 @@ impl Books {
             .collect()
     }
     pub(super) fn delete_items(&self, targets: &[Target]) -> Vec<files::DeleteItem> {
+        self.target_items(targets, files::DeleteItem::book, files::DeleteItem::Folder)
+    }
+    pub(super) fn target_items<T>(
+        &self,
+        targets: &[Target],
+        book: impl Fn(&Book) -> T,
+        folder: impl Fn(PathBuf) -> T,
+    ) -> Vec<T> {
+        let books = targets.iter().filter(|t| matches!(t, Target::Book(_))).take(2).count();
+        let lookup = self.batch_books(books, &[]);
         targets
             .iter()
             .filter_map(|target| match target {
-                Target::Book(id) => self.book(id).map(files::DeleteItem::book),
-                Target::Folder(path) => Some(files::DeleteItem::Folder(path.clone())),
+                Target::Book(id) => lookup(id).map(&book),
+                Target::Folder(path) => Some(folder(path.clone())),
             })
             .collect()
     }

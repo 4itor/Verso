@@ -175,6 +175,7 @@ pub(super) mod tests {
                     translate: Some(translate),
                     screenshots: None,
                     progress_sync: Some(progress_sync),
+                    catalogs: None,
                 },
             ));
             let server = Server::start("127.0.0.1:0".parse().unwrap(), api, Timeouts::default()).unwrap();

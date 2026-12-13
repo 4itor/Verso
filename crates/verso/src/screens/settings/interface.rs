@@ -19,6 +19,7 @@ use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{KeyboardLayout, TopBar, fix_keyboard_layouts};
 
 use super::model::{Page, Row, RowEvent, RowId, Section};
+use super::picker::{top_bar, top_bar_gesture};
 use super::{Env, PageId, SettingsScreen, join, save};
 
 /// The interface font's name, for its row and search.
@@ -191,9 +192,7 @@ pub(super) struct InterfaceFontScreen {
 
 impl InterfaceFontScreen {
     pub(super) fn new(t: &Theme, screen: Rect, env: Env) -> Self {
-        let mut top = TopBar::new(PageId::InterfaceFont.title(env.store.l10n()), true);
-        top.show_battery = true;
-        top.place(screen, t);
+        let top = top_bar(PageId::InterfaceFont.title(env.store.l10n()), screen, t);
         let (list, fonts, fonts_pending) = Self::list(t, screen, &top, &env.store);
         Self { env, screen, top, list, fonts, fonts_pending }
     }
@@ -270,7 +269,7 @@ impl Screen for InterfaceFontScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        if self.top.on_gesture(&g) {
+        if top_bar_gesture(&mut self.top, &g, cx) {
             return Action::Pop;
         }
         let before = self.list.visual_state();

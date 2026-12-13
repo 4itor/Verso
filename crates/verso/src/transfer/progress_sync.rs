@@ -75,6 +75,11 @@ impl ProgressSync {
             Some(p) => Some(password_key(p)),
             None => None,
         };
+        // A different server must not receive the saved key with the login.
+        let saved = self.store.settings().progress_sync;
+        if key.is_none() && !saved.key.is_empty() && address.as_deref().is_some_and(|a| a != saved.address) {
+            return err(400, &l10n.t("sync-web-address-needs-password"));
+        }
         let changed = address.is_some() || username.is_some() || key.is_some();
         let mut updated = None;
         if let Err(e) = self.store.update_settings(|settings| {
@@ -167,6 +172,21 @@ mod tests {
             assert!(!text.contains("hunter2") && !text.contains(&sync.key), "{text}");
         }
         assert!(!env.activity.0.lock().unwrap().is_empty());
+
+        // A new server must not inherit the saved key: an address change
+        // without the password is refused and saves nothing; supplying
+        // the password accepts it.
+        let (code, body) = env.put("/api/sync", json!({"address": "http://other.example.lan:3000"}));
+        assert_eq!(code, 400, "{body}");
+        assert_eq!(body, json!({"error": "Enter the password again for the new server."}));
+        assert_eq!(env.store.settings().progress_sync.address, "http://sync.example.lan:3000");
+        // The page always sends the address, so resending the saved one
+        // without the password still saves.
+        assert_eq!(env.put("/api/sync", json!({"address": "http://sync.example.lan:3000"})).0, 200);
+        let (code, body) =
+            env.put("/api/sync", json!({"address": "http://other.example.lan:3000", "password": "hunter2"}));
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(env.store.settings().progress_sync.address, "http://other.example.lan:3000");
 
         // Live-data edits lock writes with 409.
         env.store.note_live_data_edit();

@@ -28,7 +28,7 @@ use crate::platform::{NetError, ssh};
 use crate::store::AutoRotate;
 use crate::sync::{AddressError, SyncError};
 use crate::update::download::{DownloadError, MIN_BATTERY};
-use crate::update::{CheckError, CheckFailure, Status};
+use crate::update::{CheckError, CheckFailure, OfferSource, Status};
 
 const SHORT_MONTH_KEYS: [&str; 12] = [
     "month-short-1",
@@ -405,6 +405,11 @@ pub fn update_status_note(status: &Status, when: impl Fn(u64) -> String, l10n: L
     if status.checking {
         return l10n.t("update-status-checking").into_owned();
     }
+    if let Some((offer, OfferSource::File)) = status.update() {
+        let args = [("version", offer.version.to_string().into()), ("device", crate::platform::device_name().into())];
+        let blocked = status.file.as_deref().is_some_and(|f| f.blocked());
+        return l10n.fmt(if blocked { "update-status-from-file-blocked" } else { "update-status-from-file" }, &args);
+    }
     if let Some(problem) = &status.problem {
         return check_error_plain(problem, l10n);
     }
@@ -451,6 +456,9 @@ pub fn download_error_title(error: &DownloadError, l10n: L10n) -> Cow<'static, s
         DownloadError::Check(CheckError::Fetch(F::Tls(_))) => "update-dl-title-tls",
         DownloadError::Check(CheckError::Fetch(_)) => "update-dl-title-server",
         DownloadError::Check(CheckError::Release(_)) | DownloadError::Damaged(_) => "update-dl-title-verification",
+        DownloadError::PartDamaged(_) => "update-dl-title-part-damaged",
+        DownloadError::FilesChanged => "update-dl-title-files-changed",
+        DownloadError::Blocked(_) => "update-dl-title-blocked",
         DownloadError::Check(CheckError::Refused(_)) => "update-dl-title-refused",
         DownloadError::Check(CheckError::Unread) => "update-dl-title-unread",
         DownloadError::LowBattery(_) => "update-dl-title-low-battery",
@@ -497,6 +505,9 @@ pub fn download_error_plain(error: &DownloadError, l10n: L10n) -> String {
         DownloadError::NotInstalled => l10n.t("update-dl-err-not-installed").into_owned(),
         DownloadError::Network(_) => l10n.t("update-dl-err-network").into_owned(),
         DownloadError::Damaged(_) => l10n.t("update-dl-err-damaged").into_owned(),
+        DownloadError::PartDamaged(file) => l10n.fmt("update-dl-err-part-damaged", &[("file", file.as_str().into())]),
+        DownloadError::FilesChanged => l10n.fmt("update-dl-err-files-changed", &[("device", device.into())]),
+        DownloadError::Blocked(files) => l10n.fmt("update-dl-err-blocked", &[("files", files.join(", ").into())]),
         DownloadError::Storage(_) => l10n.fmt("update-dl-err-storage", &[("device", device.into())]),
         DownloadError::Cancelled => l10n.t("update-dl-err-cancelled").into_owned(),
     }
@@ -615,6 +626,7 @@ pub fn sync_error(error: &SyncError, l10n: L10n) -> String {
         SyncError::Status(code) => l10n.fmt("sync-err-status", &[("code", (*code).into())]),
         SyncError::Network(e) => l10n.fmt("sync-err-network", &[("error", e.as_str().into())]),
         SyncError::Unreadable => l10n.t("sync-err-unreadable").into_owned(),
+        SyncError::Conflict => l10n.t("sync-err-conflict").into_owned(),
         SyncError::NotKept => l10n.t("sync-err-not-kept").into_owned(),
         SyncError::Off => l10n.t("sync-err-off").into_owned(),
         SyncError::NoLogin => l10n.t("sync-err-no-login").into_owned(),

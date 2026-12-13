@@ -28,7 +28,6 @@ ROOT="${VERSO_STORAGE_ROOT:-/mnt/us}"
 PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="${1:-}"
 LIST="${PKG_DIR}/files.txt"
-PAYLOAD="${PKG_DIR}/payload"
 
 is_safe_rel() {
     case "$1" in
@@ -62,11 +61,9 @@ if [ -f "${LIST}" ]; then
         is_safe_rel "${rel}" || continue
         dst="${ROOT}/${rel}"
         if [ "${rel}" = "documents/Verso.sh" ]; then
-            if [ -f "${dst}" ]; then
-                if grep -q '^# Name: Verso$' "${dst}" 2>/dev/null ||
-                    { [ -f "${PAYLOAD}/${rel}" ] && cmp -s "${dst}" "${PAYLOAD}/${rel}" 2>/dev/null; }; then
-                    rm -f "${dst}"
-                fi
+            # install.sh deleted the payload, so the header tells ours apart.
+            if grep -q '^# Name: Verso$' "${dst}" 2>/dev/null; then
+                rm -f "${dst}"
             fi
         else
             rm -f "${dst}"

@@ -1,0 +1,64 @@
+{
+  "@context": "http://readium.org/webpub-manifest/context.jsonld",
+  "metadata": {
+    "title": "Komga Library: Saga",
+    "numberOfItems": 2
+  },
+  "links": [
+    {
+      "href": "/opds/v2/search?query={query}",
+      "type": "http://opds-spec.org/type/search",
+      "templated": true,
+      "title": "Search"
+    }
+  ],
+  "navigation": [
+    {
+      "title": "Saga series",
+      "identifier": "urn:komga:series:saga",
+      "href": "/series/saga",
+      "type": "http://opds-spec.org/type/link/navigation"
+    }
+  ],
+  "groups": [
+    {
+      "metadata": { "title": "Saga" },
+      "publications": [
+        {
+          "metadata": {
+            "@type": "http://schema.org/Book",
+            "identifier": "urn:komga:series:saga:book:1",
+            "title": "Saga",
+            "contributors": [
+              { "@type": "http://schema.org/Person", "name": "Vaughan, Brian K.", "role": "aut" },
+              { "@type": "http://schema.org/Person", "name": "Staples, Fiona", "role": "art" }
+            ],
+            "language": "en",
+            "description": "The first volume of Saga.",
+            "published": "2012-09-01T00:00:00Z"
+          },
+          "links": [
+            {
+              "href": "/api/v1/series/saga/books/1/file/cbz",
+              "type": "http://opds-spec.org/type/acquisition/open-access",
+              "properties": {
+                "indirectAcquisition": [
+                  { "type": "application/x-cbz" }
+                ],
+                "numberOfBytes": 52428800
+              }
+            }
+          ],
+          "images": [
+            {
+              "href": "/api/v1/series/saga/books/1/thumbnail",
+              "type": "http://opds-spec.org/type/image/thumbnail",
+              "width": 800,
+              "height": 1200
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

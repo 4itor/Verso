@@ -121,6 +121,10 @@ pub struct App {
     ambient_lux_min: u32,
     ambient_lux_max: u32,
     ambient_last_summary: Option<Instant>,
+    /// When auto brightness last changed the level, so a powerd reading
+    /// taken while that write was in flight isn't read as another
+    /// controller.
+    ambient_changed_at: Option<Instant>,
     pub battery: Option<Battery>,
     usb_prompt: Option<Box<dyn Screen>>,
     usb_connected: bool,
@@ -164,6 +168,9 @@ pub struct App {
     net_seen: u64,
     /// The drawer's Sleep tile, for the platform (`take_sleep_request`).
     sleep_request: bool,
+    /// The area the drawer covered when its Sleep tile asked: a refusal
+    /// returns to the screen and flashes it.
+    sleep_drawer: Option<Rect>,
     /// A problem report the drawer's Report tile is building.
     report: Option<crate::report::Building>,
     /// The drawer's Sync tile sent *Sync now* and waits for the answer
@@ -216,6 +223,7 @@ impl App {
             ambient_lux_min: 0,
             ambient_lux_max: 0,
             ambient_last_summary: None,
+            ambient_changed_at: None,
             battery: None,
             usb_prompt: None,
             usb_connected: false,
@@ -238,6 +246,7 @@ impl App {
             net: None,
             net_seen: 0,
             sleep_request: false,
+            sleep_drawer: None,
             report: None,
             syncing: None,
             screenshot_pending: false,
@@ -704,7 +713,7 @@ impl App {
             if screenshot {
                 self.start_screenshot(screenshot::Shot::of(&self.canvas));
             }
-            let updates = damage::plan(&damage::Tiles::clean(bounds), bounds, &[], RefreshMode::Ui, &forced);
+            let updates = damage::plan_forced(bounds, &forced);
             self.remember_fast_debt(&updates);
             log::trace!("frame: canvas kept, {} update(s)", updates.len());
             return updates;
@@ -777,12 +786,14 @@ impl App {
             self.diff.mark_canvas_as_baseline();
             vec![Update { rect: bounds, mode: strongest }]
         } else {
-            // Pixels covered by a forced flash (Clean or Full) will be sent to the panel
-            // with the strongest mode anyway: tile diffing neither reads them
-            // (most of a grid-only library frame's diff time) nor emits a
+            // Pixels covered by a forced refresh of Ui or stronger (a List
+            // page, a flash, `Fast` debt) go out at that mode anyway, since
+            // DrawCx::hint only emits Fast or Ui: tile diffing neither reads
+            // them (most of a library frame's diff time), nor binarizes a
+            // `Fast` hint's grays there that would go out at Ui, nor emits a
             // redundant Ui update along unaligned edges of the forced rect.
-            let flashed: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Clean).map(|u| u.rect).collect();
-            self.diff.present(&mut self.canvas, &flashed, &hints, RefreshMode::Ui, &forced)
+            let skipped: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Ui).map(|u| u.rect).collect();
+            self.diff.present(&mut self.canvas, &skipped, &hints, RefreshMode::Ui, &forced)
         };
         let diffed = sync_time + diff_started.elapsed();
         self.remember_fast_debt(&updates);
@@ -1171,6 +1182,7 @@ impl App {
     /// first reading applies at once), and tell the platform. A failed save
     /// puts the button back, like the drawer's other two-state tiles.
     pub(super) fn set_auto_brightness_from_drawer(&mut self, on: bool) {
+        log::info!("auto brightness {} (Auto button)", if on { "on" } else { "off" });
         self.auto_brightness = on;
         self.auto_brightness_request = Some(on);
         if on {
@@ -1210,6 +1222,7 @@ impl App {
         if !self.auto_brightness {
             return;
         }
+        log::info!("auto brightness off (brightness moved by hand)");
         self.auto_brightness = false;
         self.auto_brightness_request = Some(false);
         if let Some(drawer) = &mut self.drawer
@@ -1261,6 +1274,7 @@ impl App {
             self.frontlight = Some(next_light);
             self.light_request = Some(next_light);
             self.light_changed = true;
+            self.ambient_changed_at = Some(now);
             let bucket = self.follower.bucket().map_or("?", |b| b.name());
             log::info!("ambient: lux={lux} bucket={bucket} level={previous}→{next}");
             if self.drawer.as_mut().is_some_and(|drawer| drawer.set_light_level(next)) {
@@ -1268,6 +1282,27 @@ impl App {
             }
         }
         self.ambient_summary(now);
+    }
+
+    /// powerd's light level, read by the ambient reader once a minute while
+    /// auto brightness is on. A level other than the one Verso set means
+    /// something else moved the light (Amazon's `flAuto`, which the
+    /// launcher pauses, or another tool): logged only, for problem reports.
+    /// Skipped within
+    /// 10 s of Verso's own change, whose write may still be in flight.
+    pub fn on_light_level(&mut self, level: u8) {
+        let Some(light) = self.frontlight else { return };
+        if self.asleep || !self.auto_brightness || light.brightness == level {
+            return;
+        }
+        let now = Instant::now();
+        if self.ambient_changed_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(10)) {
+            return;
+        }
+        if self.drawer.as_ref().is_some_and(|drawer| drawer.light_dragging()) {
+            return;
+        }
+        log::warn!("ambient: powerd's light is at {level}, not Verso's {}: something else moved it", light.brightness);
     }
 
     /// Once a minute while auto brightness is on, one `ambient:` summary line
@@ -1308,6 +1343,9 @@ impl App {
                 self.l10n.fmt("sleep-refused-failed", &[("device", crate::platform::device_name().into())])
             }
         };
+        if let Some(area) = self.sleep_drawer.take() {
+            self.flash_drawer_area(area);
+        }
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.needs_redraw = true;
     }
@@ -1332,6 +1370,7 @@ impl App {
         // Cancel captures before dropping raw touch state, including overlays.
         self.on_gesture(Gesture::Cancel(crate::geom::Point::default()));
         self.drop_drawer();
+        self.sleep_drawer = None;
         // The requested frame never drew; the wake frame is a different screen.
         self.screenshot_pending = false;
         // `end_countdown` drops the pill too: `Instant` doesn't advance across
@@ -1579,6 +1618,55 @@ impl App {
         self.needs_redraw = true;
     }
 
+    /// A catalogue sheet's *Open* (`Action::OpenBook`): pop back to the
+    /// Books screen at the stack's bottom and open the book there, the
+    /// normal way. Books hasn't applied the worker's snapshot with the
+    /// download yet, so the carried `Book` is what opens. When the book
+    /// can't open (it's gone, or its saved state couldn't be read), the
+    /// catalogue comes back on top with the gone message, and its sheet
+    /// offers *Download* again.
+    fn open_downloaded(&mut self, book: crate::library::Book) {
+        if self.stack.len() < 2 {
+            return;
+        }
+        // The catalogue stays under Books while it tries, so a failure
+        // leaves the stack as it was (its sheet still open).
+        let dark = self.dark_mode();
+        let bounds = self.canvas.bounds();
+        let opened = {
+            let mut cx = EventCx {
+                theme: &self.theme,
+                screen: bounds,
+                l10n: self.l10n,
+                now: Instant::now(),
+                battery: self.battery,
+                toast: &mut self.toast,
+                forced: &mut self.forced,
+                needs_redraw: &mut self.needs_redraw,
+                swipe: &mut self.swipe,
+                dark,
+            };
+            self.stack[0].open_book(&book, &mut cx)
+        };
+        if opened {
+            self.stack.truncate(1);
+            self.with_screen(|screen, cx| {
+                screen.on_return(cx);
+                Action::None
+            });
+            self.needs_redraw = true;
+        } else {
+            // Books couldn't open it (its toast already explains why,
+            // where it has one): back on the catalogue, say it's gone so
+            // the sheet's *Download* again is the way on.
+            if self.toast.is_none() {
+                let message = self.l10n.t("catalog-book-gone").into_owned();
+                self.toast = Some(crate::ui::widgets::Toast::new(message, None, Instant::now()));
+            }
+            self.needs_redraw = true;
+        }
+    }
+
     fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
         let dark = self.dark_mode();
         let Some(screen) = self.stack.last_mut() else { return };
@@ -1650,6 +1738,7 @@ impl App {
             Action::OpenTopDrawer => self.open_drawer(),
             Action::OpenSettings(page) => self.open_settings(page),
             Action::OpenUserGuide => self.open_user_guide(),
+            Action::OpenBook(book) => self.open_downloaded(*book),
         }
         self.finish_dark_wait_if_ready();
     }

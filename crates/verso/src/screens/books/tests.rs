@@ -7,6 +7,7 @@ use crate::library::selection_tests::book;
 use crate::platform::KeyAction;
 
 mod book_actions;
+mod catalogs;
 mod covers_warm;
 mod fits;
 mod home;
@@ -32,6 +33,12 @@ impl Books {
     pub(super) fn browse_menu(&self) -> Option<&PopupMenu> {
         match &self.overlay {
             Some(Overlay::Browse(it)) => Some(it),
+            _ => None,
+        }
+    }
+    pub(super) fn catalogs_menu(&self) -> Option<&PopupMenu> {
+        match &self.overlay {
+            Some(Overlay::Catalogs(_, it)) => Some(it),
             _ => None,
         }
     }
@@ -70,6 +77,11 @@ impl Books {
             Some(Overlay::Jump(it)) => Some(it),
             _ => None,
         }
+    }
+    /// `Screen::open_book` (a catalogue sheet's *Open*), as the app
+    /// calls it on Books after popping back to it.
+    pub(super) fn open_book_via_screen(&mut self, book: &Book, cx: &mut EventCx) -> bool {
+        <Self as Screen>::open_book(self, book, cx)
     }
 }
 
@@ -136,10 +148,11 @@ fn paperwhite() -> crate::platform::DeviceInfo {
     }
 }
 
-/// Passes on the library worker's replies while `busy` holds (5 s at
-/// most), and returns the toasts they raised.
+/// Passes on the library worker's replies while `busy` holds (30 s at
+/// most: a first scan takes over 4 s in a debug build, longer under a loaded
+/// full suite), and returns the toasts they raised.
 fn wait_while(books: &mut Books, t: &Theme, screen: Rect, busy: impl Fn(&Books) -> bool) -> Vec<String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut toasts = Vec::new();
     while busy(books) {
         assert!(std::time::Instant::now() < deadline, "the library worker never finished");

@@ -37,18 +37,31 @@ KUAL: **5.16.2.1.1** on the Paperwhite 3, Basic 2, Oasis 1 and Oasis 2,
 **Other ways to install and start Verso:**
 
 - **KPM:** use this on 5.19.4 and later if `.sh` items don't show up in your
-  library, or if you prefer a package manager. Copy `verso-<version>.kpkg` to
-  the top folder of the Kindle drive over USB and eject. Then type
-  `;kpm install file:///mnt/us/verso-<version>.kpkg` in the Kindle's search bar
-  (over SSH or in kterm, leave out the `;`). Start Verso with
-  `;kpm launch verso`.
+  library, or if you prefer a package manager. It installs Verso over Wi-Fi,
+  with no computer. The Kindle's search bar silently drops any command with a
+  `.` or `:` in it, so you add Verso's repository from kTerm, a terminal app.
+  Connect the Kindle to Wi-Fi. Type `;kpm install kterm` in the search bar,
+  and then `;kpm launch kterm` to open kTerm. In kTerm, type
+  `/var/local/kmc/bin/kpm add-repo https://updates.verso-reader.app/kpm.json`
+  and then `/var/local/kmc/bin/kpm install verso`. Close kTerm and start Verso
+  with `;kpm launch verso` in the search bar. You only need to add the
+  repository once. Over SSH, run the same two commands. If KPM reports a
+  permission or database error, run each one as
+  `/var/local/kmc/bin/su -c "<command>"` instead.
+- **KPM without Wi-Fi:** this needs kTerm already installed, or SSH. Download
+  the `.kpkg` file from the release, such as `verso-0.5.1.kpkg`. Copy it over
+  USB to the top folder of the Kindle drive, next to the `documents` folder,
+  not inside it. Keep its name exactly as it is; some browsers add `.gz` or
+  `.tar` to it, so remove anything added. Eject the Kindle, open kTerm and run
+  the command with the real file name, for example
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.5.1.kpkg`.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
 computer over MTP instead of as a USB drive. On these, Windows may copy the
 `verso` folder as a single file named `verso` instead of a folder. It may
 also hang when deleting or replacing files in the `documents` folder. If this
-happens, install with KPM instead: you only copy one file, the `.kpkg`.
+happens, install with KPM over Wi-Fi instead, which copies nothing.
 
 While Verso runs, its launcher pauses Amazon's interface in the background.
 When you exit Verso, or if it crashes, you always return to Amazon's home
@@ -147,6 +160,13 @@ shows today's time, or this week's when nothing was read today.
 A book's *Details* also show its stats, and the **Finished** sheet shows how
 long you spent reading the book.
 
+To start a book's stats over, for example before rereading it, tap **Reset**
+in its *Details*, or open it in the **Books** tab and tap **Reset** there. To start every book's over, use **Settings →
+Library → Home → Reset reading stats**. Both ask first. A reset deletes the
+reading time, pages and sessions, which also changes your totals, streaks and
+calendar. The dates you finished books stay, and so does your daily goal. A
+reset can't be undone. Reading starts counting again the next time you read.
+
 ### Folder browser
 
 Verso looks for books in the folders chosen during setup (or
@@ -218,6 +238,10 @@ only such files is hidden.
     ratio.
   - **Series numbers on covers** (on by default): shows each book's series
     number in the top-right corner of its cover.
+  - **Formats on books** (on by default): shows a book's format, such as
+    PDF, CBZ or FB2, in the bottom-left corner of its cover. In List view the
+    format follows the author. EPUB books show no format, since most books are
+    EPUBs. A book's **Details** always name its format.
 - **Progress bars** appear under covers, and under rows in List view. In
   **Settings → Library → Progress bars**, choose a **Style**: *Solid* (default)
   or *Dotted*, where the read part shows as larger dots. **Bar length follows
@@ -299,6 +323,55 @@ Long-press a book or folder for its action menu:
 If an item has the same name as one already there, choose **Skip** or **Keep
 both**; **Apply to all** uses the same answer for the rest. Moving keeps each
 book's reading position and its `.sdr` folder.
+
+### Catalogs
+
+You can browse an OPDS 1 or OPDS 2 catalogue over Wi-Fi and download books
+straight to your library. For example, you can use Calibre's content server
+on a computer connected to the same network.
+
+Open **Settings → Library → Catalogs → Add catalogue**. Choose a **Preset**
+to fill in all or part of the address. For Calibre, enter the computer's
+address and the server's port followed by `/opds`, for example
+`http://192.168.1.20:8080/opds`. Keep Calibre's server running while you
+browse and download. For a server without a preset, choose **Other** and
+enter its full OPDS address.
+
+Give the catalogue a name and enter a username and password if the server
+requires them. Each field saves when you finish editing it. Tap **Test
+connection** to check the address and login. You can also paste these
+details into **Catalogs** on the **Settings** tab of the Wi-Fi transfer
+web app. Leave the password blank there to keep the saved password.
+
+Verso stores catalogue passwords in plain text on the Kindle. Use HTTPS
+when the server offers it. Only enter credentials over HTTP or in the
+Wi-Fi transfer web app on a network you trust.
+
+Tap the books icon next to Wi-Fi transfer on Home or Library. If you have
+several catalogues, choose one. Tap a section to browse it. Use the pager
+to move through a long list. **Previous** and **Next** fetch more pages
+from the server. If the catalogue offers search, tap the magnifying glass,
+type a query and tap **Done**.
+
+From any page of the main list, tap **Back** once to close the catalogue.
+From a section or search results, **Back** returns you to the page you left.
+Automatic Wi-Fi keeps the connection on while the catalogue is open.
+
+Tap a book for its details. Choose **Download** or tap the format you want.
+**Sample** downloads only a preview. The sample goes into your library,
+but the book's details still offer the full book's formats. Verso can
+download freely available files. It cannot buy or borrow books for you.
+
+Downloads run one at a time. You can leave the catalogue and read while
+they finish. A cancelled or failed download starts from the beginning
+when you try again. A text or Markdown download that turns out to be a web
+page, such as the server's login page, is refused. Once the book is in your library, tap **Open** on its
+details sheet to read it.
+
+By default, Verso saves downloads in the library folder with the most
+books. To change that, open **Settings → Library → Catalogs → Save books
+to**. If the chosen folder becomes unavailable, Verso uses the default.
+Removing a catalogue leaves its downloaded books in your library.
 
 ---
 
@@ -410,6 +483,11 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   and the periodic full refresh, don't animate. In dark mode, some Kindles play
   the animation and others, such as the Paperwhite 6, turn the page without
   it. The Colorsoft never animates dark pages.
+- **Font’s own hinting** (**Settings → Display**, off by default): when on,
+  letters use the hints the font carries, as its designer drew them, which
+  some readers find sharper. Off, Verso adjusts letters to the pixel grid
+  itself. It takes effect at once and never changes where lines and pages
+  break. PDFs and comics are drawn as they are and don't change.
 - **Bookmark corner:** tapping the top-right corner adds or removes a bookmark
   on the page. You can turn this off in **Settings → Reading → Tap zones**.
 - **Reading mark:** long-press the left or right page margin beside a line to
@@ -489,11 +567,18 @@ date and time, such as `2026-12-08 14-03-21.png`, in the
 off by default. Only Kindles with a light sensor have the button, such as the
 Paperwhite Signature Edition, the Colorsoft, the Oasis, the Voyage and the
 Scribe. When Auto is on, Verso checks the light every few seconds while the
-Kindle is awake. When the room gets darker or brighter, the brightness starts
-to follow within about ten seconds and changes in small steps. Warmth stays
-where you set it. Moving the Light slider or tapping **Light** turns Auto off,
+Kindle is awake. When you turn Auto on, the brightness changes at once. After
+that, when the room gets darker or brighter, the brightness follows within
+about ten seconds, in one change. A dark room gets a dim light, and a brighter
+room gets a brighter one, so the screen doesn't glare at night. In direct
+sunlight the light turns off, because the screen reads well without it. Warmth
+stays where you set it. Moving the Light slider or tapping **Light** turns Auto off,
 but changing Warmth doesn't. When you turn Auto off, the brightness stays where
 Auto left it.
+
+While Verso is open, it pauses the Kindle's own automatic brightness, so the
+two don't both move the light. The Kindle's setting comes back when you leave
+Verso.
 
 **Orientation** (also in **Settings → Display**) shows four arrows: tap the one
 on the side that should be the top. Oasis Kindles and the Kindle Scribe 2
@@ -634,7 +719,8 @@ books reopen instantly.
       the chosen weight is drawn thicker or thinner.
     - **Line spacing:** 90 to 200%.
     - **Contrast:** makes the letters darker or lighter, without laying the
-      book out again.
+      book out again. It goes from `−5` to `+34`. Above `+16`, each tap changes
+      it by 6.
     - **Hyphenation**
     - **Book styles:** turn this off to ignore the book's own CSS.
   - **Format tab:** **Word spacing** (50 to 200%), **Alignment** (the book's
@@ -887,6 +973,10 @@ dictionaries straight from Verso or add your own **StarDict** files.
   KOReader's folder or another folder you added can only be turned off in
   Verso.
 
+If you exit Verso while a pack is still installing or being removed, Verso
+may stay open and show *"Still saving dictionary settings. Try again in a
+moment."* Wait a moment, then exit again.
+
 ### Sets, languages and word forms
 
 Open **Settings → Dictionaries & translation → Dictionaries**, or **Manage
@@ -963,6 +1053,11 @@ don't want to type the code each time, turn **Require code** off in
 open the page without a code, so only do that on a network you trust. The
 change applies the next time you open Wi-Fi transfer.
 
+After 50 wrong codes in one transfer session, from any device, sign-in
+locks. The Kindle then shows **Sign-in locked** instead of the code. To get a
+new code, tap **Done** and open Wi-Fi transfer again. Browsers that are
+already signed in keep working.
+
 The page uses the same language as Verso's interface.
 
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
@@ -993,7 +1088,9 @@ when you exit to connect over USB, or after 10 minutes without activity.
   System folders are hidden. Verso's own app and live data, and common
   jailbreak tools (KUAL, MRInstaller, usbnet and others), are read-only
   unless developer mode is on. Deleting a library folder or a KOReader folder
-  asks you to confirm twice.
+  asks you to confirm twice. `settings.json` and `catalogs.json` in
+  `/mnt/us/verso/data/` hold your passwords and keys, so they can't be
+  downloaded.
 - **Settings:** under **Translation**, pick the translation service, and paste
   or remove a DeepL key. The page isn't encrypted, so only do this on a
   network you trust. Under **Sync**, paste the address, username and password
@@ -1050,7 +1147,9 @@ book can't be read, that book is skipped and tried again next time, and the
 others are still sent. The same happens when the server accepts a book's first
 position but then has no record of it. This usually means the address or
 username isn't the account you look at elsewhere, and the line under **Sync
-now** says so. The line under it shows the last result. Turning sync Off keeps your
+now** says so. If the server keeps none of the books Verso sends, automatic
+sync waits longer between tries, and the last result reads *"The server
+didn't keep the position"*. The line under it shows the last result. Turning sync Off keeps your
 choices for when you turn it on again.
 
 On the **Server** page:
@@ -1065,6 +1164,11 @@ On the **Server** page:
   CrossPoint Sync app or website); Verso never creates one. The password is saved only as a hash, never itself. **Test
   connection** checks the address and login without syncing. If the server
   says the login is wrong, automatic sync waits until you change it.
+  Enter the address the server finally answers at. If the server sends Verso
+  on to another address, for example from `http://` to `https://` or to the
+  same address with a slash at the end, **Test connection** and **Sync now**
+  show *"The server answered 301"* (or another number starting with 3). In
+  that case, enter the address it sends you to.
 - **Send book details** is available only for *CrossPoint* and *Other*.
   It defaults to on for *CrossPoint* and off for *Other*.
   If you set up CrossPoint Sync's hosted server under *Other* before the
@@ -1091,11 +1195,13 @@ which never shows them again.
 With **Check the server** on Automatic, Verso checks when you open a book and
 when the Kindle wakes with a book open. With **Send my position** on Automatic,
 it sends your position when you close the book, when the Kindle sleeps, and
-while you read. Sends while you read only use Wi-Fi that's already connected.
-Sleep never waits for the network. Positions that couldn't be sent wait, and go
-out the next time Wi-Fi connects or the Kindle wakes. A direction on **Manual**
-does nothing by itself: **Sync now**, in Settings or as a Top Drawer tile, does
-both a send and a check.
+while you read. While you read and when the Kindle goes to sleep, Verso
+can only send if Wi-Fi is already connected. Otherwise, it saves your place
+and tries again when Wi-Fi connects or the Kindle wakes. If you're switching
+devices, use **Sync now** before putting the Kindle to sleep.
+
+A direction on **Manual** does nothing by itself. **Sync now** in Settings
+or the Top Drawer does both a send and a check.
 
 The **Sync options** page sets when the Automatic directions run:
 
@@ -1103,7 +1209,8 @@ The **Sync options** page sets when the Automatic directions run:
   default. With both off, only **Sync now** checks.
 - **Send while reading** sets how often your position is sent while you read:
   *Off*, *1 min*, *5 min* (the default) or *15 min*. The send happens on the
-  first page turn after that time. Closing the book and sleeping always send.
+  first page turn after that time. Verso also saves your place for sending
+  when you close the book or put the Kindle to sleep.
 - **Turn Wi-Fi on to sync** works with Automatic Wi-Fi (**Settings → Wi-Fi &
   transfer**). Opening, waking and closing a book turn Wi-Fi on for the sync
   when the battery is at the level you pick or charging: *Never*, *10%+*,
@@ -1117,23 +1224,27 @@ The **Sync options** page sets when the Automatic directions run:
   it a different book on the server: its position goes out under the new
   name.
 
-When another device read further, Verso shows the same card KOReader's own
-progress check uses: *"Phone: p. 214 · 62% · 2 hours ago"*, with **Stay here**
+When another device has a newer position, Verso shows a card like
+*"Phone: p. 214 · 62% · 2 hours ago"*, with **Stay here**
 and **Go there**. An answer that arrives after you've turned the page, or after
 the Kindle wakes, shows as a small pill over the page instead, which goes away
 on the next turn. Verso never jumps on its own: **Go there** is the only thing
 that moves you, and it leaves a way back.
 
-Verso never overwrites a position another device read further to. When a send
-stops for that reason, Verso remembers the other device's position. It offers
-it the next time you open the book, even with checking on Manual or without a
-network.
+A newer position can be earlier in the book. If another device has a new
+position you haven't seen, Verso keeps it on the server. **Sync now** tells
+you when this happens in the open book. Verso remembers the position so it
+can offer it the next time you open the book, even with checking on Manual
+or without a network.
 
 The first **Sync now** for an account also sends the position of every book
-you've opened before, the most recently opened first. Books that another device
-read further are skipped and show the card when you next open them. Later taps
-send only what changed. After you switch to another server or account, its
-first **Sync now** sends all your books again.
+you've opened before, the most recently opened first. Verso skips books
+with a newer position on another device and shows the card when you next
+open them. Later taps send the open book's position and any other pending
+positions. After you switch to another server or account, the first
+**Sync now** sends all your books again. If another device read further in a
+book on the new account, Verso offers that position instead of sending over
+it.
 
 With *File contents*, the server compares the first few kilobytes of the
 file, so only byte-identical copies of the same book sync with each other. Use
@@ -1196,6 +1307,29 @@ day, and not below 20% battery unless the Kindle is charging.
   with such a highlight, that version can't save new highlights, notes or
   bookmarks until you update again.
 
+### Updating without Wi-Fi
+
+If your Kindle never goes online, you can update it from a file. This works from Verso 0.6.0 on. An older Verso doesn't look for files, so update it once by unpacking the release zip by hand, as for a first install, or update it online.
+
+1. Connect the Kindle to your computer and copy `verso-<version>.zip` to the top folder of the Kindle drive, or to its `documents` folder. This is the same zip as a first install, and it stays packed. On a Kobo, copy `verso-<version>-kobo.zip` to the top folder of the drive.
+2. Check that you copied the zip itself. Some browsers and computers unpack a zip when it downloads (Safari on macOS may), and Verso can't use the unpacked folder.
+3. If you installed any downloads from the list below, such as fonts or Russian word forms, copy their files from the same release beside the zip. They are named like `fonts-serif-<version>.tar.gz` (`kobo-fonts-serif-<version>.tar.gz` on a Kobo). A download you installed keeps the old version of its files until you do this, so the update waits for the file of any installed download that the new release changes. A file for a download you haven't installed is installed along with the update.
+4. Eject the Kindle and start Verso.
+
+Home and **Settings → Updates & downloads** now offer the update as coming from a file, with its release notes. **Update** restarts Verso into the new version. It uses the same checks, 2-minute trial, automatic rollback and **Go back** as an online update, and it never turns Wi-Fi on. **Skip this version** works as it does for an online update. **Later** hides the offer until you start Verso again or copy a different file.
+
+Once the new version has started, Verso deletes the files the next time it starts, you open **Settings → Updates & downloads** or you install another update from a file. If the update is rolled back, it keeps them. Only the files the update used are deleted: other copies, such as an older zip or a second copy in another folder, stay until you delete them.
+
+Verso ignores a file it can't use. **Settings → Updates & downloads** names up to three of them, each with a reason:
+
+- *is for an older Verso*: the release is older than the one you have.
+- *isn’t a Verso release zip from 0.6.0 or later*: the zip is from an older release, or someone unpacked it and zipped it again. Copy the zip from the release page without changing it.
+- *needs a newer Verso*: the release uses a format your Verso can't read yet. Update Verso online, or by hand, first.
+- *isn’t signed by Verso, so it was ignored*: the file isn't an official release, or it was changed after Verso signed it.
+- *is damaged*: the copy is incomplete or broken. Copy it again.
+
+A damaged download file stops the update before anything changes. A message names the file, and you copy it again.
+
 ### Downloads
 
 **Settings → Updates & downloads → Downloads** links to **Get dictionaries**,
@@ -1220,6 +1354,16 @@ needed:
 book, and use the same safety checks and rollback as an update. Installing a
 download requires the latest version of Verso. Removing one doesn't need Wi-Fi;
 its files are cleaned up at the next update or download.
+
+To install a download without Wi-Fi, copy its file from the release of the
+version you have installed, such as `fonts-serif-<version>.tar.gz`, to the same
+place as an update zip: the top folder of the Kindle drive or its `documents`
+folder. Downloads then lists it as *From a file on your Kindle*, and **Install**
+uses the file instead of downloading. Verso deletes the file once the download
+is installed. A file from another release isn't used. This works once the
+version you have came from an update made by Verso 0.6.0 or later, or from
+unpacking its release zip. It also needs Verso to be up to date with the newest
+release it knows of; otherwise, update Verso first.
 
 After fonts change, Verso lays out books again. Books that Verso hasn't
 prepared in the background may take longer to open the first time.
@@ -1272,8 +1416,9 @@ Two pages are worth a note:
   pack, Verso uses Inter and the row says so. It uses your font again when the
   file comes back. Thin fonts can be hard to read at small sizes on e-ink.
 - **Language** (in Display → Interface) sets the language of Verso's menus,
-  buttons and messages: English or Russian. The change applies at once, with
-  one full refresh. Text that isn't translated yet shows in English. Choosing a
+  buttons and messages: English, Russian, Catalan, Brazilian Portuguese,
+  European Portuguese or Bulgarian. The change applies at once, with one full
+  refresh. Text that isn't translated yet shows in English. Choosing a
   language also adds its keyboard layout, when Verso has one.
 - **Advanced → Background prelayout** lets Verso prepare books you’re likely
   to read next so they open faster. Verso starts after five seconds of

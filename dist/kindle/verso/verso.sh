@@ -58,6 +58,7 @@ WIFI_RESTORE="${TMP}/verso-wifi-restore"
 SCREENSAVER_MARKER="${TMP}/verso-screensaver-unloaded"
 # The Voyage's page-press settings at launch (see enable_page_keys).
 PAGE_KEYS_MARKER="${TMP}/verso-page-keys"
+AUTO_LIGHT_MARKER="${TMP}/verso-auto-light"
 PAGE_KEYS="fsrkeypadEnable fsrkeypadPrevEnable fsrkeypadNextEnable"
 
 # Amazon's background jobs the reader doesn't need while Verso runs: store
@@ -256,6 +257,28 @@ restore_page_keys() {
     log "restored the page-press buttons to their launch state (${values})"
 }
 
+# Amazon's auto brightness (powerd's flAuto, on Kindles with a light sensor)
+# keeps moving the light while the Kindle UI is paused, against the level
+# Verso sets, its own Auto on or off. Off while Verso runs, after noting it
+# was on (once: a marker left by a killed launch already says so). Without a
+# sensor flAuto reads 0 or nothing, and nothing changes.
+pause_auto_light() {
+    if [ ! -f "${AUTO_LIGHT_MARKER}" ]; then
+        [ "$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)" = 1 ] || return 0
+        : >"${AUTO_LIGHT_MARKER}"
+    fi
+    lipc-set-prop com.lab126.powerd flAuto 0 2>>"${LOG}" || true
+    log "paused Amazon's auto brightness"
+}
+
+# Turns Amazon's auto brightness back on if pause_auto_light turned it off.
+restore_auto_light() {
+    [ -f "${AUTO_LIGHT_MARKER}" ] || return 0
+    rm -f "${AUTO_LIGHT_MARKER}"
+    lipc-set-prop com.lab126.powerd flAuto 1 2>>"${LOG}" || true
+    log "turned Amazon's auto brightness back on"
+}
+
 restore() {
     # Nothing may interrupt this.
     trap '' INT TERM HUP USR1 USR2
@@ -266,6 +289,7 @@ restore() {
     log "restoring the Kindle UI"
     resume_drawing
     restore_page_keys
+    restore_auto_light
     # Put back what was on screen before, so there's no flash of our UI
     # while the home screen loads.
     if [ -f "${FB_DUMP}" ]; then
@@ -633,6 +657,7 @@ if [ -n "${FIRMWARE}" ] && [ "${FIRMWARE}" -lt 5012004 ] && [ -x "${APP_DIR}/bin
 fi
 stop_drawing
 enable_page_keys
+pause_auto_light
 VOLUMD_STOPPED=yes
 killall -STOP volumd 2>/dev/null  # USB: keeps /mnt/us mounted if a cable is plugged in
 # Once per launch: Verso restarting in run_loop doesn't stop or start them.

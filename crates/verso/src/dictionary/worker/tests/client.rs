@@ -39,6 +39,30 @@ fn shared_service_is_lazy_and_routes_overlapping_requests_and_cancellation_per_c
     assert!(reply.dictionaries.iter().all(|d| d.disabled));
 }
 #[test]
+fn bounded_flush_returns_while_the_thread_is_busy_and_the_edit_still_saves() {
+    let f = Fixture::new();
+    install(&f.join("dictionaries/a.ifo"), "A", "word");
+    // Hold the thread in its first publication, as an uncancellable install
+    // or scan would; dropping `release` lets every later one through.
+    let (woke, wake) = mpsc::channel();
+    let (release, blocked) = mpsc::channel::<()>();
+    let blocked = Mutex::new(blocked);
+    let worker = Worker::new(
+        f.store.clone(),
+        Waker::new(move || {
+            let _ = woke.send(());
+            let _ = blocked.lock().unwrap().recv();
+        }),
+    );
+    worker.catalog(false);
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    worker.edit(Edit::Create { id: "set".into(), name: "Set".into() });
+    assert_eq!(worker.flush_within(Duration::from_millis(50)).unwrap(), Flushed::StillSaving);
+    drop(release);
+    assert_eq!(worker.flush_within(Duration::from_secs(5)).unwrap(), Flushed::Saved);
+    assert_eq!(read_preferences(&f.store.dictionary_preferences()).unwrap().0.set("set").name, "Set");
+}
+#[test]
 fn migration_new_dictionary_placement_and_missing_positions_survive_restart() {
     let f = Fixture::new();
     install(&f.join("dictionaries/a.ifo"), "A", "word");

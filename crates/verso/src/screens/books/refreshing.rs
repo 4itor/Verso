@@ -16,19 +16,22 @@ impl Books {
         // hierarchy by now; reading and building them here is the fallback.
         let snapshot = self.pending.take();
         let complete = snapshot.as_ref().is_none_or(|s| !s.partial);
-        let (mut index, revision, built, groups) = snapshot
-            .map_or_else(|| (self.store.library(), 0, None, None), |s| (s.index, s.revision, s.collections, s.groups));
+        let (mut index, revision, built, groups) = snapshot.map_or_else(
+            || (Arc::new(self.store.library()), 0, None, None),
+            |s| (s.index, s.revision, s.collections, s.groups),
+        );
         // Before browsing, only Home deletions can be queued. Their removals
         // are idempotent, so replaying them over the saved index is safe even
         // when the worker already saved them.
         let mut replayed = false;
         for (r, change) in &self.changes {
             if *r > revision {
-                change.apply(&mut index);
+                change.apply(Arc::make_mut(&mut index));
                 replayed = true;
             }
         }
         self.index = index;
+        self.books.clear_indexed();
         self.index_revision = revision;
         self.sort_keys.clear();
         let started = std::time::Instant::now();
@@ -96,7 +99,7 @@ impl Books {
         if !in_series {
             sort::order_by_keys(books, self.sort_keys.get(books, self.sort, &ranks), &mut shown);
         }
-        self.books = shown.into_iter().map(|i| books[i].clone()).collect();
+        self.books = ShownBooks::Indexed(shown);
         // The resume card lives on Home only; Library and Search are plain grids.
         self.home_view.continue_id = None;
         self.home_view.continue_rect = Rect::default();
@@ -376,8 +379,14 @@ impl Books {
     pub(super) fn lead(&self) -> usize {
         self.folders.len() + self.tiles.len()
     }
+    pub(super) fn shown_book(&self, i: usize) -> Option<&Book> {
+        self.books.get(&self.index.books, i)
+    }
+    pub(super) fn shown_books(&self) -> impl DoubleEndedIterator<Item = &Book> {
+        self.books.iter(&self.index.books)
+    }
     pub(super) fn grid_book(&self, i: usize) -> Option<&Book> {
-        i.checked_sub(self.lead()).and_then(|i| self.books.get(i))
+        i.checked_sub(self.lead()).and_then(|i| self.shown_book(i))
     }
     pub(super) fn visible_book_ids(&self) -> Vec<String> {
         self.grid.cells().into_iter().filter_map(|(i, _)| self.grid_book(i).map(|b| b.id.clone())).collect()
@@ -434,7 +443,7 @@ impl Books {
     }
     /// Shown as a toast at the next tick.
     pub(super) fn navigation_failed(&mut self, e: anyhow::Error) {
-        self.navigation_error = Some(format!("{e:#}"));
+        self.navigation_error = Some((std::time::Instant::now(), format!("{e:#}")));
     }
     /// Flashes only the browsing grid (covering its previous and current bounds)
     /// so the top bar, tabs and other chrome stay steady. Rows of text in List
@@ -506,7 +515,7 @@ impl Books {
                 .iter()
                 .map(String::as_str)
                 .chain(self.tiles.iter().map(|t| t.sort.as_str()))
-                .chain(self.books.iter().map(|b| self.sort.page_label(b)));
+                .chain(self.shown_books().map(|b| self.sort.page_label(b)));
             Self::jump_markers(texts, per_page)
         };
         if self.books.len() + self.folders.len() + self.tiles.len() > 200 {

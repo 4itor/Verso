@@ -6,11 +6,11 @@ use super::*;
 use crate::annotations::{Annotation, Collection};
 use crate::document::{Position, TextRange};
 use crate::library::epub::tests::fixture;
+use crate::library::intake::FREE_SPACE_RESERVE;
 use crate::platform::Waker;
 use crate::transfer::api::{Api, Context};
-use crate::transfer::auth::{self, Auth};
+use crate::transfer::auth::Auth;
 use crate::transfer::server::{Server, Timeouts};
-use crate::transfer::upload::FREE_SPACE_RESERVE;
 use std::net::TcpStream;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -85,15 +85,11 @@ impl Env {
         let pause = Some(worker.pause_covers());
         let free_bytes = Arc::new(AtomicU64::new(500 * 1024 * 1024));
         let activity = Arc::new(RecordedActivity::default());
-        let books = Books::new(
-            store.clone(),
-            worker.clone(),
-            Space::new(Arc::new({
-                let free = free_bytes.clone();
-                move |_| Ok(free.load(Ordering::SeqCst))
-            })),
-            activity.clone(),
-        );
+        store.with_space_free(Arc::new({
+            let free = free_bytes.clone();
+            move |_| Ok(free.load(Ordering::SeqCst))
+        }));
+        let books = Books::new(store.clone(), worker.clone(), activity.clone());
         let api = Arc::new(Api::new(
             Auth::with_code("4827".into()),
             Context {
@@ -107,6 +103,7 @@ impl Env {
                 translate: None,
                 screenshots: None,
                 progress_sync: None,
+                catalogs: None,
             },
         ));
         let server = Server::start("127.0.0.1:0".parse().unwrap(), api, Timeouts::default()).unwrap();

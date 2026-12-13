@@ -164,7 +164,11 @@ impl<'a> DrawCx<'a> {
         let square = Rect::new(rect.x, rect.y + (rect.h - icon) / 2, icon, icon);
         self.battery_icon(square, battery, style.gray);
         let text_x = square.right() + t.mm(BATTERY_GAP_MM);
-        if text_x < rect.right() {
+        // A label that cannot fit whole beside the icon is left off: a
+        // clipped "8…" reads as damage, while the bare glyph still says
+        // battery (and the percentage is a tap away in the Top Drawer).
+        let label_w = self.text.width(label, style).ceil() as i32;
+        if text_x + label_w <= rect.right() {
             self.line(label, style, Rect::new(text_x, rect.y, rect.right() - text_x, rect.h), HAlign::Left);
         }
     }

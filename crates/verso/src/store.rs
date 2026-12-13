@@ -3,13 +3,14 @@
 //! `Store` owns paths under `<data>/` (`settings.json`, `library.json`,
 //! `home.json`, `opened.json`, `library-navigation.json`, `reading-speed.json`,
 //! `books/<id>.json`, `covers/`, `annotations/`, `dictionaries.json`,
-//! `dictionary-folders.json`), caches normalized `Settings`, and coordinates
+//! `dictionary-folders.json`, `catalogs.json`), caches normalized `Settings`, and coordinates
 //! shared lazy handles (`dictionary_service`, `library_worker`, `updates`, `sync`, `wifi`).
-//! Atomic counters (`settings_saves`, `book_saves`, `bulk_saves`) keep cached
+//! Atomic counters (`settings_saves`, `catalog_saves`, `book_saves`, `bulk_saves`) keep cached
 //! readers/writers coherent without polling FUSE. Worker clones strip service
 //! handles so threads never hold `Arc` cycles. `Store::freeze` silences all
 //! writes before `EXIT_RESTART` after developer live-data edits.
 mod atomic;
+mod catalogs;
 mod dictionary_folders;
 mod home;
 pub mod navigation;
@@ -27,6 +28,9 @@ pub(crate) use atomic::{atomic, atomic_batch, atomic_bytes, read, read_checked, 
 use atomic::{atomic_batch_with_progress, frozen, sync_removals};
 #[cfg(test)]
 pub(crate) use atomic::{batch_sync_count, removal_sync_count};
+pub use catalogs::Catalog;
+#[allow(unused_imports)]
+pub use catalogs::{MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_URL_BYTES, MAX_CATALOGS};
 pub use dictionary_folders::{
     MAX_DICTIONARY_FOLDERS, default_dictionary_folders, find_dictionary_folder, koreader_dictionary_folder,
     with_dictionary_folder, without_dictionary_folder,
@@ -42,6 +46,12 @@ pub use settings::{
 pub(crate) use settings::{DEFAULT_PAGE_FLASH, LEGACY_DRAWER_TILES};
 use settings::{normalize_settings, read_settings};
 use std::path::{Path, PathBuf};
+
+/// One catalogue's shared login, by catalogue id, with the address and
+/// credentials it was built from (an edit rebuilds it): the scheme and
+/// Digest nonce a fetch remembers carry over to a download, and back.
+type CatalogAuths =
+    std::collections::HashMap<String, (String, String, String, std::sync::Arc<crate::opds::client::Auth>)>;
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -203,12 +213,19 @@ impl BookStateIds {
 #[cfg(test)]
 thread_local! {
     static BOOK_EDIT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REMOVE_BOOKS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Reads on the current thread, so UI dispatch tests don't count worker I/O.
 #[cfg(test)]
 pub(crate) fn book_edit_reads() -> usize {
     BOOK_EDIT_READS.with(std::cell::Cell::get)
+}
+
+/// Calls to [`Store::remove_books`] on the current thread.
+#[cfg(test)]
+pub(crate) fn remove_books_calls() -> usize {
+    REMOVE_BOOKS_CALLS.with(std::cell::Cell::get)
 }
 
 #[derive(Clone)]
@@ -225,12 +242,21 @@ pub struct Store {
     dictionary_downloads_dir: PathBuf,
     /// Dictionary downloads, made on first use.
     dictionary_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::dictionary::downloads::Downloads>>>,
+    /// Catalogue downloads, made on first use. Stripped from worker clones
+    /// (`dictionary_context`, `library_worker`) and from the clone the
+    /// service itself holds (`catalog_context`), as `dictionary_downloads` is.
+    #[allow(dead_code)] // the book sheet (Phase 10)
+    catalog_downloads: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::opds::downloads::Downloads>>>,
     pub(crate) dictionary_service:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<crate::dictionary::worker::Service>>>,
     pub(crate) dictionary_folder_revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Shared library worker: screens and Wi-Fi transfer share one handle while
     /// any is open, and dropping the last handle stops and joins its thread.
     library_worker: std::sync::Arc<std::sync::Mutex<std::sync::Weak<crate::library::worker::WorkerInner>>>,
+    /// The one free-space reservation uploads and catalogue downloads share
+    /// (`library::intake::Space`): neither can spend the 50 MB reserve the
+    /// other is holding. Made on first use.
+    space: std::sync::Arc<std::sync::OnceLock<crate::library::intake::Space>>,
     selected_home: std::sync::Arc<std::sync::Mutex<Option<crate::library::Book>>>,
     /// The book known to lead `opened.json`, so its saves (page turns) skip
     /// reading the file. None when unknown.
@@ -246,6 +272,17 @@ pub struct Store {
     /// Serializes `settings.json` writes (shared `.tmp` file) and
     /// read-modify-write updates so concurrent writers never clobber each other.
     settings_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The catalogues (`catalogs.json`), cached like the settings and counted
+    /// with `catalog_saves`, so screens notice one added without re-reading.
+    catalogs_cache: std::sync::Arc<std::sync::Mutex<Option<Vec<Catalog>>>>,
+    /// Serializes `catalogs.json` writes and read-modify-write updates.
+    catalogs_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// Counts catalogue saves through this store and its clones, like
+    /// `settings_saves`.
+    catalog_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// One login per catalogue (see [`CatalogAuths`]), shared by its
+    /// fetch threads and the download thread. Owned through `catalog_auth`.
+    catalog_auths: std::sync::Arc<std::sync::Mutex<CatalogAuths>>,
     /// Counts external book-state writes through this store and its clones, so
     /// the position writer knows when to re-read its cached `BookState`.
     book_saves: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -328,18 +365,24 @@ impl Store {
             wordforms,
             dictionary_downloads_dir,
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             selected_home: Default::default(),
             opened_leader: Default::default(),
             settings_saves: Default::default(),
             settings_cache: Default::default(),
             l10n_override: None,
             settings_write: Default::default(),
+            catalogs_cache: Default::default(),
+            catalogs_write: Default::default(),
+            catalog_auths: Default::default(),
+            catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),
             bulk_saves: Default::default(),
             dictionary_service: Default::default(),
             dictionary_folder_revision: Default::default(),
             library_worker: Default::default(),
+            space: Default::default(),
             updates: Default::default(),
             online: Default::default(),
             sync: Default::default(),
@@ -473,11 +516,19 @@ impl Store {
     pub fn color_mode(&self) -> crate::gfx::ColorMode {
         self.color
     }
+    /// The clone the catalogue download service holds: the data paths and
+    /// shared counters, but not its own service registry — the service is
+    /// reached through `catalog_downloads`, and a held clone sharing that
+    /// lock would keep the service (and this store) alive forever.
+    pub(crate) fn catalog_context(&self) -> Self {
+        Self { catalog_downloads: Default::default(), ..self.clone() }
+    }
     /// A worker keeps the data paths and counters, without owning its service registry.
     pub(crate) fn dictionary_context(&self) -> Self {
         Self {
             dictionary_service: Default::default(),
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             sync: Default::default(),
             wifi: Default::default(),
             l10n_override: None,
@@ -492,6 +543,7 @@ impl Store {
         }
         let context = Self {
             dictionary_service: Default::default(),
+            catalog_downloads: Default::default(),
             library_worker: Default::default(),
             sync: Default::default(),
             wifi: Default::default(),
@@ -518,6 +570,18 @@ impl Store {
     #[cfg(test)]
     pub fn install_library_worker(&self, worker: &crate::library::worker::Worker) {
         *self.library_worker.lock_unpoisoned() = worker.weak();
+    }
+    /// The free-space reservation shared by book receives (uploads and
+    /// catalogue downloads), made on first use. Worker clones keep it: it
+    /// holds no `Store`, so it can't cycle.
+    pub fn space(&self) -> &crate::library::intake::Space {
+        self.space.get_or_init(crate::library::intake::Space::new)
+    }
+    /// Test-only: report free space through `free` instead of the device,
+    /// for this store's shared reservation.
+    #[cfg(test)]
+    pub(crate) fn with_space_free(&self, free: crate::library::intake::FreeSpace) {
+        let _ = self.space.set(crate::library::intake::Space::with_free(free));
     }
     /// The defaults while `settings.json` can't be read (see `read_settings`);
     /// they aren't cached, so the next call reads it again.
@@ -566,9 +630,11 @@ impl Store {
         edit(&mut settings);
         self.write_settings_locked(&settings)
     }
+    /// Writes the normalized settings, the same ones it caches.
     fn write_settings_locked(&self, s: &Settings) -> Result<(u64, u64)> {
-        atomic(&self.root.join("settings.json"), s)?;
-        *self.settings_cache.lock_unpoisoned() = Some(normalize_settings(s.clone()));
+        let s = normalize_settings(s.clone());
+        atomic(&self.root.join("settings.json"), &s)?;
+        *self.settings_cache.lock_unpoisoned() = Some(s);
         let before = self.settings_saves.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok((before, before + 1))
     }
@@ -780,6 +846,32 @@ impl Store {
         }
         (written, error)
     }
+    /// Resets reading statistics, of `book` or of every book: their sessions
+    /// (`stats::store::reset_sessions`), then the totals cached in their
+    /// states, in one pass under `lock_books`, so an open book's position
+    /// writer reads its state again before its next save. Finished dates
+    /// stay. A state that can't be read is left as it is and its error
+    /// returned once the rest are written.
+    pub fn reset_stats(&self, book: Option<&str>) -> Result<()> {
+        crate::stats::store::reset_sessions(&self.root, book, crate::stats::Day::today())?;
+        let lock = self.lock_books();
+        let ids: Vec<String> = match book {
+            Some(id) => vec![id.to_owned()],
+            None => self.book_state_ids().context("listing reading states")?.into_iter().collect(),
+        };
+        let (mut states, mut error) = (Vec::new(), None);
+        for id in ids {
+            match self.book_state_to_edit(&id) {
+                Ok(Some(state)) if state.stats.is_some() => states.push((id, BookState { stats: None, ..state })),
+                Ok(_) => {}
+                Err(e) => {
+                    error.get_or_insert(e.context(format!("resetting the statistics of {id}")));
+                }
+            }
+        }
+        let (_, failed) = self.write_books(&lock, &states, &mut |_, _| {});
+        failed.or(error).map_or(Ok(()), Err)
+    }
     /// Records finished changes in the statistics. Best effort: the
     /// books' states already hold them.
     pub(crate) fn record_finished(&self, changes: &[(crate::stats::store::Finish, Option<crate::stats::Title>)]) {
@@ -827,6 +919,8 @@ impl Store {
     /// `remove_book` for several books, with one folder sync for them all.
     /// Every record that can go goes; the first failure is returned.
     pub fn remove_books<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        #[cfg(test)]
+        REMOVE_BOOKS_CALLS.with(|n| n.set(n.get() + 1));
         let books = self.root.join("books");
         if frozen(&books) {
             return Ok(());
@@ -995,6 +1089,38 @@ impl Store {
     pub fn dictionary_downloads(&self) -> std::sync::Arc<crate::dictionary::downloads::Downloads> {
         self.dictionary_downloads.get_or_init(|| crate::dictionary::downloads::Downloads::new(self)).clone()
     }
+    /// Catalogue book downloads and the `verso-opds-download` thread.
+    pub fn catalog_downloads(&self) -> std::sync::Arc<crate::opds::downloads::Downloads> {
+        self.catalog_downloads.get_or_init(|| crate::opds::downloads::Downloads::new(self)).clone()
+    }
+    /// Test-only: register `service` as this store's catalogue download
+    /// service, as `catalog_downloads` would have made it, so a removal
+    /// through `update_catalogs` reaches a directly constructed service.
+    /// `OnceLock` takes the first install only: a bench installs its
+    /// service once per store.
+    #[cfg(test)]
+    pub(crate) fn install_catalog_downloads(&self, service: std::sync::Arc<crate::opds::downloads::Downloads>) {
+        let _ = self.catalog_downloads.set(service);
+    }
+    /// The shared login for `catalog` (by its id, address and credentials):
+    /// its fetch threads and the download thread answer challenges on this
+    /// one [`Auth`](crate::opds::client::Auth), so a scheme learned by one
+    /// is remembered by the others. An edit to the address or credentials
+    /// rebuilds it; until a login is remembered it is anonymous in effect.
+    pub fn catalog_auth(&self, catalog: &Catalog) -> std::sync::Arc<crate::opds::client::Auth> {
+        let mut auths = self.catalog_auths.lock_unpoisoned();
+        let built = (catalog.url.clone(), catalog.username.clone(), catalog.password.clone());
+        match auths.get(&catalog.id) {
+            Some((url, username, password, auth)) if (url, username, password) == (&built.0, &built.1, &built.2) => {
+                auth.clone()
+            }
+            _ => {
+                let auth = std::sync::Arc::new(crate::opds::client::Auth::for_catalog(catalog));
+                auths.insert(catalog.id.clone(), (built.0, built.1, built.2, auth.clone()));
+                auth
+            }
+        }
+    }
     pub fn updates(&self) -> std::sync::Arc<crate::update::Updates> {
         self.updates
             .get_or_init(|| {
@@ -1080,7 +1206,7 @@ impl Store {
         self.wordforms.clone()
     }
     pub fn library_folders(&self) -> Vec<PathBuf> {
-        folder_paths(self.settings(), std::env::var_os("VERSO_BOOKS"))
+        folder_paths_with(self.settings(), std::env::var_os("VERSO_BOOKS"))
     }
     /// `VERSO_BOOKS` replaces the saved folder list (for development).
     pub fn library_folders_overridden() -> bool {
@@ -1106,6 +1232,7 @@ impl Store {
             // Inside the test's own folder: tests run side by side.
             dictionary_downloads_dir: root.join("dictionary-downloads"),
             dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
             root,
             selected_home: Default::default(),
             opened_leader: Default::default(),
@@ -1113,12 +1240,17 @@ impl Store {
             settings_cache: Default::default(),
             l10n_override: None,
             settings_write: Default::default(),
+            catalogs_cache: Default::default(),
+            catalogs_write: Default::default(),
+            catalog_auths: Default::default(),
+            catalog_saves: Default::default(),
             book_saves: Default::default(),
             removed_books: Default::default(),
             bulk_saves: Default::default(),
             dictionary_service: Default::default(),
             dictionary_folder_revision: Default::default(),
             library_worker: Default::default(),
+            space: Default::default(),
             updates: Default::default(),
             online: Default::default(),
             sync: Default::default(),
@@ -1291,7 +1423,13 @@ pub fn narrowed_to(folders: &[PathBuf], folder: &Path) -> Option<Vec<PathBuf>> {
     Some(result)
 }
 
-fn folder_paths(settings: Settings, override_folders: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+/// The library roots a settings snapshot names, `VERSO_BOOKS` included,
+/// for a caller already holding the settings (so it is read once).
+pub fn folder_paths(settings: &Settings) -> Vec<PathBuf> {
+    folder_paths_with(settings.clone(), std::env::var_os("VERSO_BOOKS"))
+}
+
+fn folder_paths_with(settings: Settings, override_folders: Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let folders = override_folders
         .map(|value| std::env::split_paths(&value).collect())
         .or(settings.library_folders)
@@ -1561,6 +1699,10 @@ mod tests {
         let read_back = clone.settings();
         assert_eq!(read_back.page_flash, 4);
         assert_eq!(read_back.hostname, verso_mdns::DEFAULT_LABEL);
+        // The file holds the normalized settings the cache does.
+        store.update_settings(|s| s.text_files_min_kb = 100_001)?;
+        let on_disk: Settings = serde_json::from_slice(&std::fs::read(dir.path().join("settings.json"))?)?;
+        assert_eq!((on_disk.hostname.as_str(), on_disk.text_files_min_kb), (verso_mdns::DEFAULT_LABEL, 50));
         // A failed save leaves the cached settings untouched.
         std::fs::remove_file(dir.path().join("settings.json"))?;
         std::fs::create_dir_all(dir.path().join("settings.json"))?;
@@ -1651,15 +1793,15 @@ mod tests {
     #[test]
     fn folder_lists_preserve_spaces_and_override_legacy_settings() {
         let mut settings = Settings { library_folder: Some("/old".into()), ..Default::default() };
-        assert_eq!(folder_paths(settings.clone(), None), vec![PathBuf::from("/old")]);
+        assert_eq!(folder_paths_with(settings.clone(), None), vec![PathBuf::from("/old")]);
         settings.library_folders =
             Some(vec!["/mnt/us/documents".into(), "/mnt/us/My Library".into(), "/mnt/us/My Library".into()]);
         assert_eq!(
-            folder_paths(settings.clone(), None),
+            folder_paths_with(settings.clone(), None),
             vec![PathBuf::from("/mnt/us/documents"), PathBuf::from("/mnt/us/My Library")]
         );
         assert_eq!(
-            folder_paths(settings, Some("/override one:/override two".into())),
+            folder_paths_with(settings, Some("/override one:/override two".into())),
             vec![PathBuf::from("/override one"), PathBuf::from("/override two")]
         );
     }

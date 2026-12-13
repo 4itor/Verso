@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::App;
+use crate::geom::Rect;
 use crate::platform::{RefreshMode, SleepRefusal, Update, Waker, wifi};
 use crate::screens::TopDrawerBookAction;
 use crate::screens::top_drawer::{self, DrawerEvent, DrawerWorker, NetOps, TopDrawer};
@@ -79,7 +80,10 @@ impl App {
         let net = self.net.get_or_insert_with(|| services.drawer_worker()).clone();
         // The KOReader import leaves out a book open under Settings.
         let open_book = self.relayout_state().open_book;
-        let env = crate::screens::settings::Env { store, waker, net, open_book };
+        // Books' index snapshot, for *Save books to*: read here, once,
+        // shared as-is, never cloned or waited on.
+        let library = self.stack.first().and_then(|s| s.library_snapshot());
+        let env = crate::screens::settings::Env { store, waker, net, open_book, library };
         let bounds = self.canvas.bounds();
         let screen = match page {
             None => crate::screens::settings::open_list(&self.theme, bounds, &env),
@@ -153,6 +157,13 @@ impl App {
         self.keep_light();
     }
 
+    /// Flashes the area a dropped drawer covered, once its tile turned out
+    /// to stay on this screen after all, as `close_drawer` would have.
+    pub(super) fn flash_drawer_area(&mut self, area: Rect) {
+        self.forced.push(Update { rect: area, mode: RefreshMode::Full });
+        self.needs_redraw = true;
+    }
+
     /// Closes the drawer without its flash, for a new screen, a full-screen
     /// refresh or sleep that repaints the whole screen anyway.
     pub(super) fn drop_drawer(&mut self) {
@@ -195,6 +206,8 @@ impl App {
             self.needs_redraw = true;
         }
         let Some(event) = event else { return };
+        // Tiles that close the drawer but stay on this screen flash it.
+        let area = drawer.rect();
         let bounds = self.canvas.bounds();
         match event {
             DrawerEvent::Close => self.close_drawer(),
@@ -251,9 +264,10 @@ impl App {
             }
             DrawerEvent::DarkMode(dark) => {
                 self.drop_drawer();
-                let Some(services) = &self.services else { return };
+                let Some(services) = &self.services else { return self.flash_drawer_area(area) };
                 if let Err(e) = services.store.update_settings(|s| s.dark_mode = dark) {
                     log::error!("saving dark mode: {e:#}");
+                    self.flash_drawer_area(area);
                     self.toast = Some(Toast::new(self.l10n.t("toast-save-dark-mode-failed"), None, Instant::now()));
                     self.needs_redraw = true;
                     return;
@@ -288,18 +302,26 @@ impl App {
                 self.drop_drawer();
                 // ▲ in the rotation panel: the way it already is, which
                 // only locks it when auto-rotate is on.
-                if orientation == self.orientation && !self.auto_rotate.is_on() {
-                    return;
+                // The screen stays unless it turns: those close with a flash.
+                let turns = orientation != self.orientation;
+                if !turns && !self.auto_rotate.is_on() {
+                    return self.flash_drawer_area(area);
                 }
-                let Some(services) = &self.services else { return };
+                let Some(services) = &self.services else { return self.flash_drawer_area(area) };
                 let saved = services.store.update_settings(|s| {
                     s.orientation = orientation;
                     s.auto_rotate = AutoRotate::Off;
                 });
                 match saved {
-                    Ok(_) => self.lock_orientation(orientation),
+                    Ok(_) => {
+                        self.lock_orientation(orientation);
+                        if !turns {
+                            self.flash_drawer_area(area);
+                        }
+                    }
                     Err(e) => {
                         log::error!("saving orientation: {e:#}");
+                        self.flash_drawer_area(area);
                         self.toast =
                             Some(Toast::new(self.l10n.t("toast-save-orientation-failed"), None, Instant::now()));
                     }
@@ -321,14 +343,20 @@ impl App {
                 self.drop_drawer();
                 if self.services.as_ref().is_some_and(|s| s.store.updates().keeping_awake()) {
                     // powerd would ignore the request.
+                    self.flash_drawer_area(area);
                     self.on_sleep_refused(SleepRefusal::KeptAwake);
                 } else {
+                    // Sleep repaints the screen; a refusal flashes it then.
                     self.sleep_request = true;
+                    self.sleep_drawer = Some(area);
                 }
             }
             DrawerEvent::Exit => {
                 self.drop_drawer();
                 self.request_exit();
+                if self.exit_prompt.is_some() {
+                    self.flash_drawer_area(area);
+                }
             }
             DrawerEvent::Report => {
                 self.close_drawer();
@@ -842,6 +870,85 @@ pub(super) mod tests {
         settle(&mut d.app);
         assert!(d.app.toast.is_some(), "a failed stop says so");
         assert!(d.app.drawer.as_ref().unwrap().net().ssh.running);
+    }
+
+    #[test]
+    fn closes_that_stay_on_the_screen_flash_the_drawer_area() {
+        use crate::platform::Edge;
+        use top_drawer::Tile;
+        fn open(d: &mut DrawerApp, kind: Tile) -> Point {
+            tap(&mut d.app, Point::new(300, 600));
+            tile(&d.app, kind)
+        }
+        fn rotation_arrow(d: &mut DrawerApp, edge: Edge) -> Point {
+            let p = open(d, Tile::Orientation);
+            tap(&mut d.app, p);
+            d.app.drawer.as_ref().unwrap().rotation_arrow(edge).unwrap().center()
+        }
+        fn fail_saves(d: &DrawerApp) {
+            let path = d._dir.path().join("settings.json");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir_all(path.join("block-rename")).unwrap();
+        }
+        fn auto_rotate_on(d: &mut DrawerApp) {
+            let store = d.store.clone().with_accelerometer(true);
+            d.app.services.as_mut().unwrap().store = store.clone();
+            store.update_settings(|s| s.auto_rotate = AutoRotate::All).unwrap();
+            d.app.set_auto_rotate(AutoRotate::All);
+        }
+        /// Opens the drawer and gives the tap that closes it.
+        type Prepare = fn(&mut DrawerApp) -> Point;
+        let cases: [(&str, Prepare); 6] = [
+            ("the way it is, auto-rotate off", |d| rotation_arrow(d, Edge::Top)),
+            ("the way it is, auto-rotate on", |d| {
+                auto_rotate_on(d);
+                rotation_arrow(d, Edge::Top)
+            }),
+            ("a failed orientation save", |d| {
+                let p = rotation_arrow(d, Edge::Left);
+                fail_saves(d);
+                p
+            }),
+            ("a failed dark-mode save", |d| {
+                let p = open(d, Tile::DarkMode);
+                fail_saves(d);
+                p
+            }),
+            ("sleep while kept awake", |d| {
+                d.store.updates().set_keeping_awake(true);
+                open(d, Tile::Sleep)
+            }),
+            ("the Exit prompt", |d| {
+                d.store.update_settings(|s| s.confirm_exit = true).unwrap();
+                open(d, Tile::Exit)
+            }),
+        ];
+        let flashes = |d: &mut DrawerApp, area| d.app.frame().contains(&Update { rect: area, mode: RefreshMode::Full });
+        for (case, prepare) in cases {
+            let mut d = drawer_app(true, true);
+            d.store
+                .update_settings(|s| s.drawer_tiles = vec![Tile::Orientation, Tile::DarkMode, Tile::Sleep, Tile::Exit])
+                .unwrap();
+            let p = prepare(&mut d);
+            let area = d.app.drawer.as_ref().unwrap().rect();
+            d.app.frame();
+            tap(&mut d.app, p);
+            assert!(d.app.drawer.is_none() && d.app.orientation_request.is_none(), "{case}: closed, on this screen");
+            assert!(flashes(&mut d, area), "{case}");
+        }
+        // Asking the device to sleep doesn't flash; a refusal, back on the
+        // screen, does.
+        let mut d = drawer_app(true, true);
+        d.store.update_settings(|s| s.drawer_tiles = vec![Tile::Sleep]).unwrap();
+        let p = open(&mut d, Tile::Sleep);
+        let area = d.app.drawer.as_ref().unwrap().rect();
+        tap(&mut d.app, p);
+        assert!(d.app.take_sleep_request());
+        assert!(!flashes(&mut d, area));
+        d.app.on_sleep_refused(SleepRefusal::Failed);
+        assert!(flashes(&mut d, area), "a refused sleep");
+        d.app.on_sleep_refused(SleepRefusal::Failed);
+        assert!(!flashes(&mut d, area), "once");
     }
 
     #[test]

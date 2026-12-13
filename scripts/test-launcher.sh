@@ -850,6 +850,8 @@ if [ -f "${SCRIPTLET}" ]; then
     [ -z "$(ls "${W}/tmp"/verso-launcher* 2>/dev/null)" ] || fail "leftover launcher tmp files: $(ls "${W}/tmp"/verso-launcher*)"
     grep -q "launched from library (waited [1-9][0-9]* of 50 times for Home)" "${R}/verso/verso.log" ||
         fail "library launch and its wait not logged: $(grep 'launched from' "${R}/verso/verso.log")"
+    grep -A1 "launcher: request from library" "${R}/verso/verso.log" | grep -q "launched from library" ||
+        fail "library request not logged before the launch: $(grep 'launcher:' "${R}/verso/verso.log")"
 
     begin "scriptlet repeated launches leave clean state"
     fresh
@@ -946,6 +948,7 @@ if [ -d "${KPM_DIR}" ]; then
     [ "$(cat "${R}/verso/fonts/User.ttf")" = "user font" ] || fail "user font modified"
     [ "$(cat "${R}/documents/book.epub")" = "a book" ] || fail "book modified"
     [ -z "$(find "${R}" -name '*.kpm-tmp')" ] || fail "staging files left: $(find "${R}" -name '*.kpm-tmp')"
+    absent "${W}/kpm-v1/payload"
 
     begin "kpm upgrade replaces app files without touching verso/data or verso/ssh"
     kpm_run "${W}/kpm-v1" uninstall.sh upgrade || fail "uninstall.sh upgrade exited non-zero"
@@ -1011,6 +1014,7 @@ if [ -d "${KPM_DIR}" ]; then
     wait_scriptlet 1 || fail "launch.sh did not finish running verso.sh"
     runs_are "0.1.0"
     grep -q "launched from kpm" "${R}/verso/verso.log" || fail "KPM launch not logged"
+    grep -q "launcher: request from kpm" "${R}/verso/verso.log" || fail "KPM request not logged"
     ui_restored_once
     # Launch while SH_Integration is active must wait until it unloads.
     : >"${W}/calls"
@@ -1135,6 +1139,36 @@ absent "${W}/tmp/verso-transfer-firewall"
 ! grep -q 'preventScreenSaver' "${W}/calls" || fail "touched keep-awake"
 [ "$(cat "${W}/rules")" = "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" ] ||
     fail "firewall rules left: $(cat "${W}/rules")"
+
+begin "Amazon's auto brightness: paused while Verso runs, back on after a crash"
+fresh
+echo 1 >"${W}/prop-flAuto"
+echo crash >"${W}/queue-0.1.0"
+launch
+runs_are "0.1.0"
+ui_restored_once
+absent "${W}/tmp/verso-auto-light"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
+    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
+    fail "flAuto not paused and restored: $(cat "${W}/calls")"
+
+begin "Amazon's auto brightness: off or missing, untouched"
+fresh
+echo 0 >"${W}/prop-flAuto"
+launch
+runs_are "0.1.0"
+! grep -q flAuto "${W}/calls" || fail "flAuto touched: $(cat "${W}/calls")"
+
+begin "Amazon's auto brightness: a killed launcher's marker still turns it back on"
+fresh
+echo 0 >"${W}/prop-flAuto"
+: >"${W}/tmp/verso-auto-light"
+launch
+runs_are "0.1.0"
+absent "${W}/tmp/verso-auto-light"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
+    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
+    fail "flAuto not restored from the marker: $(cat "${W}/calls")"
 
 begin "Automatic Wi-Fi: a crash restores the launch state"
 fresh
@@ -1723,9 +1757,12 @@ runs_are "0.1.0"
 installed_is 1
 absent "${U}/staged"
 
-begin "hand install clears old update state"
+begin "hand install clears old update state, but keeps the kept releases and the file record"
 fresh
 stage_v2
+mkdir -p "${U}/release/0.2.0"
+echo manifest >"${U}/release/0.2.0/latest.json"
+echo '{"format":1}' >"${U}/from-files.json"
 mkdir -p "${U}/previous" "${U}/download"
 printf 'verso-plan\t1\nversion\t0.1.0\nfrom\t0.0.9\n' >"${U}/previous/plan.txt"
 printf '2\n' >"${U}/trial"
@@ -1737,6 +1774,7 @@ runs_are "0.1.0"
 installed_is 1
 no_update_state
 absent "${U}/previous" "${U}/download" "${U}/rollback.json" "${U}/hand-install"
+present "${U}/release/0.2.0/latest.json" "${U}/from-files.json"
 ui_restored_once
 
 if [ "$(id -u)" != 0 ]; then
@@ -1963,7 +2001,9 @@ sweep "go back" setup_go_back verify_go_back
 # The Kobo launcher on a pretend Kobo: storage in onboard/ (components in
 # onboard/.adds), the firmware's files under sys/ (VERSO_SYSROOT), and fake
 # Kobo commands in kbin/. Nickel runs while the nickel-running flag exists;
-# killall clears it. Only when this script assembled the launchers.
+# killall clears it, unless nickel-ignores-term (SIGTERM only) or
+# nickel-hangs (any signal) exists. Nickel's sys/proc/1234/status says what
+# it ignores. Only when this script assembled the launchers.
 
 # The fake Kobo commands, with make_bin's counting file tools.
 make_kobo_bin() {
@@ -1985,8 +2025,16 @@ EOF
     cat >"${KB}/killall" <<'EOF'
 #!/bin/sh
 echo "killall $*" >>"${VERSO_TEST_DIR}/calls"
+sig=TERM
 for a in "$@"; do
-    [ "${a}" = nickel ] && [ ! -f "${VERSO_TEST_DIR}/nickel-ignores-term" ] && rm -f "${VERSO_TEST_DIR}/nickel-running"
+    case "${a}" in
+        -KILL) sig=KILL ;;
+        nickel)
+            [ -f "${VERSO_TEST_DIR}/nickel-hangs" ] && continue
+            [ "${sig}" = TERM ] && [ -f "${VERSO_TEST_DIR}/nickel-ignores-term" ] && continue
+            rm -f "${VERSO_TEST_DIR}/nickel-running"
+            ;;
+    esac
 done
 exit 0
 EOF
@@ -2002,16 +2050,19 @@ EOF
 # and version 1 installed.
 kobo_fresh() {
     fresh
-    rm -rf "${W}/sys" "${W}/onboard/.kobo" "${W}/env" "${W}/nickel-running" "${W}/nickel-ignores-term"
+    rm -rf "${W}/sys" "${W}/onboard/.kobo" "${W}/env" "${W}/nickel-running" "${W}/nickel-ignores-term" \
+        "${W}/nickel-hangs"
     S="${W}/sys"
     mkdir -p "${S}/proc/1234" "${S}/proc/1300" "${S}/etc/init.d" "${S}/etc/images" "${S}/usr/local/Kobo" \
         "${W}/onboard/.kobo/Kobo"
     printf 'WIFI_MODULE=sdio_wifi_pwr\000LANG=de_DE.UTF-8\000INTERFACE=eth0\000HOME=/\000' >"${S}/proc/1234/environ"
     printf 'PRODUCT=nova\000PLATFORM=mx6sll-ntx\000' >"${S}/proc/1300/environ"
     printf 'sdio_wifi_pwr 16384 0 - Live 0x0\nsdio_bt_pwr 16384 0 - Live 0x0\n' >"${S}/proc/modules"
+    printf 'State:\tS (sleeping)\nSigIgn:\t0000000000000000\n' >"${S}/proc/1234/status"
     # rc.local mentions pulseaudio, as FW 5's does.
     for f in usr/local/Kobo/hindenburg usr/local/Kobo/nickel etc/init.d/z-nickel-hardware-status etc/rc.local; do
-        printf '#!/bin/sh\n# pulseaudio\necho "%s $*" >>"${VERSO_TEST_DIR}/calls"\n' "${f##*/}" >"${S}/${f}"
+        printf '#!/bin/sh\n# pulseaudio\necho "%s $*" >>"${VERSO_TEST_DIR}/calls"\ngrep "^SigIgn:" /proc/$$/status >"${VERSO_TEST_DIR}/sigign-%s"\n' \
+            "${f##*/}" "${f##*/}" >"${S}/${f}"
         chmod 755 "${S}/${f}"
     done
     [ "$1" -ge 5 ] && : >"${S}/etc/init.d/display-init.sh"
@@ -2056,6 +2107,7 @@ wait_call() {
 nickel_stopped() {
     called '^rmmod sdio_bt_pwr'
     called '^killall -q -TERM nickel hindenburg'
+    logged "Nickel stopped after"
     for v in LANG=de_DE.UTF-8 WIFI_MODULE=sdio_wifi_pwr INTERFACE=eth0 PRODUCT=nova PLATFORM=mx6sll-ntx; do
         grep -qx "${v}" "${W}/env" 2>/dev/null || fail "Verso didn't get ${v}"
     done
@@ -2070,6 +2122,12 @@ nickel_started_fw4() {
     called "^mkfifo ${W}/tmp/nickel-hardware-status"
     n="$(grep -c '^nickel ' "${W}/calls")"
     [ "${n}" = 1 ] || fail "Nickel started ${n} times"
+    # The restore ignores TERM; what it starts must not inherit that.
+    for p in nickel hindenburg; do
+        ign="$(sed 's/^SigIgn:[[:space:]]*//' "${W}/sigign-${p}" 2>/dev/null)"
+        [ -n "${ign}" ] || fail "${p} didn't record its SigIgn"
+        [ $((0x${ign#????????} & 0x4000)) = 0 ] || fail "${p} was started ignoring SIGTERM (SigIgn ${ign})"
+    done
 }
 
 if [ -n "${KOBO_LAUNCHER:-}" ]; then
@@ -2183,20 +2241,32 @@ log "launcher version 2"' "${KOBO_LAUNCHER}" >"${W}/launcher-2.sh"
     begin "kobo: Nickel ignores SIGTERM"
     kobo_fresh 4
     : >"${W}/nickel-ignores-term"
+    printf 'State:\tS (sleeping)\nSigIgn:\t0000000000004007\n' >"${S}/proc/1234/status"
+    kobo_launch
+    runs_are "0.1.0"
+    called '^killall -q -KILL nickel$'
+    logged "nickel (1234) ignores SIGTERM; stopping it with SIGKILL"
+    nickel_started_fw4
+
+    begin "kobo: Nickel won't stop"
+    kobo_fresh 4
+    : >"${W}/nickel-hangs"
+    printf 'State:\tD (disk sleep)\nSigIgn:\t0000000000000000\n' >"${S}/proc/1234/status"
     : >"${W}/tmp/nickel-hardware-status"
     ! kobo_launch || fail "launcher succeeded when Nickel stayed alive"
     runs_are ""
     called '^killall -q -TERM nickel'
+    not_called '^killall -q -KILL'
     not_called '^nickel '
     not_called '^hindenburg'
     not_called '^reboot'
     not_called '^wifi-off'
     present "${W}/tmp/nickel-hardware-status"
     absent "${W}/tmp/verso-launcher.lock" "${W}/tmp/verso-launcher.pid" "${R}/verso/running"
-    logged "Nickel is still running after 4 s; not starting Verso"
+    logged "Nickel is still running after 4 s; not starting Verso (pid 1234, state D (disk sleep), SigIgn 0000000000000000)"
     logged "Nickel is still running; not starting another"
     kobo_fresh 6
-    : >"${W}/nickel-ignores-term"
+    : >"${W}/nickel-hangs"
     ! kobo_launch || fail "FW 6 launcher succeeded when Nickel stayed alive"
     runs_are ""
     not_called '^reboot'

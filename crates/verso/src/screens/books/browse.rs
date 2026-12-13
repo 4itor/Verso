@@ -315,8 +315,7 @@ impl Books {
     pub(super) fn group_scope(&self) -> Option<Scope> {
         self.navigation.group.as_ref()?;
         let paths = self
-            .books
-            .iter()
+            .shown_books()
             .map(|b| b.path.clone())
             .chain(
                 self.tiles

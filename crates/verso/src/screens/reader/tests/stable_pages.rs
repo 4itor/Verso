@@ -221,7 +221,8 @@ fn contents_labels_use_chapter_starts_and_menu_slider_interpolates() {
     r.toc = vec![
         TocEntry { title: "Ch1".into(), level: 1, page: 0, position: Position("c1".into()), y: None },
         TocEntry { title: "Ch2".into(), level: 1, page: 10, position: Position("c2".into()), y: None },
-    ];
+    ]
+    .into();
     place_text_page(&mut r, 7, 7_200);
     let mut starts = HashMap::new();
     starts.insert("c1".to_owned(), 0);

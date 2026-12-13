@@ -284,7 +284,8 @@ pub struct RefreshPlan {
 /// The Kobo column (`Column::Kobo`) uses `GL16` for `Ui` on every panel,
 /// `DU` and the monochrome eclipse waveforms where FBInk's Kobo build lacks
 /// `DUNM` and the color ones, and sends the waveforms its driver wants FULL
-/// as FULL (`full_reagl`), whatever the dark mode settings say.
+/// as FULL (`full_reagl`), whatever the dark mode settings say. Light `REAGL`
+/// on i.MX Kindles is FULL too, without a flash fence.
 #[cfg_attr(not(any(feature = "kindle", feature = "kobo", test)), allow(dead_code))]
 pub fn plan_refresh(
     mode: RefreshMode,
@@ -296,6 +297,14 @@ pub fn plan_refresh(
     let plan = plan_waveform(mode, is_dark, caps, rendering, dark);
     let full = matches!(plan.waveform, Waveform::Reagl | Waveform::Glrc16 | Waveform::Gcc16 | Waveform::Glkw16);
     if caps.column == (Column::Kobo { full_reagl: true }) && full {
+        return RefreshPlan { is_flashing: true, ..plan };
+    }
+    // FBInk's Kindle refresh functions say "REAGL should always be paired with
+    // FULL", and KOReader does that. A full REAGL update doesn't visibly flash.
+    // Dark stays partial: KOReader uses other night waveforms there (a partial
+    // GL16_INV, or on Zelda and Rex models a full GLKW16, which is what
+    // `DarkRefresh::full_updates` already gives).
+    if caps.column == Column::Kindle && !caps.is_mtk && !is_dark && plan.waveform == Waveform::Reagl {
         return RefreshPlan { is_flashing: true, ..plan };
     }
     plan
@@ -607,11 +616,13 @@ mod tests {
     }
 
     /// What a dark canvas gets without eclipse waveforms (or under `Light`):
-    /// the light plans, except that `Clean` refreshes only changed pixels.
+    /// the light plans, except that `Clean` refreshes only changed pixels and
+    /// i.MX `REAGL` (FULL when light) stays partial.
     fn light_with_partial_clean(caps: PanelCaps) -> [RefreshPlan; 5] {
         ALL_MODES.map(|m| {
             let plan = plan_refresh(m, false, caps, Light, DarkRefresh::default());
-            RefreshPlan { is_flashing: plan.is_flashing && m != RefreshMode::Clean, ..plan }
+            let partial = m == RefreshMode::Clean || plan.waveform == Waveform::Reagl;
+            RefreshPlan { is_flashing: plan.is_flashing && !partial, ..plan }
         })
     }
 
@@ -696,22 +707,28 @@ mod tests {
     }
 
     #[test]
-    fn light_waveforms_match_panel_color_and_only_clean_and_full_flash() {
+    fn light_waveforms_match_panel_color_and_flash_only_clean_full_and_imx_reagl() {
         for has_eclipse_wfm in [false, true] {
             for is_mtk in [false, true] {
                 for (dark, rendering) in all_dark().into_iter().flat_map(|d| RENDERINGS.map(|r| (d, r))) {
                     let mono = PanelCaps { has_color_panel: false, has_eclipse_wfm, is_mtk, column: Column::Kindle };
                     let got: Vec<_> = ALL_MODES.map(|m| plan_refresh(m, false, mono, rendering, dark)).into();
-                    let ui = if is_mtk { Waveform::Gl16 } else { Waveform::Gc16 };
+                    // i.MX sends light REAGL as FULL (no fence); MediaTek keeps it partial.
+                    let (ui, reagl_flashes) = if is_mtk { (Waveform::Gl16, false) } else { (Waveform::Gc16, true) };
                     assert_eq!(
                         got,
                         vec![
                             RefreshPlan { waveform: Waveform::Du, is_flashing: false, mark_flash_fence: false },
                             RefreshPlan { waveform: ui, is_flashing: false, mark_flash_fence: false },
-                            RefreshPlan { waveform: Waveform::Reagl, is_flashing: false, mark_flash_fence: false },
+                            RefreshPlan {
+                                waveform: Waveform::Reagl,
+                                is_flashing: reagl_flashes,
+                                mark_flash_fence: false
+                            },
                             RefreshPlan { waveform: Waveform::Gc16, is_flashing: true, mark_flash_fence: true },
                             RefreshPlan { waveform: Waveform::Gc16, is_flashing: true, mark_flash_fence: true },
-                        ]
+                        ],
+                        "is_mtk={is_mtk}"
                     );
 
                     let color = PanelCaps { has_color_panel: true, has_eclipse_wfm, is_mtk, column: Column::Kindle };

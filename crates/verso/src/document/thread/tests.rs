@@ -5,6 +5,19 @@ use super::pool::POOL_MAX_BUFFERS;
 use super::*;
 
 #[test]
+fn shutdown_before_start_skips_font_discovery() {
+    let mut worker = Worker::spawn(
+        || panic!("resolved device paths before startup"),
+        300,
+        ColorMode::Gray8,
+        Waker::new(|| {}),
+        None,
+    );
+    worker.send(Command::Shutdown);
+    worker.join.take().unwrap().join().unwrap();
+}
+
+#[test]
 fn prepared_highlights_preserve_cached_pixels_and_cap_patch_memory() {
     let mut source = vec![255; 400];
     source[6 * 20 + 6] = 0;
@@ -190,18 +203,27 @@ fn prefetches_yield_to_turns_and_to_commands_behind_them() {
     assert!(matches!(next(page(0, true), None), (None, d) if d == [(5, 4, 0)]));
     assert!(matches!(run(page(0, true)), Some(Command::Page { number: 9, .. })));
     assert!(matches!(run(page(0, true)), Some(Command::Page { number: 10, .. })));
-    // Close, and a layout (the latest of those in a row), go before queued
+    // Close, a layout (the latest of those in a row), and what answers
+    // about the shown page (a selection, a link) go before queued
     // prefetches, which then follow in order.
-    for (behind, expected) in [(vec![Command::Close], 0), (vec![layout(6), layout(7)], 7)] {
+    let select = Command::Select {
+        request: SelectionRequest { generation: 5, page: 3, id: 1 },
+        query: SelectionQuery::Word(Point::new(10, 10)),
+    };
+    let link = Command::Link(LinkRequest { generation: 5, page: 3, link: 0, id: 2 });
+    type GoesFirst = fn(&Command) -> bool;
+    let rows: [(Vec<Command>, GoesFirst); 4] = [
+        (vec![Command::Close], |c| matches!(c, Command::Close)),
+        (vec![layout(6), layout(7)], |c| matches!(c, Command::Layout { generation: 7, .. })),
+        (vec![select], |c| matches!(c, Command::Select { request: SelectionRequest { id: 1, .. }, .. })),
+        (vec![link], |c| matches!(c, Command::Link(LinkRequest { id: 2, .. }))),
+    ];
+    for (behind, first) in rows {
         tx.send(page(4, true)).unwrap();
         for c in behind {
             tx.send(c).unwrap();
         }
-        match run(page(6, true)) {
-            Some(Command::Close) => assert_eq!(expected, 0),
-            Some(Command::Layout { generation, .. }) => assert_eq!(generation, expected),
-            _ => panic!("the command behind the prefetches goes first"),
-        }
+        assert!(run(page(6, true)).as_ref().is_some_and(first), "the command behind the prefetches goes first");
         assert!(matches!(run(page(0, true)), Some(Command::Page { number: 6, .. })));
         assert!(matches!(run(page(0, true)), Some(Command::Page { number: 4, .. })));
         assert!(pending.borrow().is_empty());

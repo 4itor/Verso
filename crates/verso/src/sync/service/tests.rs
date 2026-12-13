@@ -202,6 +202,18 @@ fn a_newer_remote_from_another_device_blocks_the_push() {
     assert!(t.state().pending.is_empty(), "dropped from pending: the next open offers the phone's position");
 }
 
+#[test]
+fn sync_now_reports_the_open_books_conflict_even_when_another_book_sends() {
+    let t = setup(Some(Direction::Manual));
+    t.service.set_open(t.book.clone(), 1);
+    t.record("PHONE", 500);
+    t.push("/body/p[1]");
+    *lock(&t.opened) = Some(vec![opened("b", t.file("b.epub"), "/other", 20)]);
+    assert_eq!(t.sync_now(), Err(SyncError::Conflict));
+    assert!(t.state().pushed.contains_key("b"));
+    assert_eq!(t.service.status().last.unwrap().1, Err(SyncError::Conflict));
+}
+
 /// A push carries the book's details only with Send book details on, and
 /// they leave the state file with the sent position.
 #[test]
@@ -645,6 +657,53 @@ fn answers_go_to_their_asker_and_never_pile_up() {
     assert_eq!(t.service.answer(ids[MAX_REPLIES]), Some(Err(SyncError::Off)));
     assert!(matches!(t.service.answer(ids[0]), Some(Err(SyncError::Network(_)))), "dropped, not waited for");
     assert!(t.service.take_replies().len() < MAX_REPLIES);
+}
+
+/// Fixing a mistyped address (a new login) leaves the old failure's back-off
+/// behind, so the next push goes out at once instead of waiting it out.
+#[test]
+fn fixing_the_login_lifts_the_back_off_at_once() {
+    let t = setup(Some(Direction::Automatic));
+    *lock(&t.fake.error) = Some(SyncError::Network("no route".into()));
+    t.push("/body/p[1]");
+    assert_eq!(t.fake.requests(), ["GET a.epub"], "the failure arms the back-off");
+    *lock(&t.fake.error) = None;
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests().len(), 1, "same login: still backed off, position kept");
+    lock(&t.config).address = "https://fixed.example".into();
+    let before = t.fake.requests().len();
+    t.push("/body/p[3]");
+    assert_eq!(
+        t.fake.requests()[before..],
+        ["GET a.epub", "PUT a.epub /body/p[3]", "GET a.epub"],
+        "the new login sends at once"
+    );
+}
+
+/// A pull for an open that has been replaced is skipped before reach: no
+/// Wi-Fi hold, no request, no reply (the reader would drop it anyway).
+#[test]
+fn a_stale_pull_is_skipped_before_reach() {
+    let reached = Arc::new(Mutex::new(0));
+    let counter = reached.clone();
+    let t = setup_with(
+        Some(Direction::Automatic),
+        Box::new(move |_, _, _| {
+            *lock(&counter) += 1;
+            Ok(None)
+        }),
+    );
+    t.service.set_open(t.book.clone(), 2);
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 1, trigger: Trigger::Open, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 0, "no reach for the stale open");
+    assert!(t.fake.requests().is_empty(), "no server request");
+    assert!(t.service.take_replies().is_empty(), "no reply");
+    // The current open's own pull still runs.
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 2, trigger: Trigger::Open, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 1, "the open generation reaches");
+    assert_eq!(t.fake.requests(), ["GET a.epub"]);
 }
 
 #[test]
@@ -1240,7 +1299,8 @@ fn an_unreadable_record_skips_only_its_book() {
 }
 
 /// A server that answers a first push with a timestamp but keeps no record
-/// isn't counted as synced: the book stays pending and Sync now reports it.
+/// isn't counted as synced: the book stays pending, Sync now reports it,
+/// and with no book kept automatic sends back off.
 #[test]
 fn a_first_push_the_server_doesnt_keep_is_reported_and_kept() {
     let t = setup(Some(Direction::Manual));
@@ -1250,6 +1310,12 @@ fn a_first_push_the_server_doesnt_keep_is_reported_and_kept() {
     assert!(t.fake.requests().ends_with(&["GET a.epub".into(), "PUT a.epub /body/p[1]".into(), "GET a.epub".into()]));
     assert!(t.state().pending.contains_key("a") && !t.state().pushed.contains_key("a"));
     *lock(&t.fake.forget) = false;
-    assert_eq!(t.sync_now(), Ok(()));
+    lock(&t.config).send = Direction::Automatic;
+    let before = t.fake.requests().len();
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests().len(), before, "backed off");
+    t.service.end_backoff();
+    t.service.wait_idle();
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]", "GET a.epub"]);
     assert!(t.state().pushed.contains_key("a"));
 }

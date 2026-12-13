@@ -104,6 +104,11 @@ impl ConfirmStop {
         self.stop.draw(cx);
     }
 
+    /// What shows pressed: the close, keep-waiting and stop buttons.
+    fn visual_state(&self) -> [bool; 3] {
+        [self.sheet.is_pressed(), self.keep.is_pressed(), self.stop.is_pressed()]
+    }
+
     /// `Some(true)` to stop and cancel the upload, `Some(false)` to keep waiting.
     fn on_gesture(&mut self, g: &Gesture) -> Option<bool> {
         if self.sheet.on_gesture(g) || self.keep.on_gesture(g) {
@@ -159,6 +164,11 @@ impl RestartSheet {
         cx.paragraph(&message, cx.theme.body, Rect { h: height.min(self.text.h), ..self.text }, HAlign::Left);
         self.later.draw(cx);
         self.restart.draw(cx);
+    }
+
+    /// What shows pressed: the close, later and restart buttons.
+    fn visual_state(&self) -> [bool; 3] {
+        [self.sheet.is_pressed(), self.later.is_pressed(), self.restart.is_pressed()]
     }
 
     fn on_gesture(&mut self, g: &Gesture) -> Option<RestartChoice> {
@@ -417,6 +427,16 @@ impl TransferScreen {
         }
         let c = Rect::new(x + side + gap, y, code_w, side);
         match &self.snapshot.code {
+            // Too many wrong codes: the code no longer signs in, so it isn't shown.
+            Some(_) if self.snapshot.locked => {
+                cx.section_label(&l10n.t("transfer-locked-label"), Rect::new(c.x, c.y + t.mm(2.0), c.w, t.mm(8.0)));
+                cx.paragraph(
+                    &l10n.t("transfer-locked-note"),
+                    t.body.gray(INK2),
+                    Rect::new(c.x, c.y + t.mm(10.0), c.w, t.mm(24.0)),
+                    HAlign::Left,
+                );
+            }
             Some(code) => {
                 cx.section_label(&l10n.t("transfer-code-label"), Rect::new(c.x, c.y + t.mm(2.0), c.w, t.mm(8.0)));
                 let digits = TextStyle::new(t.pt(28.0), Weight::SemiBold, Family::Sans).tracking(0.25);
@@ -510,6 +530,7 @@ fn setting_change(change: SettingChange, l10n: L10n) -> String {
             "transfer-setting-translate",
             &[("provider", crate::screens::format::translate_service(provider, l10n).into())],
         ),
+        SettingChange::Catalogs => l10n.t("transfer-setting-catalogs-saved").into_owned(),
     }
 }
 
@@ -569,54 +590,15 @@ impl Screen for TransferScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        if self.closing {
-            return Action::None;
+        let before = self.visual_state();
+        let closing = self.closing;
+        let action = self.gesture(g, cx);
+        if !closing
+            && (!matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before)
+        {
+            cx.redraw();
         }
-        cx.redraw();
-        if let Some(sheet) = &mut self.restart_sheet {
-            match sheet.on_gesture(&g) {
-                Some(RestartChoice::Dismiss) => self.restart_sheet = None,
-                Some(RestartChoice::Later) => {
-                    self.restart_sheet = None;
-                    cx.toast(cx.l10n.t("transfer-later-toast"), None);
-                    self.begin_closing();
-                }
-                Some(RestartChoice::Restart) => {
-                    self.restart_sheet = None;
-                    self.restarting = true;
-                    self.begin_closing();
-                }
-                None => {}
-            }
-            return Action::None;
-        }
-        if let Some(sheet) = &mut self.confirm_stop {
-            match sheet.on_gesture(&g) {
-                Some(true) => {
-                    self.confirm_stop = None;
-                    self.leave(cx);
-                }
-                Some(false) => self.confirm_stop = None,
-                None => {}
-            }
-            return Action::None;
-        }
-        if self.top.on_gesture(&g) || self.done.on_gesture(&g) {
-            if self.session.receiving() {
-                self.confirm_stop = Some(ConfirmStop::new(cx.theme, self.screen, cx.l10n));
-            } else {
-                self.leave(cx);
-            }
-            return Action::None;
-        }
-        if self.has_again() && self.again.on_gesture(&g) {
-            match self.snapshot.phase {
-                Phase::NoNetwork => self.session.retry(),
-                _ => self.session.restart(),
-            }
-            self.refresh();
-        }
-        Action::None
+        action
     }
 
     fn on_background(&mut self, cx: &mut EventCx) {
@@ -700,6 +682,70 @@ impl Screen for TransferScreen {
         let code = if self.can_restart { EXIT_RESTART } else { 0 };
         log::info!("Wi-Fi transfer: leaving to apply edits to Verso's data (exit code {code})");
         Action::ExitWith(code)
+    }
+}
+
+impl TransferScreen {
+    /// What shows pressed: the open sheet, the back arrow, Done and Try
+    /// again.
+    fn visual_state(&self) -> (Option<[bool; 3]>, Option<[bool; 3]>, bool, bool, bool) {
+        (
+            self.restart_sheet.as_ref().map(|s| s.visual_state()),
+            self.confirm_stop.as_ref().map(|s| s.visual_state()),
+            self.top.is_pressed(),
+            self.done.is_pressed(),
+            self.again.is_pressed(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        if self.closing {
+            return Action::None;
+        }
+        if let Some(sheet) = &mut self.restart_sheet {
+            match sheet.on_gesture(&g) {
+                Some(RestartChoice::Dismiss) => self.restart_sheet = None,
+                Some(RestartChoice::Later) => {
+                    self.restart_sheet = None;
+                    cx.toast(cx.l10n.t("transfer-later-toast"), None);
+                    self.begin_closing();
+                }
+                Some(RestartChoice::Restart) => {
+                    self.restart_sheet = None;
+                    self.restarting = true;
+                    self.begin_closing();
+                }
+                None => {}
+            }
+            return Action::None;
+        }
+        if let Some(sheet) = &mut self.confirm_stop {
+            match sheet.on_gesture(&g) {
+                Some(true) => {
+                    self.confirm_stop = None;
+                    self.leave(cx);
+                }
+                Some(false) => self.confirm_stop = None,
+                None => {}
+            }
+            return Action::None;
+        }
+        if self.top.on_gesture(&g) || self.done.on_gesture(&g) {
+            if self.session.receiving() {
+                self.confirm_stop = Some(ConfirmStop::new(cx.theme, self.screen, cx.l10n));
+            } else {
+                self.leave(cx);
+            }
+            return Action::None;
+        }
+        if self.has_again() && self.again.on_gesture(&g) {
+            match self.snapshot.phase {
+                Phase::NoNetwork => self.session.retry(),
+                _ => self.session.restart(),
+            }
+            self.refresh();
+        }
+        Action::None
     }
 }
 

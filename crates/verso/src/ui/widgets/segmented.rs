@@ -103,6 +103,12 @@ impl Segmented {
         self.segments().position(|r| r.contains(p)).filter(|i| !self.disabled.contains(i))
     }
 
+    /// What shows: the selected segment. A touch held on one draws nothing
+    /// more, so its starting and lifting aren't visual.
+    pub fn visual_state(&self) -> usize {
+        self.selected
+    }
+
     /// Returns the newly selected index when a different segment is tapped.
     pub fn on_gesture(&mut self, g: &Gesture) -> Option<usize> {
         match *g {
@@ -178,33 +184,29 @@ impl Segmented {
                 _ => None,
             })
             .fold(1.0f32, f32::min);
-        let word_fit = segs
-            .clone()
-            .zip(&self.items)
-            .filter_map(|(seg, item)| match item {
-                Segment::Text(s) => {
-                    let w = (seg.w - 2 * pad) as f32;
-                    s.split_whitespace().map(|word| w / cx.text.width(word, style).max(1.0)).reduce(f32::min)
-                }
-                _ => None,
-            })
-            .fold(1.0f32, f32::min);
-        let scale = fit.max(MIN_SHRINK).min(word_fit);
-        if scale < 1.0 {
+        // Every label fits whole, so every word does: words are measured
+        // (from one layout per label, `longest_word`) only when shrinking.
+        if fit < 1.0 {
+            let word_fit = segs
+                .clone()
+                .zip(&self.items)
+                .filter_map(|(seg, item)| match item {
+                    Segment::Text(s) => Some((seg.w - 2 * pad) as f32 / cx.text.longest_word(s, style).max(1.0)),
+                    _ => None,
+                })
+                .fold(1.0f32, f32::min);
+            let scale = fit.max(MIN_SHRINK).min(word_fit);
             style.size = (style.size * scale).floor().max(1.0);
-        }
-        // Font metrics aren't strictly linear in size: step down if a word
-        // still overflows after flooring.
-        while style.size > 1.0
-            && segs.clone().zip(&self.items).any(|(seg, item)| match item {
-                Segment::Text(s) => {
-                    let w = (seg.w - 2 * pad) as f32;
-                    s.split_whitespace().any(|word| cx.text.width(word, style) > w)
-                }
-                _ => false,
-            })
-        {
-            style.size -= 1.0;
+            // Font metrics aren't strictly linear in size: step down if a word
+            // still overflows after flooring.
+            while style.size > 1.0
+                && segs.clone().zip(&self.items).any(|(seg, item)| match item {
+                    Segment::Text(s) => cx.text.longest_word(s, style) > (seg.w - 2 * pad) as f32,
+                    _ => false,
+                })
+            {
+                style.size -= 1.0;
+            }
         }
         for (i, (seg, item)) in segs.clone().zip(&self.items).enumerate() {
             let selected = i == self.selected;
@@ -367,6 +369,23 @@ mod tests {
                 assert!(Segmented::label_fits(&t, &mut text, label, *seg), "{label:?} in {}x{}", seg.w, seg.h);
             }
         }
+    }
+
+    #[test]
+    fn labels_that_fit_cache_no_layout_per_word() {
+        let t = Theme::for_dpi(300);
+        let layouts = |labels: &[&str]| {
+            let (mut canvas, mut text, mut icons) = (
+                crate::gfx::Canvas::new(1200, 200),
+                crate::gfx::TextRenderer::new(),
+                crate::gfx::IconRenderer::default(),
+            );
+            let mut s = Segmented::texts(labels, 0);
+            s.place(Rect::new(0, 0, 1200, t.button_h));
+            s.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut Vec::new()));
+            text.cached_layouts()
+        };
+        assert_eq!(layouts(&["Recent books", "By title", "By author"]), layouts(&["Recent", "Title", "Author"]));
     }
 
     #[test]

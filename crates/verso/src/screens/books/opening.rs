@@ -13,11 +13,27 @@ pub(super) fn prelayout_allowed(mode: PrelayoutMode, battery: Option<Battery>) -
 }
 
 impl Books {
+    fn listed_books(&self) -> impl Iterator<Item = &Book> {
+        self.shown_books().chain(self.home.books.iter().map(|e| &e.book))
+    }
     pub(super) fn book(&self, id: &str) -> Option<&Book> {
-        self.books
-            .iter()
-            .find(|b| b.id == id)
-            .or_else(|| self.home.books.iter().find(|e| e.book.id == id).map(|e| &e.book))
+        self.listed_books().find(|b| b.id == id)
+    }
+    /// Match `book`'s first hit, with the full index as a fallback only for
+    /// Mark all. Each dispatch borrows the current paths afresh.
+    pub(super) fn batch_books<'a>(&'a self, count: usize, fallback: &'a [Book]) -> impl Fn(&str) -> Option<&'a Book> {
+        let indexed = (count > 1).then(|| {
+            let mut by_id = HashMap::with_capacity(self.books.len().max(fallback.len()));
+            // Only the full index gives the last duplicate precedence.
+            for book in self.listed_books().chain(fallback.iter().rev()) {
+                by_id.entry(book.id.as_str()).or_insert(book);
+            }
+            by_id
+        });
+        move |id| match &indexed {
+            Some(by_id) => by_id.get(id).copied(),
+            None => self.book(id).or_else(|| fallback.iter().rfind(|b| b.id == id)),
+        }
     }
     /// Home entries are display summaries: use the full index when opening a
     /// reader so language and other source metadata reach its lookup session.
@@ -168,6 +184,29 @@ impl Books {
         cx.refresh(self.screen, RefreshMode::Clean);
         true
     }
+    /// A catalogue sheet's *Open* (`Action::OpenBook`): the carried
+    /// `Book` opens the normal way — `open_book` sends `Command::Open`,
+    /// and the book thread's `prelayout.before_open` runs before the
+    /// layout — without waiting for this screen's snapshot to catch up
+    /// with the download. True once the reader is in; False (with the
+    /// reason toasted) when it couldn't be read in, so the app pops back
+    /// to the catalogue instead.
+    pub(super) fn open_downloaded(&mut self, book: &Book, cx: &mut EventCx) -> bool {
+        if let Some(error) = &self.engine_error {
+            cx.toast(error.clone(), None);
+            return false;
+        }
+        match self.open_book(book.clone(), cx.theme) {
+            Ok(()) => {
+                cx.refresh(self.screen, RefreshMode::Clean);
+                true
+            }
+            Err(e) => {
+                open_failed(&e, cx);
+                false
+            }
+        }
+    }
     /// Opens `book` in a reader, or fails without opening when its saved
     /// state can't be read: a passing read error must not open it at the
     /// start, whose first presented page would then be saved over its place.
@@ -191,6 +230,7 @@ impl Books {
         self.library.pause(true);
         self.clear_thumbnails();
         let settings = self.store.settings();
+        let font_hinting = settings.font_hinting;
         self.worker.set_dark(settings.dark_mode);
         let (mut layout, typography, page) = self.open_settings(&settings, t);
         let language = crate::library::language::resolve(&book.metadata.language, saved.language.as_ref());
@@ -202,7 +242,7 @@ impl Books {
             self.store.clone(),
             id,
             self.generation,
-            settings.clone(),
+            settings,
             self.fonts.clone(),
             saved.position.clone(),
         ));
@@ -218,6 +258,7 @@ impl Books {
         self.reader.as_mut().unwrap().hide_notes(saved.hide_notes);
         self.reader.as_mut().unwrap().hidden_sections(saved.hidden_sections.clone());
         self.reader.as_mut().unwrap().reading_mark(saved.reading_mark.clone());
+        self.worker.send(Command::Hinting(font_hinting));
         self.worker.send(Command::Open {
             generation: self.generation,
             path,
@@ -235,7 +276,7 @@ impl Books {
         if self.browsing_ready {
             Some(&self.index)
         } else {
-            self.pending.as_ref().filter(|s| !s.partial).map(|s| &s.index)
+            self.pending.as_ref().filter(|s| !s.partial).map(|s| s.index.as_ref())
         }
     }
     pub(super) fn fill_reader_next_book(&mut self) {
@@ -298,6 +339,7 @@ impl Books {
         let started = std::time::Instant::now();
         let lead = self.lead();
         let books = &self.books;
+        let index = &self.index.books;
         let (mut reads, mut listed) = load_states(
             &self.store,
             &mut self.states,
@@ -305,10 +347,10 @@ impl Books {
             self.grid
                 .cells()
                 .into_iter()
-                .filter_map(|(i, _)| i.checked_sub(lead).and_then(|j| books.get(j)).map(|b| b.id.as_str())),
+                .filter_map(|(i, _)| i.checked_sub(lead).and_then(|j| books.get(index, j)).map(|b| b.id.as_str())),
         );
         if !self.states_loaded {
-            let missing = self.books.iter().filter(|b| !self.states.contains_key(&b.id)).count();
+            let missing = self.shown_books().filter(|b| !self.states.contains_key(&b.id)).count();
             if missing > LISTED_STATES {
                 self.request_states(missing);
             } else {
@@ -316,7 +358,7 @@ impl Books {
                     &self.store,
                     &mut self.states,
                     &mut self.states_loaded,
-                    self.books.iter().map(|b| b.id.as_str()),
+                    self.books.iter(&self.index.books).map(|b| b.id.as_str()),
                 );
                 (reads, listed) = (reads + rest.0, listed || rest.1);
             }
@@ -506,8 +548,9 @@ impl Books {
         if !guide {
             self.reload_stats_card();
         }
-        self.apply_pending(cx);
-        self.refresh(cx.theme);
+        if !self.apply_pending(cx) {
+            self.refresh(cx.theme);
+        }
         self.save_navigation();
         // The end-of-book sheet's Next and Home.
         match leave {

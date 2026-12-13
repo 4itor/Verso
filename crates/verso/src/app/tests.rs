@@ -115,7 +115,7 @@ fn opening_the_guide_leaves_the_book_under_settings() {
     let services = || Services { store: store.clone(), waker: Waker::new(|| {}), net: ops.clone(), wifi: ops.keeper() };
     let settings_over = |app: &mut App, open_book: Option<String>| {
         let net = Arc::new(crate::screens::top_drawer::DrawerWorker::new(ops.clone(), ops.keeper(), Waker::new(|| {})));
-        let env = Env { store: store.clone(), waker: Waker::new(|| {}), net, open_book };
+        let env = Env { store: store.clone(), waker: Waker::new(|| {}), net, open_book, library: None };
         app.push_screen(crate::screens::settings::open_list(&theme, screen, &env));
         app.push_screen(PageId::Help.open(&theme, screen, &env));
     };
@@ -160,6 +160,7 @@ fn opening_the_guide_leaves_the_book_under_settings() {
                 part_at: None,
                 annotation_revision: 0,
                 contrast: 0,
+                hinting: Default::default(),
                 dark: false,
                 annotations: vec![],
                 painted: vec![],

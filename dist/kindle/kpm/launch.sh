@@ -19,6 +19,10 @@ LAUNCHER="${ROOT}/verso/verso.sh"
 
 SH="${VERSO_LAUNCHER_SHELL:-/bin/sh}"
 
+# Logged before the handoff, so a report shows a tap that never reached
+# verso.sh (its own first line is "launched from ...").
+echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') launcher: request from kpm" >>"${ROOT}/verso/verso.log" 2>/dev/null
+
 # shellcheck disable=SC2086 # SH may be "busybox sh" in tests
 setsid ${SH} -c '
     if [ -n "${VERSO_LAUNCHER_BIN:-}" ] && [ -x "${VERSO_LAUNCHER_BIN}/pidof" ]; then

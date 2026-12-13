@@ -62,6 +62,9 @@ pub(in crate::screens::settings) struct SyncServerPage {
     asking: Asking,
     /// *Test connection*'s answer, while the page is open.
     tested: Option<Result<(), SyncError>>,
+    /// The login or server changed while a test was in flight: its
+    /// answer tested the old one, so `on_background` discards it.
+    stale: bool,
     /// The login row: each field opens its panel.
     username_field: TextField,
     password_field: TextField,
@@ -78,6 +81,7 @@ impl SyncServerPage {
             editing: None,
             asking,
             tested: None,
+            stale: false,
             username_field: TextField::new(l10n.t("sync-username")),
             password_field: TextField::new(l10n.t("sync-password")),
             test: Button::new(l10n.t("sync-test-connection"), ButtonKind::Secondary),
@@ -109,6 +113,9 @@ impl SyncServerPage {
             Field::Password => (l10n.t("sync-password"), l10n.t("sync-password"), String::new(), 256),
         };
         let mut panel = InputPanel::new(t, self.screen, &s.keyboard_layouts, heading, placeholder, l10n);
+        if field == Field::Password {
+            panel = panel.masked();
+        }
         panel.open(t, &value, limit);
         self.editing = Some((field, panel));
     }
@@ -140,6 +147,9 @@ impl SyncServerPage {
         };
         if saved {
             self.tested = None;
+            if self.asking.id.is_some() {
+                self.stale = true;
+            }
             self.close();
         }
     }
@@ -267,6 +277,9 @@ impl Page for SyncServerPage {
             ("preset", RowEvent::Choose(i)) => {
                 if save(&self.env.store, cx, "settings-what-sync-server", |s| s.progress_sync.preset = PRESETS[i]) {
                     self.tested = None;
+                    if self.asking.id.is_some() {
+                        self.stale = true;
+                    }
                 }
             }
             ("address", RowEvent::Tap) => self.edit(Field::Address, cx.theme, cx.l10n),
@@ -311,6 +324,11 @@ impl Page for SyncServerPage {
     /// Takes the answer to the test sent, and no one else's.
     fn on_background(&mut self, cx: &mut EventCx) {
         let Some(result) = self.asking.answer(&self.env) else { return };
+        if self.stale {
+            self.stale = false;
+            cx.redraw();
+            return;
+        }
         match &result {
             Ok(()) => cx.toast(cx.l10n.t("sync-connected-toast"), None),
             Err(e) => cx.toast(format::sync_error(e, cx.l10n), None),

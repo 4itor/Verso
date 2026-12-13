@@ -14,14 +14,14 @@ sha2 = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 anyhow = { workspace = true, optional = true }
-zip = { workspace = true, optional = true }
+zip = { workspace = true }
 
 [features]
 # The packaging side: reading staged components, writing archives, the
 # manifest and the first-install zip, and `verso-release`. The app depends on
 # this crate with `default-features = false`: it reads, verifies and unpacks.
 default = ["release"]
-release = ["dep:anyhow", "dep:zip"]
+release = ["dep:anyhow"]
 
 [[bin]]
 name = "verso-release"
@@ -29,6 +29,7 @@ required-features = ["release"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+minisign = "0.11"
 tear-pbt = { git = "https://github.com/anomalyco/tear" }
 
 [[test]]

@@ -17,6 +17,8 @@ deleted; `test.pub`, `other.pub` and `catalog.pub` are never trusted by a build.
 `catalog.json` is a dictionary catalog made by `verso-release catalog` from
 three built packs; `catalog.pub` plays the catalog key.
 
+Tests that need other releases sign them with a per-run Ed25519 key through the `minisign` dev-dependency (its default algorithm, SLH-DSA, can't be read by `minisign-verify`).
+
 To change `latest.json` or `catalog.json`, make new keys and signatures:
 
 ```sh

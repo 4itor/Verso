@@ -1,4 +1,4 @@
-//! The page's rules as pure functions: search, order, row state and the
+//! The page's rules for search, order, row state and the
 //! large-download warning.
 use std::sync::Arc;
 
@@ -68,6 +68,26 @@ fn search_matches_english_and_native_names_and_pair_codes() {
     assert_eq!(found("thesaurus"), ["en-thesaurus"]);
     assert!(found("klingon").is_empty());
     assert_eq!(found("  ").len(), packs.len());
+}
+
+#[test]
+fn language_counts_prefer_saved_detection_then_tags_and_break_ties_by_code() -> anyhow::Result<()> {
+    use crate::library::language::{DETECTOR_VERSION, DetectedLanguage};
+    use crate::library::{LibraryIndex, selection_tests::book};
+    use crate::store::BookState;
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::at(dir.path().to_owned());
+    let mut books: Vec<_> = (0..5).map(book).collect();
+    for (b, tag) in books.iter_mut().zip(["en", "ru", "fr", "de", "it"]) {
+        b.metadata.language = tag.into();
+    }
+    books[4].available = false;
+    store.save_library(&LibraryIndex { books, ..Default::default() })?;
+    let detected = DetectedLanguage { code: "ru".into(), reliable: true, version: DETECTOR_VERSION };
+    store.save_book("0", &BookState { language: Some(detected), ..Default::default() })?;
+    assert_eq!(book_languages(&store), ["ru", "de", "fr"]);
+    Ok(())
 }
 
 /// Packs for the books' languages come first, most books first, under a

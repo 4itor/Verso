@@ -270,12 +270,18 @@ impl State {
         if self.newest_seen.as_ref().is_none_or(|seen| manifest.version > *seen) {
             self.newest_seen = Some(manifest.version.clone());
         }
-        self.modules = manifest.components.iter().filter(|c| !c.required).map(Module::of).collect();
+        self.set_modules(manifest);
         self.available = match outcome {
             Outcome::UpToDate => None,
             Outcome::Available(offer) => Some(offer),
         };
         self.skipped.retain(|v| v > current);
+    }
+
+    /// Sets `modules` from a verified manifest, and nothing else: no check
+    /// time, no newest release, no offer.
+    pub fn set_modules(&mut self, manifest: &Manifest) {
+        self.modules = manifest.components.iter().filter(|c| !c.required).map(Module::of).collect();
     }
 
     /// Records a check that tried the network and failed. The previous

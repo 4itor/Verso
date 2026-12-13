@@ -63,7 +63,8 @@ impl Job {
 
 /// Identifies the layout settings crengine caches a book for. A book laid out
 /// at another key is laid out again when opened. Contrast and hanging
-/// punctuation only redraw, so they aren't part of it. The font hash is:
+/// punctuation, and the font hinting mode, only redraw, so they aren't part
+/// of it. The font hash is:
 /// adding or removing a font file (a font pack) changes crengine's cache key
 /// for every book, though no setting changed. So is `language`, the one the
 /// book is opened with: crengine's main language for a book that declares
@@ -440,7 +441,7 @@ pub fn run_child() -> Result<()> {
                     stats.layout_ms
                 );
                 send(&Report::Prepared {
-                    key: key.clone(),
+                    key,
                     path,
                     stamp,
                     parse_ms: stats.load_ms,
@@ -451,7 +452,7 @@ pub fn run_child() -> Result<()> {
             }
             Err(e) => {
                 log::warn!("prelayout: {}: {e:#}", path.display());
-                send(&Report::Failed { key: key.clone(), path, stamp, error: format!("{e:#}") })?;
+                send(&Report::Failed { key, path, stamp, error: format!("{e:#}") })?;
             }
         }
     }
