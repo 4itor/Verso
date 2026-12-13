@@ -1007,7 +1007,10 @@ impl Page for CatalogPage {
         let Some((_, panel)) = &mut self.editing else { return Action::None };
         match panel.on_gesture(g, cx.theme) {
             Some(PanelEvent::Input(input)) => self.apply_input(&input, cx),
-            Some(PanelEvent::Cancel) => self.close_panel(),
+            Some(PanelEvent::Cancel) => {
+                self.close_panel();
+                self.on_background(cx);
+            }
             Some(PanelEvent::Save) => self.save_field(cx),
             None => {}
         }

@@ -340,6 +340,55 @@ fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
     assert_eq!(screen2.page.page.tested, None);
 }
 
+/// Cancelling a field's panel lands a test's reply that arrived
+/// behind it: the panel holds `on_background`, so without landing it
+/// on cancel the editor would stay on "Testing…" until another wake.
+#[test]
+fn cancelling_a_panel_lands_a_test_reply_that_arrived_behind_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let gate = Arc::new(AtomicBool::new(false));
+    let server = Server::answering({
+        let gate = gate.clone();
+        move |_| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Http::Ok(feed())
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/opds");
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.page.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    assert!(screen.page.page.testing.is_some(), "the test is on its way");
+
+    // Open a panel: the reply now arrives behind it, unlanded.
+    screen.page.page.edit(Field::Name, &t, screen.page.page.env.store.l10n());
+    gate.store(true, Ordering::SeqCst);
+    // Wait for the worker's reply to reach the mailbox itself: while
+    // the panel is open, `on_background` leaves it there.
+    let mut arrived = false;
+    for _ in 0..1000 {
+        arrived = screen.page.page.test.as_ref().unwrap().mailbox.inner.lock().unwrap().reply.is_some();
+        if arrived {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(arrived, "the test answered behind the panel");
+
+    // Cancelling the panel lands it now.
+    let cancel = screen.page.page.editing.as_ref().unwrap().1.cancel.rect();
+    let (_, toast) = tap(&mut screen, &t, SCREEN, cancel);
+    assert_eq!(toast.as_deref(), Some("Connected: the address and login work."));
+    assert_eq!(screen.page.page.tested, Some(Ok(())));
+    assert!(screen.page.page.testing.is_none(), "no longer testing");
+    assert!(screen.page.page.editing.is_none(), "the panel closed");
+}
+
 /// A preset's scheme-only pattern (`http://`) is not an address: *Test
 /// connection* stays disabled until something of the reader's own is
 /// typed, and a save stores the field empty.
