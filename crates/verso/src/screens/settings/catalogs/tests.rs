@@ -27,7 +27,12 @@ fn feed() -> Vec<u8> {
 
 /// An editor over a keeper whose Wi-Fi is on and joined (or off), with
 /// `wait` the most a test waits for the network.
-fn editor(server: &Server, catalog: &Catalog, connects: bool, offline: bool) -> (CatalogScreen, Arc<FakeRadio>) {
+fn editor(
+    server: &Server,
+    catalog: &Catalog,
+    connects: bool,
+    offline: bool,
+) -> (SettingsPage<CatalogPage>, Arc<FakeRadio>) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::at(dir.path().join("data"));
     store.update_catalogs(|catalogs| catalogs.push(catalog.clone())).unwrap();
@@ -52,7 +57,7 @@ fn editor(server: &Server, catalog: &Catalog, connects: bool, offline: bool) -> 
     ));
     let env = env(&store);
     let t = Theme::for_dpi(300);
-    let screen = CatalogScreen::with_service(&t, SCREEN, env, catalog.id.clone(), Some(service));
+    let screen = CatalogPage::screen_with_service(&t, SCREEN, env, catalog.id.clone(), Some(service));
     // The tempdir must outlive the screen: leak it (test-only store).
     std::mem::forget(dir);
     (screen, radio)
@@ -71,7 +76,7 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
     draw(&mut screen, &t, SCREEN);
 
     // The login row: username visible, password dots (its placeholder).
-    let page = &screen.page.page;
+    let page = &screen.page;
     assert_eq!(page.username_field.value(), "reader");
     assert!(page.password_field.value().is_empty(), "the field holds no password");
     assert_eq!(page.password_field.placeholder.as_ref(), "••••••••");
@@ -79,17 +84,17 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
     // The password panel starts empty, whatever is saved.
     let mut cx_screen = screen;
     let t = Theme::for_dpi(300);
-    cx_screen.page.page.edit(Field::Password, &t, cx_screen.page.page.env.store.l10n());
-    let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+    cx_screen.page.edit(Field::Password, &t, cx_screen.page.env.store.l10n());
+    let (_, panel) = cx_screen.page.editing.as_ref().unwrap();
     assert!(panel.field.value().is_empty(), "the panel never starts from the saved password");
 
     // Typing in the panel is masked: dots, never the typed characters,
     // and the caret sits among the dots.
     {
-        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        let (_, panel) = cx_screen.page.editing.as_ref().unwrap();
         assert!(panel.field.masked, "the password panel's field is masked");
     }
-    cx_screen.page.page.apply_input(
+    cx_screen.page.apply_input(
         &TextInput::Insert("typed-pass".into()),
         &mut EventCx {
             theme: &t,
@@ -106,13 +111,13 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
     );
     {
         let mut text = crate::gfx::TextRenderer::new();
-        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        let (_, panel) = cx_screen.page.editing.as_ref().unwrap();
         assert_eq!(panel.field.value(), "typed-pass", "the value is kept for saving");
         let (_, shown, caret) = panel.field.shown_at(&mut text, t.body, 5000.0);
         assert_eq!(shown.as_ref(), "••••••••••", "ten graphemes, ten dots: {shown}");
         assert_eq!(caret, shown.len(), "the caret sits at the dots' end");
         // Typing grapheme clusters: still dots, caret with them.
-        cx_screen.page.page.apply_input(
+        cx_screen.page.apply_input(
             &TextInput::Insert("é👩‍👩‍👧‍👦".into()),
             &mut EventCx {
                 theme: &t,
@@ -127,7 +132,7 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
                 dark: false,
             },
         );
-        let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+        let (_, panel) = cx_screen.page.editing.as_ref().unwrap();
         let (_, shown, caret) = panel.field.shown_at(&mut text, t.body, 5000.0);
         assert_eq!(shown.as_ref(), "••••••••••••", "twelve graphemes, twelve dots: {shown}");
         assert_eq!(caret, shown.len());
@@ -149,18 +154,18 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
         battery: None,
         dark: false,
     };
-    cx_screen.page.page.save_field(&mut cx);
+    cx_screen.page.save_field(&mut cx);
     assert!(toast.is_none(), "no toast on a good save");
     assert_eq!(
-        find_catalog(&cx_screen.page.page.env.store, "home").unwrap().password,
+        find_catalog(&cx_screen.page.env.store, "home").unwrap().password,
         "typed-passé👩‍👩‍👧‍👦",
         "the typed password is saved, shown nowhere"
     );
 
     // Reopening opens empty again, and saving that empty asks for one
     // and keeps the saved password.
-    cx_screen.page.page.edit(Field::Password, &t, cx_screen.page.page.env.store.l10n());
-    let (_, panel) = cx_screen.page.page.editing.as_ref().unwrap();
+    cx_screen.page.edit(Field::Password, &t, cx_screen.page.env.store.l10n());
+    let (_, panel) = cx_screen.page.editing.as_ref().unwrap();
     assert!(panel.field.value().is_empty() && panel.field.masked);
     let mut toast = None;
     let mut cx = EventCx {
@@ -175,16 +180,16 @@ fn the_password_is_never_shown_only_whether_one_is_saved() {
         battery: None,
         dark: false,
     };
-    cx_screen.page.page.save_field(&mut cx);
+    cx_screen.page.save_field(&mut cx);
     assert_eq!(toast.as_ref().map(|x| x.text.as_str()), Some("Enter a password"));
-    assert_eq!(find_catalog(&cx_screen.page.page.env.store, "home").unwrap().password, "typed-passé👩‍👩‍👧‍👦");
+    assert_eq!(find_catalog(&cx_screen.page.env.store, "home").unwrap().password, "typed-passé👩‍👩‍👧‍👦");
 
     // A catalogue with no password shows the word, not dots.
     let mut bare = sample("bare");
     bare.password = String::new();
     let (mut screen, _) = editor(&server, &bare, true, false);
     draw(&mut screen, &t, SCREEN);
-    assert_eq!(screen.page.page.password_field.placeholder.as_ref(), "Password");
+    assert_eq!(screen.page.password_field.placeholder.as_ref(), "Password");
 }
 
 /// *Test connection* answers on the page: on the editor when the
@@ -200,12 +205,12 @@ fn test_connection_answers_on_the_page() {
     let (mut screen, _) = editor(&server, &catalog, true, false);
     let t = Theme::for_dpi(300);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     let (_, toast) = tap(&mut screen, &t, SCREEN, test_rect);
     assert_eq!(toast, None, "nothing yet: the test is on its way");
     let toast = settle(&mut screen, &t, SCREEN);
     assert_eq!(toast.as_deref(), Some("Connected: the address and login work."));
-    assert_eq!(screen.page.page.tested, Some(Ok(())));
+    assert_eq!(screen.page.tested, Some(Ok(())));
     assert!(!server.paths().is_empty(), "the catalogue was asked");
 
     // A login refused twice: the wrong-login note.
@@ -215,11 +220,11 @@ fn test_connection_answers_on_the_page() {
     catalog.url = server.url("/opds");
     let (mut screen, _) = editor(&server, &catalog, true, false);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     tap(&mut screen, &t, SCREEN, test_rect);
     let toast = settle(&mut screen, &t, SCREEN);
     assert_eq!(toast.as_deref(), Some("Wrong username or password"));
-    assert_eq!(screen.page.page.tested, Some(Err(TestError::Login)));
+    assert_eq!(screen.page.tested, Some(Err(TestError::Login)));
 
     // An HTML answer (a login page): not a catalogue.
     let server =
@@ -228,11 +233,11 @@ fn test_connection_answers_on_the_page() {
     catalog.url = server.url("/opds");
     let (mut screen, _) = editor(&server, &catalog, true, false);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     tap(&mut screen, &t, SCREEN, test_rect);
     let toast = settle(&mut screen, &t, SCREEN);
     assert_eq!(toast.as_deref(), Some("This address isn't an OPDS catalog"));
-    assert_eq!(screen.page.page.tested, Some(Err(TestError::NotCatalog)));
+    assert_eq!(screen.page.tested, Some(Err(TestError::NotCatalog)));
 
     // Wi-Fi off in manual mode: nothing is asked.
     let server = Server::answering(|_| Http::Ok(feed()));
@@ -240,7 +245,7 @@ fn test_connection_answers_on_the_page() {
     catalog.url = server.url("/opds");
     let (mut screen, _) = editor(&server, &catalog, false, true);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     tap(&mut screen, &t, SCREEN, test_rect);
     let toast = settle(&mut screen, &t, SCREEN);
     assert_eq!(
@@ -250,7 +255,7 @@ fn test_connection_answers_on_the_page() {
                 .as_str()
         )
     );
-    assert_eq!(screen.page.page.tested, Some(Err(TestError::WifiOff)));
+    assert_eq!(screen.page.tested, Some(Err(TestError::WifiOff)));
     assert!(server.paths().is_empty(), "nothing was asked with Wi-Fi off");
 }
 
@@ -275,15 +280,15 @@ fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
     let (mut screen, _) = editor(&server, &catalog, true, false);
     let t = Theme::for_dpi(300);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     tap(&mut screen, &t, SCREEN, test_rect);
-    assert!(screen.page.page.testing.is_some(), "the test is on its way");
+    assert!(screen.page.testing.is_some(), "the test is on its way");
 
     // Save a field: the in-flight test is forgotten at once.
     let mut cx = EventCx {
         theme: &t,
         screen: SCREEN,
-        l10n: screen.page.page.env.store.l10n(),
+        l10n: screen.page.env.store.l10n(),
         now: std::time::Instant::now(),
         toast: &mut None,
         forced: &mut vec![],
@@ -292,16 +297,16 @@ fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
         battery: None,
         dark: false,
     };
-    screen.page.page.catalog.name = "Renamed".into();
-    assert!(screen.page.page.persist(&mut cx));
-    assert!(screen.page.page.testing.is_none() && screen.page.page.tested.is_none(), "the save forgot the test");
+    screen.page.catalog.name = "Renamed".into();
+    assert!(screen.page.persist(&mut cx));
+    assert!(screen.page.testing.is_none() && screen.page.tested.is_none(), "the save forgot the test");
 
     // Even when the old request eventually answers, nothing lands.
     gate.store(true, Ordering::SeqCst);
     let toast = settle(&mut screen, &t, SCREEN);
     assert_eq!(toast, None, "no stale toast: {toast:?}");
-    assert_eq!(screen.page.page.tested, None, "no stale answer on the page");
-    assert_eq!(find_catalog(&screen.page.page.env.store, "home").unwrap().name, "Renamed");
+    assert_eq!(screen.page.tested, None, "no stale answer on the page");
+    assert_eq!(find_catalog(&screen.page.env.store, "home").unwrap().name, "Renamed");
 
     // Returning likewise: a test asked, then Back from over the editor.
     let gate2 = Arc::new(AtomicBool::new(false));
@@ -318,13 +323,13 @@ fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
     catalog2.url = server2.url("/opds");
     let (mut screen2, _) = editor(&server2, &catalog2, true, false);
     draw(&mut screen2, &t, SCREEN);
-    let test_rect2 = screen2.page.control("test");
+    let test_rect2 = screen2.control("test");
     tap(&mut screen2, &t, SCREEN, test_rect2);
-    assert!(screen2.page.page.testing.is_some());
+    assert!(screen2.page.testing.is_some());
     let mut cx2 = EventCx {
         theme: &t,
         screen: SCREEN,
-        l10n: screen2.page.page.env.store.l10n(),
+        l10n: screen2.page.env.store.l10n(),
         now: std::time::Instant::now(),
         toast: &mut None,
         forced: &mut vec![],
@@ -333,11 +338,11 @@ fn a_test_in_flight_when_the_catalogue_is_saved_never_lands() {
         battery: None,
         dark: false,
     };
-    screen2.page.page.on_return(&mut cx2);
-    assert!(screen2.page.page.testing.is_none(), "the return forgot the test");
+    screen2.page.on_return(&mut cx2);
+    assert!(screen2.page.testing.is_none(), "the return forgot the test");
     gate2.store(true, Ordering::SeqCst);
     assert_eq!(settle(&mut screen2, &t, SCREEN), None);
-    assert_eq!(screen2.page.page.tested, None);
+    assert_eq!(screen2.page.tested, None);
 }
 
 /// Cancelling a field's panel lands a test's reply that arrived
@@ -361,18 +366,18 @@ fn cancelling_a_panel_lands_a_test_reply_that_arrived_behind_it() {
     let (mut screen, _) = editor(&server, &catalog, true, false);
     let t = Theme::for_dpi(300);
     draw(&mut screen, &t, SCREEN);
-    let test_rect = screen.page.control("test");
+    let test_rect = screen.control("test");
     tap(&mut screen, &t, SCREEN, test_rect);
-    assert!(screen.page.page.testing.is_some(), "the test is on its way");
+    assert!(screen.page.testing.is_some(), "the test is on its way");
 
     // Open a panel: the reply now arrives behind it, unlanded.
-    screen.page.page.edit(Field::Name, &t, screen.page.page.env.store.l10n());
+    screen.page.edit(Field::Name, &t, screen.page.env.store.l10n());
     gate.store(true, Ordering::SeqCst);
     // Wait for the worker's reply to reach the mailbox itself: while
     // the panel is open, `on_background` leaves it there.
     let mut arrived = false;
     for _ in 0..1000 {
-        arrived = screen.page.page.test.as_ref().unwrap().mailbox.inner.lock().unwrap().reply.is_some();
+        arrived = screen.page.test.as_ref().unwrap().mailbox.inner.lock().unwrap().reply.is_some();
         if arrived {
             break;
         }
@@ -381,12 +386,12 @@ fn cancelling_a_panel_lands_a_test_reply_that_arrived_behind_it() {
     assert!(arrived, "the test answered behind the panel");
 
     // Cancelling the panel lands it now.
-    let cancel = screen.page.page.editing.as_ref().unwrap().1.cancel.rect();
+    let cancel = screen.page.editing.as_ref().unwrap().1.cancel.rect();
     let (_, toast) = tap(&mut screen, &t, SCREEN, cancel);
     assert_eq!(toast.as_deref(), Some("Connected: the address and login work."));
-    assert_eq!(screen.page.page.tested, Some(Ok(())));
-    assert!(screen.page.page.testing.is_none(), "no longer testing");
-    assert!(screen.page.page.editing.is_none(), "the panel closed");
+    assert_eq!(screen.page.tested, Some(Ok(())));
+    assert!(screen.page.testing.is_none(), "no longer testing");
+    assert!(screen.page.editing.is_none(), "the panel closed");
 }
 
 /// A preset's scheme-only pattern (`http://`) is not an address: *Test
@@ -401,9 +406,9 @@ fn a_scheme_only_address_cannot_be_tested_and_saves_empty() {
     let (mut screen, _) = editor(&server, &catalog, true, false);
     let t = Theme::for_dpi(300);
     draw(&mut screen, &t, SCREEN);
-    assert!(!screen.page.page.can_test(), "a scheme alone tests nothing");
-    assert_eq!(screen.page.page.catalog.url, "http://", "the field holds only the pattern");
-    assert_eq!(screen.page.page.draft().url, "http://", "the pattern, not an address");
+    assert!(!screen.page.can_test(), "a scheme alone tests nothing");
+    assert_eq!(screen.page.catalog.url, "http://", "the field holds only the pattern");
+    assert_eq!(screen.page.draft().url, "http://", "the pattern, not an address");
     let mut toast = None;
     let mut redraw = false;
     let mut cx = EventCx {
@@ -418,9 +423,9 @@ fn a_scheme_only_address_cannot_be_tested_and_saves_empty() {
         battery: None,
         dark: false,
     };
-    screen.page.page.catalog.name = "Named".into();
-    assert!(screen.page.page.persist(&mut cx));
-    assert_eq!(find_catalog(&screen.page.page.env.store, "home").unwrap().url, "", "saved empty, not the pattern");
+    screen.page.catalog.name = "Named".into();
+    assert!(screen.page.persist(&mut cx));
+    assert_eq!(find_catalog(&screen.page.env.store, "home").unwrap().url, "", "saved empty, not the pattern");
     assert!(server.paths().is_empty(), "nothing was asked");
 }
 
@@ -472,23 +477,23 @@ fn remove_deletes_the_catalogue_after_asking() {
     let (mut screen, _) = editor(&server, &catalog, true, false);
     let t = Theme::for_dpi(300);
     draw(&mut screen, &t, SCREEN);
-    let store = screen.page.page.env.store.clone();
+    let store = screen.page.env.store.clone();
 
-    let remove_rect = screen.page.control("remove");
+    let remove_rect = screen.control("remove");
     tap(&mut screen, &t, SCREEN, remove_rect);
-    assert!(screen.page.page.confirming_remove.is_some(), "asked first");
+    assert!(screen.page.confirming_remove.is_some(), "asked first");
     draw(&mut screen, &t, SCREEN);
     // Cancel: kept.
-    let cancel = screen.page.page.confirming_remove.as_ref().unwrap().cancel.rect();
+    let cancel = screen.page.confirming_remove.as_ref().unwrap().cancel.rect();
     tap(&mut screen, &t, SCREEN, cancel);
-    assert!(screen.page.page.confirming_remove.is_none());
+    assert!(screen.page.confirming_remove.is_none());
     assert_eq!(find_catalog(&store, "home"), Some(catalog.clone()));
 
     // Remove: gone, and back to the list.
-    let remove_rect = screen.page.control("remove");
+    let remove_rect = screen.control("remove");
     tap(&mut screen, &t, SCREEN, remove_rect);
     draw(&mut screen, &t, SCREEN);
-    let delete = screen.page.page.confirming_remove.as_ref().unwrap().delete.rect();
+    let delete = screen.page.confirming_remove.as_ref().unwrap().delete.rect();
     let (action, _) = tap(&mut screen, &t, SCREEN, delete);
     assert!(matches!(action, Action::Pop), "back to the list");
     assert_eq!(find_catalog(&store, "home"), None);
@@ -694,10 +699,40 @@ fn fifty_catalogues_page_in_both_orientations() {
         draw(&mut wrapped, &t, screen);
         let errors = wrapped.fit_errors(&t, screen);
         assert!(errors.is_empty(), "{w}x{h}: {}", errors.join("\n"));
+        // A page-turn key reaches the paged Catalogs list.
+        let mut redraw = false;
+        super::super::screen::tests::with_cx(&t, screen, &mut redraw, |cx| {
+            wrapped.on_key(crate::platform::KeyAction::PageNext, cx);
+        });
+        assert!(redraw, "{w}x{h}: NextPage redraws the Catalogs list");
     }
     // Search finds the Catalogs page (and its rows) with fifty saved.
     let t = Theme::for_dpi(300);
     let index = super::super::search::index(&t, SCREEN, &env(&store));
     let found = super::super::search::find(&index, "catalogs");
     assert!(found.iter().any(|&i| index[i].page == PageId::Catalogs), "the Catalogs list stays searchable at fifty");
+}
+
+#[test]
+fn catalog_editor_is_a_settings_page_and_receives_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    store.update_catalogs(|catalogs| catalogs.push(sample("home"))).unwrap();
+    let t = Theme::for_dpi(300);
+    let mut editor = CatalogPage::screen(&t, SCREEN, env(&store), "home".into());
+    assert_eq!(editor.name(), "Catalogue");
+    let mut state = RelayoutState::default();
+    editor.relayout_state(&mut state);
+    assert_eq!(state.settings, vec![SettingsScreen::Catalog("home".into())]);
+
+    // With an overlay open, `on_key` goes through `SettingsPage::on_key`
+    // (rather than being dropped by a manual `Screen` wrapper).
+    editor.page.edit(Field::Name, &t, store.l10n());
+    draw(&mut editor, &t, SCREEN);
+    assert!(!editor.stale);
+    let mut redraw = false;
+    super::super::screen::tests::with_cx(&t, SCREEN, &mut redraw, |cx| {
+        editor.on_key(crate::platform::KeyAction::PageNext, cx);
+    });
+    assert!(editor.stale, "on_key reaches the catalogue editor's SettingsPage");
 }

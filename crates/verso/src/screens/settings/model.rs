@@ -17,7 +17,7 @@ use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::ButtonKind;
 
-use super::PageId;
+use super::{PageId, SettingsScreen};
 
 /// A row's stable name on its page: its widget is kept by it, and its
 /// touches come back with it.
@@ -253,6 +253,17 @@ pub(super) enum RowEvent {
 /// need them.
 pub(super) trait Page {
     fn id(&self) -> PageId;
+
+    /// The screen's log name; defaults to `self.id().log_name()`.
+    fn screen_name(&self) -> &'static str {
+        self.id().log_name()
+    }
+
+    /// The settings screen remembered across a screen turn; defaults to
+    /// `SettingsScreen::Page(self.id())`.
+    fn relayout_screen(&self) -> SettingsScreen {
+        SettingsScreen::Page(self.id())
+    }
 
     fn sections(&self) -> Vec<Section>;
 

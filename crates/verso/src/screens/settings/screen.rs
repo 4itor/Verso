@@ -22,7 +22,6 @@ use crate::ui::theme::{INK, INK2, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, List, ListEvent, Pager, PagerEvent, Segment, Segmented, Toggle, TopBar, list};
 
-use super::SettingsScreen;
 use super::layout::{self, PageLayout, Placed};
 use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section, Window};
 
@@ -48,7 +47,7 @@ pub(super) struct SettingsPage<P: Page> {
     laid: Option<Laid>,
     /// Something reached the page (a touch, a key, a worker's news) since
     /// `laid` was built, so its own state may have changed.
-    stale: bool,
+    pub(super) stale: bool,
     /// The whole screen, for a paging page's orientation.
     screen: Rect,
     /// A paged page's pager, shown under the rows (see `Page::window`).
@@ -260,7 +259,7 @@ fn update(widget: Option<Widget>, row: &Row, placed: &Placed, t: &Theme) -> Opti
 
 impl<P: Page> Screen for SettingsPage<P> {
     fn name(&self) -> &'static str {
-        self.page.id().log_name()
+        self.page.screen_name()
     }
 
     fn on_return(&mut self, cx: &mut EventCx) {
@@ -270,7 +269,7 @@ impl<P: Page> Screen for SettingsPage<P> {
     }
 
     fn relayout_state(&self, state: &mut RelayoutState) {
-        state.settings.push(SettingsScreen::Page(self.page.id()));
+        state.settings.push(self.page.relayout_screen());
     }
 
     /// The page comes back as it is (`relayout_state`), but an overlay,
@@ -477,6 +476,7 @@ impl<P: Page> Screen for SettingsPage<P> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::SettingsScreen;
     use super::*;
     use crate::ui::fit::text_h;
 

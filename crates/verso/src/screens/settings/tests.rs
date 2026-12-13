@@ -273,7 +273,12 @@ fn settings_screens_turn_with_the_screen() {
     let store = store(&dir);
     let (t, screen) = (Theme::for_dpi(167), Rect::new(0, 0, 600, 800));
     let env = env(&store);
-    let mut stack = vec![SettingsScreen::List, SettingsScreen::Search("sleep".into())];
+    let mut stack = vec![
+        SettingsScreen::List,
+        SettingsScreen::Search("sleep".into()),
+        SettingsScreen::Catalog("cat-1".into()),
+        SettingsScreen::CatalogPreset("cat-1".into()),
+    ];
     stack.extend(PageId::ALL.map(SettingsScreen::Page));
     let screens = rebuild(&stack, &t, screen, &env);
     let mut state = crate::screens::RelayoutState::default();
@@ -392,4 +397,42 @@ fn summaries_follow_the_settings() {
     assert_eq!(PageId::Home.summary(&store), "Reading stats");
     store.update_settings(|s| s.home_reading_stats = false).unwrap();
     assert_eq!(PageId::Home.summary(&store), "Continue reading only");
+}
+
+#[test]
+fn back_on_pickers_shows_pressed_and_pops_on_lift() {
+    use crate::ui::gesture::Gesture;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+    let env = env(&store);
+    let back_rect = super::screen::tests::back(&t);
+    let back_pt = back_rect.center();
+
+    let mut pickers: Vec<(&str, Box<dyn Screen>)> = vec![
+        ("Language", Box::new(display::LanguageScreen::new(&t, screen, env.clone()))),
+        ("InterfaceFont", Box::new(interface::InterfaceFontScreen::new(&t, screen, env.clone()))),
+        ("SleepPicture", Box::new(sleep::SleepPictureScreen::new(&t, screen, env.clone()))),
+        ("CatalogPreset", Box::new(catalogs::CatalogPresetScreen::new(&t, screen, env.clone(), String::new()))),
+        ("CatalogFolder", Box::new(catalogs::CatalogFolderScreen::new(&t, screen, store.clone(), None))),
+    ];
+
+    for (label, picker) in &mut pickers {
+        let before = draw(picker.as_mut(), &t, screen);
+        let mut redraw = false;
+        let mut action = Action::None;
+        super::screen::tests::with_cx(&t, screen, &mut redraw, |cx| {
+            action = picker.on_gesture(Gesture::Down(back_pt), cx);
+        });
+        assert!(matches!(action, Action::None), "{label}: Down should not pop");
+        assert!(redraw, "{label}: Down on Back should redraw for pressed feedback");
+        let pressed = draw(picker.as_mut(), &t, screen);
+        assert_ne!(before.raw(), pressed.raw(), "{label}: Back should draw pressed");
+
+        let mut lift_action = Action::None;
+        super::screen::tests::with_cx(&t, screen, &mut redraw, |cx| {
+            lift_action = picker.on_gesture(Gesture::Tap(back_pt), cx);
+        });
+        assert!(matches!(lift_action, Action::Pop), "{label}: Tap on Back should pop");
+    }
 }

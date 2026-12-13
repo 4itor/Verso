@@ -28,6 +28,7 @@ mod list;
 mod lookup;
 mod model;
 mod page_layout;
+mod picker;
 mod progress_sync;
 mod reading;
 mod refresh;
@@ -604,7 +605,7 @@ pub fn rebuild(stack: &[SettingsScreen], t: &Theme, screen: Rect, env: &Env) -> 
         .map(|shown| match shown {
             SettingsScreen::List => open_list(t, screen, env),
             SettingsScreen::Page(id) => id.open(t, screen, env),
-            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id.clone())),
+            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogPage::screen(t, screen, env.clone(), id.clone())),
             SettingsScreen::CatalogPreset(id) => {
                 Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id.clone()))
             }
