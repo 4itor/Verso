@@ -392,6 +392,7 @@ fn search_builds_its_url_and_the_glass_is_hidden_without_a_template() {
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
     assert!(page.searching.is_some(), "the keyboard opens");
+    assert!(page.list.row_rect(0).y >= t.top_bar + t.mm(2.0) + t.target, "the first row clears the search field");
     {
         let search = page.searching.as_mut().unwrap();
         search.field.edit(&TextInput::Insert("dune & more".into()));

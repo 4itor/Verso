@@ -1246,12 +1246,15 @@ impl Catalog {
             Rect::new(content.x + (content.w - t.mm(40.0)) / 2, footer_y, t.mm(40.0).min(content.w), t.button_h),
             t,
         );
-        let list_bottom = if let Some(search) = &mut self.searching {
+        let (list_top, list_bottom) = if let Some(search) = &mut self.searching {
             // Below the search field, above the keyboard.
+            let gap = t.mm(2.0);
+            let field = Rect::new(content.x, below.y + gap, content.w, t.target);
+            search.field.place(field);
             search.keyboard.place(self.screen, t);
-            search.keyboard.rect().y
+            (field.bottom() + gap, search.keyboard.rect().y)
         } else {
-            below.bottom() - t.margin - footer_h
+            (below.y, below.bottom() - t.margin - footer_h)
         };
         // Whether the entries paginate locally decides if the pager row
         // is reserved — but that is counted from the rows' height, which
@@ -1268,9 +1271,9 @@ impl Catalog {
         }
         self.list_rect = Rect::new(
             below.x,
-            below.y,
+            list_top,
             below.w,
-            ((if pager_reserved { self.pager.rect().y - t.mm(2.0) } else { list_bottom }) - below.y).max(0),
+            ((if pager_reserved { self.pager.rect().y - t.mm(2.0) } else { list_bottom }) - list_top).max(0),
         );
         self.reload_rows(t);
         if let Some(fail) = &self.search_failed {
@@ -1789,13 +1792,7 @@ impl Catalog {
         keyboard.set_submit(l10n.t("action-done"));
         keyboard.place(self.screen, t);
         keyboard.visible = false;
-        let mut field = TextField::new(l10n.t("catalog-search-placeholder"));
-        field.place(Rect::new(
-            self.screen.x + t.margin,
-            self.screen.y + t.top_bar + t.mm(2.0),
-            self.screen.w - 2 * t.margin,
-            t.target,
-        ));
+        let field = TextField::new(l10n.t("catalog-search-placeholder"));
         self.searching = Some(SearchBox { field, keyboard });
         self.place(t);
         if let Some(search) = &mut self.searching {
