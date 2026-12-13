@@ -86,7 +86,7 @@ fn folder_previews_pick_visible_folders_only_and_follow_a_book_just_read() -> an
     // A new index clears the picks; the visible ones are picked again.
     let index = (*books.index).clone();
     books.pending = Some(Snapshot { index: Arc::new(index), ..Default::default() });
-    with_cx(&t, screen, |cx| books.apply_pending(cx));
+    with_cx(&t, screen, |cx| assert!(books.apply_pending(cx)));
     assert_eq!(picked(&books, "/books").unwrap(), ["5", "20", "0", "1"]);
     drop(books);
     std::fs::remove_dir_all(root)?;

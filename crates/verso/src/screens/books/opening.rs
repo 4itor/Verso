@@ -13,11 +13,27 @@ pub(super) fn prelayout_allowed(mode: PrelayoutMode, battery: Option<Battery>) -
 }
 
 impl Books {
+    fn listed_books(&self) -> impl Iterator<Item = &Book> {
+        self.books.iter().chain(self.home.books.iter().map(|e| &e.book))
+    }
     pub(super) fn book(&self, id: &str) -> Option<&Book> {
-        self.books
-            .iter()
-            .find(|b| b.id == id)
-            .or_else(|| self.home.books.iter().find(|e| e.book.id == id).map(|e| &e.book))
+        self.listed_books().find(|b| b.id == id)
+    }
+    /// Match `book`'s first hit, with the full index as a fallback only for
+    /// Mark all. Each dispatch borrows the current paths afresh.
+    pub(super) fn batch_books<'a>(&'a self, count: usize, fallback: &'a [Book]) -> impl Fn(&str) -> Option<&'a Book> {
+        let indexed = (count > 1).then(|| {
+            let mut by_id = HashMap::with_capacity(self.books.len().max(fallback.len()));
+            // Only the full index gives the last duplicate precedence.
+            for book in self.listed_books().chain(fallback.iter().rev()) {
+                by_id.entry(book.id.as_str()).or_insert(book);
+            }
+            by_id
+        });
+        move |id| match &indexed {
+            Some(by_id) => by_id.get(id).copied(),
+            None => self.book(id).or_else(|| fallback.iter().rfind(|b| b.id == id)),
+        }
     }
     /// Home entries are display summaries: use the full index when opening a
     /// reader so language and other source metadata reach its lookup session.
@@ -529,8 +545,9 @@ impl Books {
         if !guide {
             self.reload_stats_card();
         }
-        self.apply_pending(cx);
-        self.refresh(cx.theme);
+        if !self.apply_pending(cx) {
+            self.refresh(cx.theme);
+        }
         self.save_navigation();
         // The end-of-book sheet's Next and Home.
         match leave {

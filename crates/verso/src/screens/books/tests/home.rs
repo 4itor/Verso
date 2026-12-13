@@ -44,7 +44,7 @@ fn home_is_summary_only_and_defers_updates_under_touch_and_details() -> anyhow::
         books.apply_pending(cx);
         assert!(books.pending_home.is_some());
         books.overlay = None;
-        books.apply_pending(cx);
+        assert!(books.apply_pending(cx));
         assert!(books.books.is_empty() && books.home_view.continue_id.is_none());
         assert!(books.pending.is_some());
         assert!(!books.browsing_ready && books.states.is_empty());

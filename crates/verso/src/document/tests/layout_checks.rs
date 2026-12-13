@@ -66,7 +66,6 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     write_sections_epub(&single, &[chapter(0, 240)]);
     let worker =
         Worker::with_engine(engine, paths, 300, crate::gfx::ColorMode::Gray8, crate::platform::Waker::new(|| {}));
-    worker.start();
     // Replies up to the first that `last` accepts (Fonts and TextMap left
     // out).
     let until = |last: &dyn Fn(&Reply) -> bool| {
@@ -126,6 +125,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         other => panic!("{} replies, not Opened and Page", other.len()),
     };
 
+    // An Open that beats Start must start the worker and still be handled.
     open(1, &book, &base, Position::default());
     let ((pages, ..), _) = full(until(&is_page));
     worker.send(Command::Page { generation: 1, number: pages / 2, part: 0, dark: false, prefetch: false });

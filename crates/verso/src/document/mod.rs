@@ -858,15 +858,16 @@ impl Paths {
     /// (colon-separated), VERSO_FONT_FACE and VERSO_CACHE.
     pub fn for_device() -> Self {
         let device = crate::platform::storage::paths();
+        let font_dirs = match std::env::var("VERSO_FONT_DIRS") {
+            Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+            Err(_) => with_font_packs(&device.font_dirs, device.font_packs.as_deref()),
+        };
         let mut p = Self {
             engine_data: device.engine_data.clone(),
             cache: Some(device.cache.clone()),
-            font_dirs: with_font_packs(&device.font_dirs, device.font_packs.as_deref()),
+            font_dirs,
             font_face: "Literata".into(),
         };
-        if let Ok(v) = std::env::var("VERSO_FONT_DIRS") {
-            p.font_dirs = v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
-        }
         if let Ok(v) = std::env::var("VERSO_FONT_FACE") {
             p.font_face = v;
         }

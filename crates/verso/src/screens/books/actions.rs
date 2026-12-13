@@ -373,8 +373,7 @@ impl Books {
         self.reload_home();
         self.library.refresh_home();
         // An open book's return to the library reloads the rest then.
-        if self.reader.is_none() {
-            self.apply_pending(cx);
+        if self.reader.is_none() && !self.apply_pending(cx) {
             self.refresh(cx.theme);
         }
     }
@@ -382,8 +381,7 @@ impl Books {
     fn state_changed(&mut self, cx: &mut EventCx) {
         self.reload_home();
         self.library.refresh_home();
-        self.apply_pending(cx);
-        if self.reader.is_none() && !self.overlay_open() {
+        if !self.apply_pending(cx) && self.reader.is_none() && !self.overlay_open() {
             self.refresh(cx.theme);
         }
     }
@@ -452,15 +450,10 @@ impl Books {
     pub(super) fn mark_books(&mut self, name: &str, ids: &[String], finished: bool) {
         // A folder's subfolders and a group's books aren't all shown: name
         // them from the index for the reading statistics.
-        let indexed: HashMap<&str, &Book> = self.index.books.iter().map(|b| (b.id.as_str(), b)).collect();
-        let titles = ids
-            .iter()
-            .filter_map(|id| {
-                self.book(id)
-                    .or_else(|| indexed.get(id.as_str()).copied())
-                    .map(|book| (id.clone(), crate::stats::Title::of(book)))
-            })
-            .collect();
+        let titles = {
+            let lookup = self.batch_books(ids.len(), &self.index.books);
+            ids.iter().filter_map(|id| lookup(id).map(|book| (id.clone(), crate::stats::Title::of(book)))).collect()
+        };
         self.mark_seq = self.mark_seq.wrapping_add(1);
         self.pending_marks.push_back(self.mark_seq);
         self.library.mark_finished(MarkFinishedRequest {

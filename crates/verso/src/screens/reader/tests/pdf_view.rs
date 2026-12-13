@@ -53,7 +53,7 @@ fn pdf_turns_step_through_parts_then_pages_in_each_view_forward_and_back() {
                     contents_pending: false,
                     generation: 1,
                     metadata: Default::default(),
-                    toc: vec![chapter.clone()],
+                    toc: vec![chapter.clone(), TocEntry { title: "Section".into(), level: 2, ..chapter.clone() }],
                     page_map: Default::default(),
                     pages: parts.len(),
                     current: 0,

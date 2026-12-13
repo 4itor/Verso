@@ -11,8 +11,8 @@
 //! Opening the page fetches the catalog (Automatic Wi-Fi); the saved one
 //! shows meanwhile, and offline with a line saying so. Jobs run on
 //! `verso-dict-download`: the page only queues them and follows
-//! `Status::revision`. Counting the books' languages reads every book's
-//! state, so it runs on a short-lived thread.
+//! `Status::revision`. Counting the books' languages reads saved book
+//! states, so it runs on a short-lived thread.
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -194,11 +194,12 @@ fn packs(status: &Status) -> Vec<Pack> {
 }
 
 /// The languages of the library's books, most books first: each book's
-/// reliable detection, else its tag. Reads every book's state.
+/// reliable detection, else its tag.
 fn book_languages(store: &Store) -> Vec<String> {
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let saved = store.saved_book_ids();
     for book in store.library().books.iter().filter(|b| b.available) {
-        let detected = store.book(&book.id).language;
+        let detected = saved.book(store, &book.id).language;
         let code = normalize_language(&crate::library::language::resolve(&book.metadata.language, detected.as_ref()));
         if !code.is_empty() {
             *counts.entry(code).or_default() += 1;

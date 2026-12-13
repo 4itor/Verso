@@ -107,13 +107,7 @@ impl Books {
         if targets.is_empty() || targets.iter().any(|t| matches!(t, Target::Folder(p) if self.folder_protected(p))) {
             return;
         }
-        let items: Vec<_> = targets
-            .iter()
-            .filter_map(|target| match target {
-                Target::Book(id) => self.book(id).map(|b| MoveItem::Book(b.path.clone())),
-                Target::Folder(p) => Some(MoveItem::Folder(p.clone())),
-            })
-            .collect();
+        let items = self.target_items(&targets, |b| MoveItem::Book(b.path.clone()), MoveItem::Folder);
         if items.len() != targets.len() {
             cx.toast(cx.l10n.t("library-selection-changed"), None);
             return;

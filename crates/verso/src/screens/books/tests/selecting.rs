@@ -217,6 +217,25 @@ fn multi_select_hides_new_folder_and_keeps_header_and_pager() -> anyhow::Result<
 }
 
 #[test]
+fn batch_lookup_prefers_listing_then_home_then_optional_index() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("batch-lookup")?;
+    let t = Theme::for_dpi(300);
+    let mut books = browsing_books(&t, Rect::new(0, 0, 1272, 1696), Rc::new(Worker::stub()), store);
+    books.books = vec![book(0), book(0)];
+    books.home.books = [0, 1].map(|id| library::home::Entry::new(&book(id), &BookState::default())).into();
+    for count in [1, 3] {
+        let lookup = books.batch_books(count, &books.index.books);
+        assert!(std::ptr::eq(lookup("0").unwrap(), &books.books[0]));
+        assert!(std::ptr::eq(lookup("1").unwrap(), &books.home.books[1].book));
+        assert!(std::ptr::eq(lookup("2").unwrap(), &books.index.books[2]));
+        assert!(books.batch_books(count, &[])("2").is_none());
+    }
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<()> {
     let (store, root) = collection_fixture("selection-delete")?;
     let library = root.join("Library");
@@ -225,19 +244,22 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
     std::fs::write(folder.join("nested.epub"), b"book")?;
     std::fs::write(folder.join("notes.docx"), b"other")?;
     std::fs::write(library.join("loose.epub"), b"book")?;
+    std::fs::write(library.join("another.epub"), b"book")?;
     let mut nested = book(0);
     nested.path = folder.join("nested.epub");
     let mut loose = book(1);
     loose.path = library.join("loose.epub");
+    let mut another = book(3);
+    another.path = library.join("another.epub");
     store.save_library(&LibraryIndex {
-        books: vec![nested, loose],
+        books: vec![nested, loose, another],
         empty_folders: vec![folder.join("Empty")],
         ..Default::default()
     })?;
     let mut settings = store.settings();
     settings.library_folders = Some(vec![library.clone()]);
     store.save_settings(&settings)?;
-    for id in ["0", "1"] {
+    for id in ["0", "1", "3"] {
         store.save_book(id, &BookState { progress: 3500, ..Default::default() })?;
     }
     let t = Theme::for_dpi(300);
@@ -246,9 +268,27 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
     wait_while(&mut books, &t, screen, |b| b.scanning || b.working);
     with_cx(&t, screen, |cx| {
         books.navigate(Some(library.clone()), cx);
+        let mut targets = vec![Target::Book("3".into()), Target::Folder(folder.clone()), Target::Book("1".into())];
+        use files::DeleteItem;
+        assert!(matches!(
+            books.delete_items(&targets).as_slice(),
+            [DeleteItem::Book { id: a, .. }, DeleteItem::Folder(p), DeleteItem::Book { id: b, .. }]
+                if a == "3" && p == &folder && b == "1"
+        ));
+        targets.push(Target::Folder(library.clone()));
+        books.start_move(targets.clone(), cx);
+        books.delete_selection(targets.clone(), cx);
+        assert!(!books.carrying() && books.pending_deletes.is_empty());
+        targets.pop();
+        targets.push(Target::Book("missing".into()));
+        books.start_move(targets, cx);
+        assert!(!books.carrying());
+        assert_eq!(cx.toast.take().unwrap().text, cx.l10n.t("library-selection-changed"));
         books.start_selection(Target::Folder(folder.clone()), cx);
         let all = books.selection.as_ref().unwrap().all.rect().center();
         tap(&mut books, all, cx);
+        let extra = books.folders.len() + books.books.iter().position(|b| b.id == "3").unwrap();
+        books.toggle_selection(extra);
         let delete = books.selection.as_ref().unwrap().delete.rect().center();
         tap(&mut books, delete, cx);
         assert!(books.confirm().unwrap().working && folder.exists());
@@ -264,14 +304,18 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         let cancel = confirm.cancel.rect().center();
         tap(&mut books, cancel, cx);
         assert!(folder.exists() && books.selection.is_some());
+        books.toggle_selection(extra);
+        books.books.iter_mut().find(|b| b.id == "3").unwrap().path = library.join("old.epub");
         tap(&mut books, delete, cx);
         books.run_pending_work(cx);
         wait_deleting(&mut books, cx);
+        // Confirmation resolves paths again after the count.
+        books.books.iter_mut().find(|b| b.id == "3").unwrap().path = library.join("another.epub");
         let delete = books.confirm().unwrap().delete.rect().center();
         tap(&mut books, delete, cx);
         // The sheet shows progress first; deleting waits for that frame.
         let confirm = books.confirm().unwrap();
-        assert!(confirm.working && confirm.message == "Deleting 2 items…");
+        assert!(confirm.working && confirm.message == "Deleting 3 items…");
         assert!(books.has_pending_work() && folder.exists());
         let cancel = confirm.cancel.rect().center();
         tap(&mut books, cancel, cx);
@@ -284,10 +328,11 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         assert!(books.confirm().is_some(), "the sheet keeps ignoring touches while deleting");
         wait_deleting(&mut books, cx);
         assert!(books.selection.is_none() && books.confirm().is_none());
-        assert!(!folder.exists() && !library.join("loose.epub").exists());
+        assert!(!folder.exists() && !library.join("loose.epub").exists() && !library.join("another.epub").exists());
         assert!(books.index.books.is_empty());
         assert_eq!(store.book("0").progress, 0);
         assert_eq!(store.book("1").progress, 0);
+        assert_eq!(store.book("3").progress, 0);
         assert!(books.index.empty_folders.contains(&library));
         let stale = store.library();
         books.pending = Some(Snapshot { index: Arc::new(stale), ..Default::default() });

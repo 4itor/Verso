@@ -437,7 +437,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
 
     // Closing the overlay consumes pending_opened and flashes the grid.
     books.overlay = None;
-    let updates = run_cx(&mut books, &|b, cx| b.apply_pending(cx));
+    let updates = run_cx(&mut books, &|b, cx| assert!(b.apply_pending(cx)));
     assert!(!books.pending_opened);
     assert_eq!(books.visible_book_ids()[0], deferred_id);
     assert_eq!(updates, vec![crate::platform::Update { rect: books.grid.rect(), mode: RefreshMode::Clean }]);
@@ -1242,6 +1242,40 @@ fn opening_a_downloaded_book_needs_no_snapshot_yet() -> anyhow::Result<()> {
         _ => false,
     });
     assert!(sent_open, "the book thread was asked to open it");
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn returning_to_library_applies_queued_snapshot_and_restores_page() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("library-return")?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
+    with_cx(&t, screen, |cx| {
+        let nested = PathBuf::from("/books/Fiction/Nested");
+        books.navigate(Some(nested.clone()), cx);
+        books.go_to_page(1, cx);
+        let id = books.visible_book_ids()[0].clone();
+        books.open(id.clone(), cx);
+        assert!(books.reader.is_some());
+        books.returned(cx);
+        assert_eq!(books.pager.page, 1);
+        assert_eq!(books.visible_book_ids()[0], id);
+
+        books.open(id, cx);
+        let mut index = store.library();
+        index.books.retain(|b| !b.path.starts_with(&nested));
+        books.receive(Snapshot { index: Arc::new(index), ..Default::default() }, cx);
+        assert!(books.pending.is_some());
+        books.returned(cx);
+        assert!(books.pending.is_none());
+        assert_eq!(books.navigation.folder, Some("/books".into()));
+        assert_eq!(books.pager.page, 0);
+        assert_eq!(books.navigation.page(), 0);
+        assert_eq!(books.visible_book_ids(), ["20"]);
+    });
     drop(books);
     std::fs::remove_dir_all(root)?;
     Ok(())

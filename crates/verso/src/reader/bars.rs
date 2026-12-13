@@ -209,12 +209,8 @@ impl BarData<'_> {
             // `self.progress` is already main progress.
             None => (u128::from(main_len) * u128::from(self.progress.min(10_000)) / 10_000) as u64,
         };
-        let end = if chapter {
-            self.toc
-                .iter()
-                .filter(|c| c.page > self.page)
-                .find_map(|c| text.starts.get(&c.position.0).copied())
-                .map_or(main_len, map)
+        let end = if chapter && let Some(next) = super::next_chapter(self.toc, self.page) {
+            self.toc[next..].iter().find_map(|c| text.starts.get(&c.position.0).copied()).map_or(main_len, map)
         } else {
             main_len
         };
@@ -548,11 +544,14 @@ mod tests {
 
     #[test]
     fn chars_left_run_to_the_next_chapter_or_the_book_end() {
-        let (toc, map) = (toc_with_positions(), text_map());
+        let (mut toc, map) = (toc_with_positions(), text_map());
+        // Two entries on the same page, only the second with an offset.
+        toc.insert(2, TocEntry { position: Position::default(), ..toc[2].clone() });
         let at = |page, offset| BarData { offset: Some(offset), text: Some(&map), ..data(&toc, page) };
         assert_eq!(at(3, 3_000).chars_left(true), Some(1_000), "to level-3 Detail");
         assert_eq!(at(7, 7_000).chars_left(true), Some(3_000), "from Detail to Two");
         assert_eq!(at(7, 7_000).chars_left(false), Some(13_000));
+        assert_eq!(at(10, 10_000).chars_left(true), Some(5_000), "skip both starts on this page");
         // Before the first chapter, the chapter is the book up to One.
         assert_eq!(at(0, 0).chars_left(true), Some(2_000));
         // The last chapter and the last page run to the end of the book.

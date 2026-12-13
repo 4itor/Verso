@@ -413,12 +413,7 @@ fn run() -> Result<i32> {
 
     let theme = ui::theme::Theme::for_dpi(info.dpi);
     let bounds = geom::Rect::new(0, 0, info.width as i32, info.height as i32);
-    let worker = std::rc::Rc::new(document::thread::Worker::new(
-        document::Paths::for_device(),
-        info.dpi,
-        info.color,
-        platform.waker(),
-    ));
+    let worker = std::rc::Rc::new(document::thread::Worker::new(info.dpi, info.color, platform.waker()));
     let store = store.with_fonts(worker.shared_fonts());
     worker.set_dark(settings.dark_mode);
     let t_screen = Instant::now();

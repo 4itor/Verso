@@ -278,10 +278,12 @@ impl Books {
     pub(super) fn overlay_open(&self) -> bool {
         self.overlay.is_some()
     }
-    pub(super) fn apply_pending(&mut self, cx: &mut EventCx) {
+    /// Returns whether applying the updates rebuilt the current view.
+    pub(super) fn apply_pending(&mut self, cx: &mut EventCx) -> bool {
         if self.touching || self.overlay_open() || self.reader.is_some() {
-            return;
+            return false;
         }
+        let mut refreshed = false;
         self.apply_update_status(cx);
         if let Some(mut home) = self.pending_home.take()
             && {
@@ -306,6 +308,7 @@ impl Books {
             self.home = home;
             if self.is_home() {
                 self.refresh(cx.theme);
+                refreshed = true;
                 cx.redraw();
             }
         }
@@ -315,12 +318,11 @@ impl Books {
         self.redraw_home_status(cx);
         // Retain only the newest index while Home is visible. Do not prepare it.
         if self.is_home() {
-            return;
+            return refreshed;
         }
         let opened_changed = std::mem::take(&mut self.pending_opened);
         let old_grid = self.grid.rect();
         let before_visible = (opened_changed && self.sort == Sort::RecentlyRead).then(|| self.visible_book_ids());
-        let mut refreshed = false;
         let mut grid_flashed = false;
         if let Some(mut snapshot) = self.pending.take() {
             let mut replayed = false;
@@ -378,6 +380,7 @@ impl Books {
         if let Some(before) = before_visible {
             if !refreshed {
                 self.refresh(cx.theme);
+                refreshed = true;
             }
             if !grid_flashed && self.visible_book_ids() != before {
                 self.refresh_grid(cx, old_grid);
@@ -385,6 +388,7 @@ impl Books {
         } else if opened_changed && !refreshed && self.browsing_ready {
             self.prioritize();
         }
+        refreshed
     }
     pub(super) fn toggle_search(&mut self, cx: &mut EventCx) {
         self.end_selection(cx);

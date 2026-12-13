@@ -245,11 +245,21 @@ impl Books {
             .collect()
     }
     pub(super) fn delete_items(&self, targets: &[Target]) -> Vec<files::DeleteItem> {
+        self.target_items(targets, files::DeleteItem::book, files::DeleteItem::Folder)
+    }
+    pub(super) fn target_items<T>(
+        &self,
+        targets: &[Target],
+        book: impl Fn(&Book) -> T,
+        folder: impl Fn(PathBuf) -> T,
+    ) -> Vec<T> {
+        let books = targets.iter().filter(|t| matches!(t, Target::Book(_))).take(2).count();
+        let lookup = self.batch_books(books, &[]);
         targets
             .iter()
             .filter_map(|target| match target {
-                Target::Book(id) => self.book(id).map(files::DeleteItem::book),
-                Target::Folder(path) => Some(files::DeleteItem::Folder(path.clone())),
+                Target::Book(id) => lookup(id).map(&book),
+                Target::Folder(path) => Some(folder(path.clone())),
             })
             .collect()
     }
