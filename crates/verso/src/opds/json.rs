@@ -47,9 +47,11 @@ const TYPE_ACQUISITION_SUBSCRIBE: &str = "http://opds-spec.org/type/acquisition/
 pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Feed> {
     ensure!(bytes.len() as u64 <= FEED_LIMIT, "feed is too large");
     ensure!(final_url.trim().len() <= URL_LIMIT, "feed URL is too long");
-    let encoding = match charset.and_then(|c| encoding_rs::Encoding::for_label(c.trim().as_bytes())) {
-        Some(e) => e,
-        None => encoding_rs::Encoding::for_bom(bytes).map_or(encoding_rs::UTF_8, |(e, _)| e),
+    let encoding = match encoding_rs::Encoding::for_bom(bytes) {
+        Some((e, _)) => e,
+        None => {
+            charset.and_then(|c| encoding_rs::Encoding::for_label(c.trim().as_bytes())).unwrap_or(encoding_rs::UTF_8)
+        }
     };
     let (text, _, _) = encoding.decode(bytes);
     budget_check(&text)?;
@@ -132,11 +134,11 @@ pub fn parse_any(bytes: &[u8], final_url: &str, content_type: &str) -> Result<Fe
         return parse(bytes, final_url, charset_of(content_type));
     }
     if is_atom_content_type(content_type) {
-        return super::atom::parse(bytes, final_url, Some(content_type));
+        return super::atom::parse(bytes, final_url, charset_of(content_type));
     }
     match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
         Some(b'{') => parse(bytes, final_url, charset_of(content_type)),
-        _ => super::atom::parse(bytes, final_url, Some(content_type)),
+        _ => super::atom::parse(bytes, final_url, charset_of(content_type)),
     }
 }
 
@@ -1017,6 +1019,20 @@ mod tests {
             parse_any(b"  \n\t{\"metadata\":{\"title\":\"W\"},\"navigation\":[]}", BASE, "text/plain").unwrap().title,
             "W"
         );
+        // The HTTP charset reaches the Atom parser (not the whole
+        // Content-Type), here with no XML declaration to fall back on.
+        let mut cp1251_body = b"<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>".to_vec();
+        cp1251_body.extend_from_slice(&[0xCA, 0xE0, 0xF2, 0xE0, 0xEB, 0xEE, 0xE3]);
+        cp1251_body.extend_from_slice(b"</title><entry><id>1</id><title>Book</title></entry></feed>");
+        assert_eq!(
+            parse_any(&cp1251_body, BASE, "application/atom+xml; charset=windows-1251").unwrap().title,
+            "Каталог"
+        );
+        assert_eq!(parse_any(&cp1251_body, BASE, "text/plain; charset=windows-1251").unwrap().title, "Каталог");
+        // In JSON a BOM outranks the HTTP charset.
+        let mut bom_body = vec![0xEF, 0xBB, 0xBF];
+        bom_body.extend_from_slice(json_body.as_bytes());
+        assert_eq!(parse_any(&bom_body, BASE, "application/opds+json; charset=windows-1251").unwrap().title, "J");
         // A JSON object that is not a feed, and an HTML body, fail.
         assert!(parse_any(br#"{"error":"nope"}"#, BASE, "application/opds+json").is_err());
         assert!(parse_any(b"<html>login</html>", BASE, "").is_err());
