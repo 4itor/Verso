@@ -908,7 +908,7 @@ settings-what-transfer-code = el codi de transferència
 settings-what-text = la configuració del text
 settings-what-text-files = els fitxers de text
 settings-what-prelayout = la composició anticipada en segon pla
-settings-what-text-shaping = la composició de caràcters
+settings-what-text-shaping = els ajustos tipogràfics
 settings-what-update-checks = les comprovacions d’actualitzacions
 
 ## Settings: About
@@ -946,17 +946,17 @@ about-kw-refresh = actualitza, torna a llegir
 
 ## Settings: Advanced
 
-advanced-shaping-full = Completa
-advanced-shaping-light = Lleugera
+advanced-shaping-full = Complert
+advanced-shaping-light = Lleuger
 advanced-shaping-full-note = HarfBuzz amb lligadures com «fi» i «Th» i compatibilitat completa amb escriptures com l’àrab i l’hindi. És l’opció més lenta per compondre un llibre.
 advanced-shaping-light-note = HarfBuzz amb ajust de l’espai entre lletres, però sense lligadures. Els llibres es componen entre un 10 % i un 30 % més de pressa. Per a l’àrab, l’hebreu i altres escriptures complexes es fa servir automàticament l’opció «Completa». És l’opció per defecte.
 advanced-shaping-freetype-note = És l’opció més senzilla. Els llibres es componen unes tres vegades més de pressa, però sense lligadures i amb un espaiat i una partició de paraules menys acurats.
-advanced-summary-shaping = Composició de caràcters: { $shaping }
+advanced-summary-shaping = Ajust tipogràfic: { $shaping }
 advanced-summary-hanging = puntuació penjant
 advanced-summary-confirm-exit = confirmació de sortida
 advanced-summary-kindle-store-kept = botiga Kindle activa
 advanced-summary-developer = mode de desenvolupament
-advanced-shaping = Composició de caràcters
+advanced-shaping = Ajust tipogràfic
 advanced-hanging = Puntuació penjant
 advanced-hanging-note = La puntuació de final de línia surt al marge.
 advanced-next-book = S’apliquen a partir del proper llibre.
