@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::auth::{self, Auth, Login};
 use super::books::Books;
+use super::catalogs::Catalogs;
 use super::dictionaries::Dictionaries;
 use super::files::Files;
 use super::http::{Body, Method, Request, Response};
@@ -67,6 +68,8 @@ pub struct Context {
     pub translate: Option<Translate>,
     /// Settings tab's Sync handlers; None only in minimal unit tests.
     pub progress_sync: Option<ProgressSync>,
+    /// Settings tab's Catalogs handlers; None only in minimal unit tests.
+    pub catalogs: Option<Catalogs>,
 }
 
 pub struct Api {
@@ -206,6 +209,14 @@ impl Api {
             (Method::Put, "/api/translate") => self.translate().map_or_else(not_found, |t| t.update(body)),
             (Method::Get, "/api/sync") => self.progress_sync().map_or_else(not_found, |s| s.get()),
             (Method::Put, "/api/sync") => self.progress_sync().map_or_else(not_found, |s| s.update(body)),
+            (Method::Get, "/api/catalogs") => self.catalogs().map_or_else(not_found, |c| c.get()),
+            (Method::Put, "/api/catalogs") => self.catalogs().map_or_else(not_found, |c| c.update(body)),
+            (Method::Delete, "/api/catalogs") => {
+                self.catalogs().map_or_else(not_found, |c| match request.param("id") {
+                    Some(id) => c.delete(&id),
+                    None => err(400, "Which catalogue?"),
+                })
+            }
             _ => not_found(),
         }
     }
@@ -232,6 +243,10 @@ impl Api {
 
     fn progress_sync(&self) -> Option<&ProgressSync> {
         self.cx.progress_sync.as_ref()
+    }
+
+    fn catalogs(&self) -> Option<&Catalogs> {
+        self.cx.catalogs.as_ref()
     }
 
     fn login(&self, request: &Request, body: &mut Body<'_>) -> Response {
@@ -364,6 +379,43 @@ mod tests {
         assert!(!PAGE_SOURCE.contains("innerHTML"), "lists are built with textContent");
     }
 
+    /// Regression: the preset picker fills an untouched address with
+    /// the new preset's pattern (as the Kindle's does) through
+    /// `opds::presets` patterns the API carries, and leaves a
+    /// user-entered address alone.
+    #[test]
+    fn catalog_preset_change_fills_only_untouched_addresses() {
+        let handler = PAGE_SOURCE
+            .split("function onCatalogPresetChange()")
+            .nth(1)
+            .expect("the preset change handler")
+            .split("function renderCatalogAddressHint()")
+            .next()
+            .expect("the handler body");
+        assert!(
+            handler.contains("catalogData.presets.some((p) => p.pattern && p.pattern === typed)"),
+            "untouched means empty or another preset's pattern: {handler}"
+        );
+        assert!(
+            handler.contains("if (preset && untouched) address.value = preset.pattern"),
+            "the new preset fills it: {handler}"
+        );
+        assert!(
+            handler.contains("p.pattern === typed"),
+            "only a preset's own pattern counts as untouched, so a typed address stands: {handler}"
+        );
+        for preset in crate::opds::presets::PRESETS {
+            assert!(
+                PAGE_SOURCE.contains(&format!("[\"{}\"]", preset.key))
+                    || preset.key.is_empty()
+                    || PAGE_SOURCE.contains("preset.key"),
+                "preset {} reaches the page by key",
+                preset.key
+            );
+        }
+        assert!(PAGE_SOURCE.contains("\"change\", onCatalogPresetChange"));
+    }
+
     /// `tr` shows a missing key as itself, so every key the page asks for
     /// must be a web message in en.ftl. Any quoted `"web-…"` counts: the page
     /// also names keys in attributes and lookup tables, not only in `tr(`.
@@ -428,6 +480,7 @@ mod tests {
                     translate: None,
                     screenshots: None,
                     progress_sync: None,
+                    catalogs: None,
                 },
             )
             .with_l10n(l10n),

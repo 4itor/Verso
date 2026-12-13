@@ -137,13 +137,16 @@ pub enum SyncError {
     TooManyRequests { retry_after: Option<u64> },
     /// Any other status the server answered with.
     Status(u16),
-    /// No answer: no network, a timeout, a refused connection.
+    /// No answer: no network, a timeout, a refused connection. The text
+    /// never names the server (`FetchError::reason`): it is logged.
     Network(String),
     /// An answer that isn't what the protocol says.
     Unreadable,
     /// The server accepted a book's first position, but reading it back
     /// found no record: it didn't keep it.
     NotKept,
+    /// A newer remote position stopped the send. The connection worked.
+    Conflict,
     /// *Sync now* or *Test connection* with sync Off.
     Off,
     /// *Sync now* or *Test connection* without a complete server login.
@@ -161,6 +164,7 @@ impl std::fmt::Display for SyncError {
             Self::Network(e) => write!(f, "Couldn't reach the server: {e}"),
             Self::Unreadable => f.write_str("The server's answer couldn't be read"),
             Self::NotKept => f.write_str("The server didn't keep the position"),
+            Self::Conflict => f.write_str("Another device has a newer position"),
             Self::Off => f.write_str("Progress sync is off"),
             Self::NoLogin => f.write_str("Server login isn't set"),
             Self::Storage => f.write_str("Couldn't read the saved sync state"),
@@ -221,8 +225,10 @@ pub fn fresh(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64) -> b
     if remote.timestamp <= seen_at.max(pushed) {
         return false;
     }
-    // 3. Moved since it was offered. A percentage alone can't say.
-    !(remote.position.is_some() && seen.and_then(|s| s.position.as_ref()) == remote.position.as_ref())
+    // 3. Ignore a resend of the position we acknowledged. If we pushed
+    // since then, the other reader may have deliberately returned to it.
+    // A percentage alone can't establish that the position is unchanged.
+    pushed > seen_at || remote.position.is_none() || seen.and_then(|s| s.position.as_ref()) != remote.position.as_ref()
 }
 
 /// Formats a position syncs for: EPUB's XPointers, and the page of a PDF
@@ -233,16 +239,9 @@ pub fn syncable(path: &Path) -> bool {
     ["epub", "pdf", "cbz", "cbt"].iter().any(|known| ext.eq_ignore_ascii_case(known))
 }
 
-/// Whether our position may overwrite the server's record: it is empty,
-/// ours, or no newer than what this device has seen or sent. Otherwise
-/// another device read further since, and the next open offers its
-/// position instead.
+/// Only a record the reader can be offered may block a send.
 pub fn may_push(remote: Option<&Remote>, ours: &str, seen: Option<&Seen>, pushed: u64) -> bool {
-    match remote {
-        None => true,
-        Some(r) if r.is_empty() || r.device_id == ours => true,
-        Some(r) => r.timestamp <= seen.filter(|s| s.covers(r)).map_or(0, |s| s.timestamp).max(pushed),
-    }
+    remote.is_none_or(|r| !fresh(r, ours, seen, pushed))
 }
 
 /// How one direction of progress sync runs: checking the server, or
@@ -479,7 +478,8 @@ impl Login {
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,
     /// which also changes with the password. Two log lines with the same
-    /// label talked to the same account.
+    /// label talked to the same account. A typed address adds its shape
+    /// ([`address_shape`]).
     pub fn log_label(&self) -> String {
         use md5::{Digest, Md5};
         let short = |s: &str| Md5::digest(s.as_bytes())[..3].iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -488,14 +488,68 @@ impl Login {
         } else {
             self.address.trim().trim_end_matches('/').to_lowercase()
         };
-        format!(
+        let label = format!(
             "{:?} server {} user {} login {}",
             self.preset,
             short(&address),
             short(self.username.trim()),
             &self.fingerprint()[..8]
-        )
+        );
+        if self.preset.fixed_address() { label } else { format!("{label} address {}", address_shape(&self.address)) }
     }
+}
+
+/// Path parts the log may show: what kosync servers document. Any other part
+/// shows as `*`, since some servers put an API key in the path.
+const KNOWN_PATH_PARTS: &[&str] =
+    &["api", "v1", "v2", "koreader", "kosync", "sync", "syncs", "progress", "users", "auth", "opds"];
+
+/// An address's shape for the log, without its host or unknown path parts:
+/// the scheme, the kind of host, any port and the path, as in
+/// `https domain:8443/api/koreader/*`. Enough to see a missing scheme, a
+/// LAN address over HTTPS or an endpoint pasted in place of the root.
+pub fn address_shape(address: &str) -> String {
+    let address = address.trim();
+    let (scheme, rest) = match address.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_lowercase(), rest),
+        None => ("no-scheme".to_owned(), address),
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let (path, query) = path.split_once(['?', '#']).map_or((path, false), |(p, _)| (p, true));
+    let (userinfo, host_port) = authority.rsplit_once('@').map_or((false, authority), |(_, h)| (true, h));
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or((v6, ""), |(h, rest)| (h, rest.trim_start_matches(':'))),
+        None => host_port.rsplit_once(':').map_or((host_port, ""), |(h, p)| (h, p)),
+    };
+    let host = host.to_lowercase();
+    let kind = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) if ip.is_private() || ip.is_loopback() || ip.is_link_local() => "lan-ip",
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 => "lan-ip",
+        Ok(_) => "public-ip",
+        Err(_) if host.is_empty() => "no-host",
+        Err(_) if host.ends_with(".local") => "mdns-name",
+        Err(_) if !host.contains('.') => "bare-name",
+        Err(_) => "domain",
+    };
+    let mut shape = format!("{scheme} {kind}");
+    if !port.is_empty() {
+        let port = if port.bytes().all(|b| b.is_ascii_digit()) { port } else { "bad-port" };
+        shape += &format!(":{port}");
+    }
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let known = KNOWN_PATH_PARTS.iter().find(|k| k.eq_ignore_ascii_case(part));
+        shape += &format!("/{}", known.unwrap_or(&"*"));
+    }
+    if path.ends_with('/') {
+        shape += "/";
+    }
+    if userinfo {
+        shape += " with-userinfo";
+    }
+    if query {
+        shape += " with-query";
+    }
+    shape
 }
 
 /// The hosted CrossPoint server's address, with any letter case, scheme or

@@ -145,6 +145,24 @@ impl Screen for Books {
         let (reader, path) = (self.reader.take()?, self.reader_path.take()?);
         Some(KeptReader { reader, path })
     }
+    /// The index Books would show: a newer finished snapshot waiting
+    /// behind Home wins over the applied one; the worker's published
+    /// index covers a Books that has applied neither yet. Never a wait,
+    /// and the applied index is shared, not cloned: while Home is up a
+    /// partial pass must not hide the library folders a scan found, so
+    /// only a finished snapshot
+    /// displaces the applied index, which starts empty.
+    fn library_snapshot(&self) -> Option<Arc<LibraryIndex>> {
+        if let Some(snapshot) = &self.pending
+            && !snapshot.partial
+        {
+            return Some(snapshot.index.clone());
+        }
+        if self.browsing_ready || !self.index.books.is_empty() {
+            return Some(self.index.clone());
+        }
+        self.library.current_nowait()
+    }
     fn relayout_state(&self, state: &mut RelayoutState) {
         state.open_book = self.open_book_id().map(str::to_owned);
         state.next_book = self.reader.as_ref().and_then(Reader::cached_next_book).cloned();
@@ -187,6 +205,9 @@ impl Screen for Books {
             cx.battery_indicator(self.battery_rect);
             self.search_action.draw(cx);
             self.rescan_action.draw(cx);
+            if self.has_catalogs {
+                self.catalogs_action.draw(cx);
+            }
             self.transfer_action.draw(cx);
             self.settings_action.draw(cx);
             if self.update_dot {
@@ -329,7 +350,8 @@ impl Screen for Books {
             }
             let book = &self.books[i - self.lead()];
             let cover = self.cover_rect(cell, t);
-            draw_cover(cx, book, cover, &self.store, &mut self.thumbnails);
+            let tag = format_tag(book).filter(|_| self.format_tags && !self.is_home());
+            draw_cover(cx, book, cover, &self.store, &mut self.thumbnails, tag);
             if self.grid.pressed() == Some(i) {
                 cx.canvas.stroke_rounded_rect(cover, 0.0, (2 * t.border) as f32, INK);
                 cx.hint(cover, RefreshMode::Fast);
@@ -447,7 +469,9 @@ impl Screen for Books {
             }
         }
         match &mut self.overlay {
-            Some(Overlay::Menu(_, menu) | Overlay::Sort(menu) | Overlay::Browse(menu)) => menu.draw(cx),
+            Some(Overlay::Menu(_, menu) | Overlay::Sort(menu) | Overlay::Browse(menu) | Overlay::Catalogs(_, menu)) => {
+                menu.draw(cx)
+            }
             Some(Overlay::Details(details)) => details.draw(cx),
             Some(Overlay::Synopsis(synopsis)) => synopsis.draw(cx),
             Some(Overlay::Confirm(confirm)) => confirm.draw(cx),
@@ -549,6 +573,7 @@ impl Screen for Books {
             self.working
                 || !self.pending_marks.is_empty()
                 || !self.pending_deletes.is_empty()
+                || self.stats_reset.is_some()
                 || self.updates.checking()
                 || self.search.as_ref().is_some_and(|s| s.debounce_at.is_some()),
             Screen::busy,
@@ -629,6 +654,9 @@ impl Screen for Books {
     fn open_user_guide(&mut self, cx: &mut EventCx) -> bool {
         self.leave_for_guide(cx)
     }
+    fn open_book(&mut self, book: &crate::library::Book, cx: &mut EventCx) -> bool {
+        self.open_downloaded(book, cx)
+    }
     fn on_top_drawer_book(&mut self, action: TopDrawerBookAction, cx: &mut EventCx) -> Action {
         if let Some(reader) = &mut self.reader {
             match reader.on_top_drawer_book(action, cx) {
@@ -647,11 +675,13 @@ impl Screen for Books {
     /// Back from Settings or Wi-Fi transfer: take in the KOReader import's
     /// states, and leave a book whose file the transfer deleted.
     fn on_return(&mut self, cx: &mut EventCx) {
+        self.sync_catalogs_action(cx);
         self.reload_bulk_states(cx);
         self.reload_stats_card();
         while let Some(result) = self.library.take_mark_finished() {
             self.apply_mark_finished(result, cx);
         }
+        self.apply_stats_reset(cx);
         while let Some(result) = self.library.take_delete() {
             self.apply_delete(result, cx);
         }
@@ -701,6 +731,7 @@ impl Screen for Books {
         while let Some(result) = self.library.take_mark_finished() {
             self.apply_mark_finished(result, cx);
         }
+        self.apply_stats_reset(cx);
         while let Some(result) = self.library.take_delete() {
             self.apply_delete(result, cx);
         }

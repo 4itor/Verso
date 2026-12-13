@@ -202,6 +202,18 @@ fn a_newer_remote_from_another_device_blocks_the_push() {
     assert!(t.state().pending.is_empty(), "dropped from pending: the next open offers the phone's position");
 }
 
+#[test]
+fn sync_now_reports_the_open_books_conflict_even_when_another_book_sends() {
+    let t = setup(Some(Direction::Manual));
+    t.service.set_open(t.book.clone(), 1);
+    t.record("PHONE", 500);
+    t.push("/body/p[1]");
+    *lock(&t.opened) = Some(vec![opened("b", t.file("b.epub"), "/other", 20)]);
+    assert_eq!(t.sync_now(), Err(SyncError::Conflict));
+    assert!(t.state().pushed.contains_key("b"));
+    assert_eq!(t.service.status().last.unwrap().1, Err(SyncError::Conflict));
+}
+
 /// A push carries the book's details only with Send book details on, and
 /// they leave the state file with the sent position.
 #[test]

@@ -15,6 +15,7 @@
 //! that the Top Drawer's About tile opens the About page directly.
 mod about;
 mod advanced;
+mod catalogs;
 mod dark_mode;
 mod display;
 mod drawer;
@@ -91,6 +92,8 @@ pub enum PageId {
     ProgressSyncOptions,
     About,
     Refresh,
+    Catalogs,
+    CatalogFolder,
 }
 
 impl PageId {
@@ -106,8 +109,12 @@ impl PageId {
         Self::Advanced,
     ];
 
-    /// The categories, then the deeper pages.
-    pub const ALL: [PageId; 33] = [
+    /// The categories, then the deeper pages. One catalogue's editor and
+    /// its preset picker stay out: they need the catalogue's id, which
+    /// `PageId` cannot carry (`SettingsScreen::Catalog` /
+    /// `CatalogPreset`), so generic walks (search, the turn sweep) never
+    /// meet them; the Catalogs list stays searchable instead.
+    pub const ALL: [PageId; 35] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -141,6 +148,8 @@ impl PageId {
         Self::ProgressSyncOptions,
         Self::About,
         Self::Refresh,
+        Self::Catalogs,
+        Self::CatalogFolder,
     ];
 
     /// Fixed English page name for logs, screen stacks, and diagnostics.
@@ -183,6 +192,8 @@ impl PageId {
             Self::SyncServer => "Server",
             Self::ProgressSyncOptions => "Sync options",
             Self::Refresh => "Full refresh",
+            Self::Catalogs => "Catalogs",
+            Self::CatalogFolder => "Save books to",
         }
     }
 
@@ -225,6 +236,8 @@ impl PageId {
             Self::SyncServer => "settings-page-sync-server",
             Self::ProgressSyncOptions => "settings-page-sync-options",
             Self::Refresh => "settings-page-refresh",
+            Self::Catalogs => "settings-page-catalogs",
+            Self::CatalogFolder => "settings-page-catalog-folder",
         };
         l10n.t(key)
     }
@@ -249,7 +262,13 @@ impl PageId {
             Self::Text | Self::InterfaceFont => Icon::TextSize,
             Self::PageLayout => Icon::Layout,
             Self::Display | Self::Refresh => Icon::Sun,
-            Self::Library | Self::LibraryFolders | Self::Covers | Self::ProgressBars | Self::TextFiles => Icon::Folder,
+            Self::Library
+            | Self::LibraryFolders
+            | Self::Covers
+            | Self::ProgressBars
+            | Self::TextFiles
+            | Self::CatalogFolder => Icon::Folder,
+            Self::Catalogs => Icon::Globe,
             Self::Home => Icon::Home,
             Self::Lookup => Icon::TextSize,
             Self::Wifi => Icon::Wifi,
@@ -280,6 +299,7 @@ impl PageId {
             Self::LibraryFolders | Self::Home | Self::Covers | Self::ProgressBars | Self::TextFiles => {
                 Some(Self::Library)
             }
+            Self::Catalogs | Self::CatalogFolder => Some(Self::Library),
             Self::SyncServer | Self::ProgressSyncOptions => Some(Self::ProgressSync),
             Self::Text | Self::PageLayout | Self::Pages | Self::TapZones | Self::Highlights | Self::ProgressSync => {
                 Some(Self::Reading)
@@ -341,6 +361,8 @@ impl PageId {
             Self::ProgressSyncOptions => "settings-kw-sync-options",
             Self::About => "settings-kw-about",
             Self::Refresh => "settings-kw-refresh",
+            Self::Catalogs => "settings-kw-catalogs",
+            Self::CatalogFolder => "settings-kw-catalog-folder",
             Self::Reading | Self::Advanced => return Vec::new(),
         };
         l10n.keywords(key)
@@ -382,6 +404,8 @@ impl PageId {
             Self::ProgressSyncOptions => "sync-options",
             Self::About => "about",
             Self::Refresh => "refresh",
+            Self::Catalogs => "catalogs",
+            Self::CatalogFolder => "catalog-folder",
         }
     }
 
@@ -427,6 +451,8 @@ impl PageId {
             Self::SyncServer => progress_sync::server_summary(&s, l10n),
             Self::ProgressSyncOptions => progress_sync::options_summary(&s, l10n),
             Self::Refresh => refresh::summary(&s, l10n),
+            Self::Catalogs => catalogs::catalogs_summary(store),
+            Self::CatalogFolder => catalogs::catalog_folder_summary(store),
         }
     }
 
@@ -464,7 +490,7 @@ impl PageId {
             Self::Language => Box::new(display::LanguageScreen::new(t, screen, env.clone())),
             Self::Translate => page!(translate::TranslatePage::new(t, screen, store, env.waker.clone())),
             Self::LibraryFolders => Box::new(library::FoldersScreen::new(t, screen, store, env.waker.clone())),
-            Self::Home => page!(library::HomePage::new(store)),
+            Self::Home => page!(library::HomePage::new(env.clone())),
             Self::Covers => page!(library::CoversPage::new(store)),
             Self::ProgressBars => page!(library::ProgressBarsPage::new(store)),
             Self::TopDrawer => Box::new(drawer::DrawerScreen::new(t, screen, store)),
@@ -481,6 +507,8 @@ impl PageId {
             Self::SyncServer => page!(progress_sync::SyncServerPage::new(screen, env.clone())),
             Self::ProgressSyncOptions => page!(progress_sync::SyncOptionsPage::new(store)),
             Self::Refresh => page!(refresh::RefreshPage::new(store)),
+            Self::Catalogs => page!(catalogs::CatalogsPage::new(env.clone())),
+            Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store, env.library.clone())),
         }
     }
 
@@ -503,7 +531,7 @@ impl PageId {
             Self::SleepScreen => sleep::SleepPage::new(env.clone()).sections(),
             Self::SleepOptions => sleep::SleepOptionsPage::new(env.clone()).sections(),
             Self::Translate => translate::TranslatePage::new(t, screen, store, env.waker.clone()).sections(),
-            Self::Home => library::HomePage::new(store).sections(),
+            Self::Home => library::HomePage::new(env.clone()).sections(),
             Self::Covers => library::CoversPage::new(store).sections(),
             Self::ProgressBars => library::ProgressBarsPage::new(store).sections(),
             Self::KeyboardLayouts => interface::KeyboardLayoutsPage::new(store).sections(),
@@ -516,7 +544,9 @@ impl PageId {
             Self::SyncServer => progress_sync::SyncServerPage::new(screen, env.clone()).sections(),
             Self::ProgressSyncOptions => progress_sync::SyncOptionsPage::new(store).sections(),
             Self::Refresh => refresh::RefreshPage::new(store).sections(),
+            Self::Catalogs => catalogs::CatalogsPage::new(env.clone()).sections(),
             Self::LibraryFolders
+            | Self::CatalogFolder
             | Self::TopDrawer
             | Self::Text
             | Self::PageLayout
@@ -540,6 +570,12 @@ pub struct Env {
     /// The book open under Settings, which the KOReader import leaves out
     /// and setup is told about.
     pub open_book: Option<String>,
+    /// Books' library index snapshot, shared as-is: *Save books to* reads
+    /// it instead of the saved index, so opening Settings never reads
+    /// `library.json` or waits on the library worker. `None` where no
+    /// Books is under Settings (the simulator's settings stack, tests):
+    /// the choice page then offers the library folders alone.
+    pub library: Option<std::sync::Arc<crate::library::LibraryIndex>>,
 }
 
 /// One settings screen on the app stack, as `RelayoutState` remembers it.
@@ -547,6 +583,11 @@ pub struct Env {
 pub enum SettingsScreen {
     List,
     Page(PageId),
+    /// One catalogue's editor, by the catalogue's id: the editor is a
+    /// screen of its own (a `PageId` cannot carry the id).
+    Catalog(String),
+    /// The preset picker for one catalogue, by its id.
+    CatalogPreset(String),
     /// Search, with what was typed.
     Search(String),
 }
@@ -563,19 +604,27 @@ pub fn rebuild(stack: &[SettingsScreen], t: &Theme, screen: Rect, env: &Env) -> 
         .map(|shown| match shown {
             SettingsScreen::List => open_list(t, screen, env),
             SettingsScreen::Page(id) => id.open(t, screen, env),
+            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id.clone())),
+            SettingsScreen::CatalogPreset(id) => {
+                Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id.clone()))
+            }
             SettingsScreen::Search(query) => Box::new(search::SettingsSearch::new(t, screen, env.clone(), query)),
         })
         .collect()
 }
 
 /// The simulator's `--screen settings` (the list), `settings/<page>` (the
-/// page over the list and its parent pages) or `settings/search` (search
-/// over the list, with the keyboard up); None for another name.
+/// page over the list and its parent pages), `settings/search` (search
+/// over the list, with the keyboard up), or the id-keyed catalogue
+/// editor (`settings/catalogue`, its first catalogue) and preset picker
+/// (`settings/catalog-preset`) over the list; None for another name.
 pub fn simulator_stack(name: &str) -> Option<Vec<SettingsScreen>> {
     let mut stack = vec![SettingsScreen::List];
     match name.strip_prefix("settings") {
         Some("") => {}
         Some("/search") => stack.push(SettingsScreen::Search(String::new())),
+        Some("/catalogue") => stack.push(SettingsScreen::Catalog(String::new())),
+        Some("/catalog-preset") => stack.push(SettingsScreen::CatalogPreset(String::new())),
         Some(slug) => {
             let slug = slug.strip_prefix('/')?;
             let id = PageId::ALL.into_iter().find(|id| id.slug() == slug)?;
@@ -589,7 +638,7 @@ pub fn simulator_stack(name: &str) -> Option<Vec<SettingsScreen>> {
 /// The names `simulator_stack` knows, for its error.
 pub fn simulator_names() -> String {
     let pages: Vec<_> = PageId::ALL.iter().map(|id| id.slug()).collect();
-    format!("settings, settings/{{{},search}}", pages.join(","))
+    format!("settings, settings/{{{},search,catalogue,catalog-preset}}", pages.join(","))
 }
 
 /// Saves a change to the settings. A failure is logged and shown in a

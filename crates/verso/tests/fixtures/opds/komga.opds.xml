@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written synthetic twin of komga.opds.json: the same Saga book
+     in OPDS 1.2 shape. No live server was used; Phase 14 checks Komga
+     for real. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+<title>Komga Library: Saga</title>
+<id>http://192.168.1.40:25600/opds/v1.2/series/abc/books</id>
+<updated>2026-01-01T00:00:00Z</updated>
+<link href="/opds/v1.2/search?query={searchTerms}" rel="search" type="application/atom+xml"/>
+<opensearch:totalResults>2</opensearch:totalResults>
+<entry>
+<title>Saga series</title>
+<id>urn:komga:series:saga</id>
+<updated>2026-01-01T00:00:00Z</updated>
+<link href="/series/saga" rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+</entry>
+<entry>
+<title>Saga</title>
+<id>urn:komga:series:saga:book:1</id>
+<author><name>Vaughan, Brian K.</name></author>
+<author><name>Staples, Fiona</name></author>
+<updated>2026-01-01T00:00:00Z</updated>
+<published>2012-09-01T00:00:00Z</published>
+<dc:language>en</dc:language>
+<summary type="text">The first volume of Saga.</summary>
+<link href="/api/v1/series/saga/books/1/file/cbz" rel="http://opds-spec.org/acquisition/open-access" type="application/x-cbz" length="52428800"/>
+<link href="/api/v1/series/saga/books/1/thumbnail" rel="http://opds-spec.org/image" type="image/jpeg"/>
+<link href="/api/v1/series/saga/books/1/thumbnail" rel="http://opds-spec.org/image/thumbnail" type="image/jpeg"/>
+</entry>
+</feed>

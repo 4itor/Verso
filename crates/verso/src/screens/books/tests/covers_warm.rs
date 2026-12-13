@@ -23,6 +23,7 @@ fn covers_use_tile_or_small_thumbnails_and_fall_back_to_the_full_one() -> anyhow
             rect,
             &store,
             cache,
+            None,
         );
         cache.images.get(&("k".to_owned(), rect.w, rect.h, Fit::Cover)).map(|e| e.cover.sample_pixel(50, 50))
     };
@@ -83,8 +84,8 @@ fn folder_previews_pick_visible_folders_only_and_follow_a_book_just_read() -> an
     assert_eq!(picked(&books, "/books").unwrap(), ["5", "20", "0", "1"]);
     assert!(books.previews.leads("5"));
     // A new index clears the picks; the visible ones are picked again.
-    let index = books.index.clone();
-    books.pending = Some(Snapshot { index, ..Default::default() });
+    let index = (*books.index).clone();
+    books.pending = Some(Snapshot { index: Arc::new(index), ..Default::default() });
     with_cx(&t, screen, |cx| books.apply_pending(cx));
     assert_eq!(picked(&books, "/books").unwrap(), ["5", "20", "0", "1"]);
     drop(books);

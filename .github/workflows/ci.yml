@@ -52,31 +52,81 @@ jobs:
       - name: Launcher tests
         run: scripts/test-launcher.sh
 
-      - name: Release script guard
-        run: scripts/test-release.sh
+  release-guard:
+    name: Release script guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verso-release
+      - run: scripts/test-release.sh
+
+  device:
+    name: Build ${{ matrix.platform }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        platform: [kindle, kobo]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-kindle
+        with:
+          platform: ${{ matrix.platform }}
+
+      # Parallel codegen for the ABI checks only. Release builds use the
+      # unmodified shipping profiles through scripts/package.sh.
+      - name: Build Kindle
+        if: matrix.platform == 'kindle'
+        run: cargo kindle-build --locked --config 'profile.release.package.verso.codegen-units=16'
+      - name: Build Kobo
+        if: matrix.platform == 'kobo'
+        run: cargo kobo-build --locked --config 'profile.kobo.package.verso.codegen-units=16'
+
+      # Preserve executable bits across the artifact transfer. Only one
+      # runner needs to supply the platform-independent word forms.
+      - name: Collect Kindle package inputs
+        if: matrix.platform == 'kindle'
+        run: |
+          scripts/build-ssh.sh
+          scripts/build-wordforms.sh
+          tar -cf kindle.tar target/armv7-unknown-linux-musleabihf/release/{verso,verso-mdns,verso-titlebar} \
+            target/kindle-ssh/bin target/wordforms/ru.vwf
+      - name: Collect Kobo package inputs
+        if: matrix.platform == 'kobo'
+        run: |
+          scripts/build-ssh.sh --kobo
+          tar -cf kobo.tar target/armv7-unknown-linux-musleabihf/kobo/{verso,verso-mdns} target/kobo-ssh/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ matrix.platform }}.tar
+          if-no-files-found: error
+          retention-days: 1
 
   kindle:
     name: Kindle and Kobo builds & ELF guard
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: device
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Setup Kindle environment
-        uses: ./.github/actions/setup-kindle
-
-      - name: Build & verify Kindle and Kobo artifacts
-        # More codegen units for verso cut its single-threaded optimize time
-        # (about 3 min here) by more than half. The ELF guard checks the target
-        # ABI, which doesn't depend on them; release.yml builds the shipped
-        # binary with the real profile.
+      - uses: actions/checkout@v7
+      - name: Checkout packaged data and licenses
         run: |
-          cargo kindle-build --locked --config 'profile.release.package.verso.codegen-units=16'
-          cargo kobo-build --locked --config 'profile.kobo.package.verso.codegen-units=16'
-          scripts/build-ssh.sh
-          scripts/build-ssh.sh --kobo
-          scripts/build-wordforms.sh
+          git submodule update --init --depth=1 --jobs=8
+          git -C third_party/mupdf submodule update --init --depth=1 thirdparty/openjpeg
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verso-release
+          save-if: 'false'
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}/devices
+      - name: Package both devices and verify artifacts
+        run: |
+          tar -xf "$RUNNER_TEMP/devices/kindle.tar"
+          tar -xf "$RUNNER_TEMP/devices/kobo.tar"
           scripts/test-package.sh

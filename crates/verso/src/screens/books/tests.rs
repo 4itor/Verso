@@ -7,6 +7,7 @@ use crate::library::selection_tests::book;
 use crate::platform::KeyAction;
 
 mod book_actions;
+mod catalogs;
 mod covers_warm;
 mod fits;
 mod home;
@@ -32,6 +33,12 @@ impl Books {
     pub(super) fn browse_menu(&self) -> Option<&PopupMenu> {
         match &self.overlay {
             Some(Overlay::Browse(it)) => Some(it),
+            _ => None,
+        }
+    }
+    pub(super) fn catalogs_menu(&self) -> Option<&PopupMenu> {
+        match &self.overlay {
+            Some(Overlay::Catalogs(_, it)) => Some(it),
             _ => None,
         }
     }
@@ -70,6 +77,11 @@ impl Books {
             Some(Overlay::Jump(it)) => Some(it),
             _ => None,
         }
+    }
+    /// `Screen::open_book` (a catalogue sheet's *Open*), as the app
+    /// calls it on Books after popping back to it.
+    pub(super) fn open_book_via_screen(&mut self, book: &Book, cx: &mut EventCx) -> bool {
+        <Self as Screen>::open_book(self, book, cx)
     }
 }
 

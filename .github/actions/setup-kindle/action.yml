@@ -1,7 +1,10 @@
-name: Setup Kindle cross-compile environment
-description: Checks out submodules, installs Rust armv7 target, Zig, and cargo-zigbuild, and restores Kindle build caches.
+name: Setup device cross-compile environment
+description: Checks out submodules, installs Rust armv7 target, Zig, and cargo-zigbuild, and restores device build caches.
 
 inputs:
+  platform:
+    description: Device to build (kindle or kobo)
+    required: true
   save-caches:
     description: Whether to save caches on miss (set to 'false' on tag builds)
     required: false
@@ -10,7 +13,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Configure Kindle build environment
+    - name: Configure device build environment
       shell: bash
       run: |
         {
@@ -99,14 +102,17 @@ runs:
         } | sha256sum | cut -d' ' -f1)"
         echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
+    # Bootstrap both platforms from the old combined cache. The build
+    # scripts check each library's inputs before reusing it.
     - name: Cache native C/C++ libraries
       if: inputs.save-caches == 'true'
       uses: actions/cache@v6
       with:
         path: ${{ env.VERSO_NATIVE_CACHE }}
-        key: native-kindle-${{ runner.os }}-${{ steps.native-key.outputs.key }}-${{ hashFiles('crates/crengine-sys/build.rs', 'crates/crengine-sys/config/**', 'crates/crengine-sys/shim/**', 'crates/crengine-sys/lunasvg/**', 'crates/hunspell-sys/build.rs', 'crates/hunspell-sys/shim/**', 'crates/mupdf-sys/build.rs', 'crates/mupdf-sys/shim/**', 'crates/fbink-sys/build.rs') }}
+        key: native-device-${{ inputs.platform }}-${{ runner.os }}-${{ steps.native-key.outputs.key }}-${{ hashFiles('crates/crengine-sys/build.rs', 'crates/crengine-sys/config/**', 'crates/crengine-sys/shim/**', 'crates/crengine-sys/lunasvg/**', 'crates/hunspell-sys/build.rs', 'crates/hunspell-sys/shim/**', 'crates/mupdf-sys/build.rs', 'crates/mupdf-sys/shim/**', 'crates/fbink-sys/build.rs') }}
         restore-keys: |
-          native-kindle-${{ runner.os }}-${{ steps.native-key.outputs.key }}-
+          native-device-${{ inputs.platform }}-${{ runner.os }}-${{ steps.native-key.outputs.key }}-
+          native-device-${{ inputs.platform }}-${{ runner.os }}-
           native-kindle-${{ runner.os }}-
 
     - name: Restore native C/C++ libraries
@@ -114,15 +120,16 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.VERSO_NATIVE_CACHE }}
-        key: native-kindle-${{ runner.os }}-${{ steps.native-key.outputs.key }}-${{ hashFiles('crates/crengine-sys/build.rs', 'crates/crengine-sys/config/**', 'crates/crengine-sys/shim/**', 'crates/crengine-sys/lunasvg/**', 'crates/hunspell-sys/build.rs', 'crates/hunspell-sys/shim/**', 'crates/mupdf-sys/build.rs', 'crates/mupdf-sys/shim/**', 'crates/fbink-sys/build.rs') }}
+        key: native-device-${{ inputs.platform }}-${{ runner.os }}-${{ steps.native-key.outputs.key }}-${{ hashFiles('crates/crengine-sys/build.rs', 'crates/crengine-sys/config/**', 'crates/crengine-sys/shim/**', 'crates/crengine-sys/lunasvg/**', 'crates/hunspell-sys/build.rs', 'crates/hunspell-sys/shim/**', 'crates/mupdf-sys/build.rs', 'crates/mupdf-sys/shim/**', 'crates/fbink-sys/build.rs') }}
         restore-keys: |
-          native-kindle-${{ runner.os }}-${{ steps.native-key.outputs.key }}-
+          native-device-${{ inputs.platform }}-${{ runner.os }}-${{ steps.native-key.outputs.key }}-
+          native-device-${{ inputs.platform }}-${{ runner.os }}-
           native-kindle-${{ runner.os }}-
 
     - name: Cache Cargo
       uses: Swatinem/rust-cache@v2
       with:
-        shared-key: kindle-release-zig-${{ env.ZIG_VERSION }}-musl-static
+        shared-key: ${{ inputs.platform }}-release-zig-${{ env.ZIG_VERSION }}-musl-static
         save-if: ${{ inputs.save-caches }}
 
     - name: Compute SSH cache key
@@ -137,27 +144,23 @@ runs:
         } | sha256sum | cut -d' ' -f1)"
         echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
-    - name: Cache Kindle and Kobo SSH binaries
+    - name: Cache device SSH binaries
       if: inputs.save-caches == 'true'
       uses: actions/cache@v6
       with:
         path: |
-          target/kindle-ssh/bin
-          target/kindle-ssh/.stamp
-          target/kobo-ssh/bin
-          target/kobo-ssh/.stamp
-        key: kindle-kobo-ssh-${{ steps.ssh-key.outputs.key }}
+          target/${{ inputs.platform }}-ssh/bin
+          target/${{ inputs.platform }}-ssh/.stamp
+        key: ${{ inputs.platform }}-ssh-${{ steps.ssh-key.outputs.key }}
 
-    - name: Restore Kindle and Kobo SSH binaries
+    - name: Restore device SSH binaries
       if: inputs.save-caches != 'true'
       uses: actions/cache/restore@v6
       with:
         path: |
-          target/kindle-ssh/bin
-          target/kindle-ssh/.stamp
-          target/kobo-ssh/bin
-          target/kobo-ssh/.stamp
-        key: kindle-kobo-ssh-${{ steps.ssh-key.outputs.key }}
+          target/${{ inputs.platform }}-ssh/bin
+          target/${{ inputs.platform }}-ssh/.stamp
+        key: ${{ inputs.platform }}-ssh-${{ steps.ssh-key.outputs.key }}
 
     - name: Cache Russian word-form pack
       if: inputs.save-caches == 'true'

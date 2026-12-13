@@ -225,6 +225,14 @@ fn offer_follows_koreaders_rules() {
         ("newer than both", remote(101, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 100, Some(9), Show),
         // 3. Moved since it was offered; a percentage alone can't say.
         ("same position", remote(200, "PHONE", at("/a"), None), Some(seen(100, at("/a"))), 0, Some(9), Nothing),
+        (
+            "returned after our push",
+            remote(200, "PHONE", at("/a"), None),
+            Some(seen(100, at("/a"))),
+            150,
+            Some(9),
+            Show,
+        ),
         ("percentage only", remote(200, "PHONE", None, Some(0.6)), Some(seen(100, None)), 0, Some(9), Show),
         // 4. On another page, else recorded without asking.
         ("same page", remote(100, "PHONE", at("/a"), None), None, 0, Some(3), Record),
@@ -268,7 +276,8 @@ fn push_never_overwrites_a_newer_position_from_another_device() {
         ("nothing there", None, None, 0, true),
         ("an empty record", Some(remote(500, "PHONE", None, None)), None, 0, true),
         ("ours, however new", Some(remote(500, "KINDLE", at, None)), None, 0, true),
-        ("newer, from the phone", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 450, false),
+        ("same position re-sent", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 400, true),
+        ("returned after our push", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 450, false),
         ("as old as our push", Some(remote(450, "PHONE", at, None)), None, 450, true),
         ("seen (Stay here)", Some(remote(500, "PHONE", at, None)), Some(seen(500, at)), 450, true),
         ("percentage only, newer", Some(remote(500, "PHONE", None, Some(0.4))), None, 0, false),
@@ -398,6 +407,23 @@ fn login_log_label_hides_the_login_and_tells_logins_apart() -> anyhow::Result<()
     assert_eq!(server(&label), server(&config("HTTPS://sync.example.org/", "reader").login().log_label()));
     assert_ne!(label, config("https://sync.example.org", "reader2").login().log_label());
     assert_ne!(label, config("https://other.example.org", "reader").login().log_label());
+    // A typed address adds its shape: never the host or an unknown path part
+    // (Kavita's path holds an API key).
+    assert!(label.ends_with(" address https domain"), "{label}");
+    for (address, shape) in [
+        ("https://sync.example.org", "https domain"),
+        (" HTTPS://Sync.Example.org:8443/api/koreader/0123secretkey/ ", "https domain:8443/api/koreader/*/"),
+        ("sync.example.org/users/auth", "no-scheme domain/users/auth"),
+        ("http://192.168.1.20:7200", "http lan-ip:7200"),
+        ("https://203.0.113.7", "https public-ip"),
+        ("http://[fd00::1]:81/kosync", "http lan-ip:81/kosync"),
+        ("http://nas.local", "http mdns-name"),
+        ("http://nas:x/?k=secret", "http bare-name:bad-port with-query"),
+        ("https://user:pass@sync.example.org", "https domain with-userinfo"),
+        ("", "no-scheme no-host"),
+    ] {
+        assert_eq!(address_shape(address), shape, "{address}");
+    }
     // The built-in CrossPoint server needs no address and reads back as itself.
     let crosspoint = serde_json::from_str::<Config>(r#"{"preset":"crosspoint","username":"u","key":"k"}"#)?;
     assert_eq!(crosspoint.preset, Preset::CrossPoint);

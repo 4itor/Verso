@@ -538,7 +538,7 @@ impl LayoutView {
                     self.bar(bar).slots[slot] = i.checked_sub(1).map(|k| BarItem::ALL[k]);
                 }
                 Some(MenuEvent::Dismissed) => self.picker = None,
-                Some(MenuEvent::Switched(_)) | None => {}
+                Some(MenuEvent::Switched(_) | MenuEvent::Paged) | None => {}
             }
             return None;
         }

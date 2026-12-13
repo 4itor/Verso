@@ -235,6 +235,33 @@ impl Books {
             Err(e) => toast_save_status_error(cx, &e.to_string()),
         }
     }
+    /// From a book's Details: asks before resetting its reading stats.
+    pub(super) fn ask_reset_stats(&mut self, id: String, cx: &mut EventCx) {
+        let name = self.book(&id).map(|b| b.metadata.title.clone()).unwrap_or_default();
+        let message = cx.l10n.fmt("stats-reset-book-message", &[("title", crate::gfx::isolate_bidi(&name).into())]);
+        self.overlay = Some(Overlay::Confirm(ConfirmDelete::with_action(
+            cx.theme,
+            self.screen,
+            ConfirmRequest::ResetStats(id),
+            cx.l10n.t("stats-reset-book-title"),
+            message,
+            cx.l10n.t("stats-reset"),
+            Icon::Trash,
+            cx.l10n,
+        )));
+    }
+    /// Takes in a book's stats reset once its thread is done: its state
+    /// and the Reading stats card are read again.
+    pub(super) fn apply_stats_reset(&mut self, cx: &mut EventCx) {
+        if !crate::screens::stats::reset_ended(&mut self.stats_reset, cx) {
+            return;
+        }
+        let id = std::mem::take(&mut self.stats_reset_book);
+        self.set_book_state(id.clone(), self.store.book(&id));
+        self.reload_stats_card();
+        self.state_changed(cx);
+        cx.redraw();
+    }
     pub(super) fn mark_did_not_finish(&mut self, id: &str, cx: &mut EventCx) {
         if let Some(book) = self.book(id) {
             self.store.select_home_book(book);
@@ -615,11 +642,17 @@ impl Books {
     pub(super) fn apply_changes(&mut self, changes: Vec<(u64, PathChange)>, cx: &mut EventCx) {
         self.warm_seq = self.warm_seq.wrapping_add(1);
         let text_files = self.store.settings().text_files();
+        // One copy-on-write for the whole batch: `make_mut` clones only
+        // while the snapshot Settings took (or another holder) is still
+        // alive, never once per change.
+        if self.browsing_ready {
+            let index = Arc::make_mut(&mut self.index);
+            for (_, change) in &changes {
+                change.apply(index);
+            }
+        }
         for (_, change) in &changes {
             change.apply_home(&mut self.home, &self.roots, &text_files);
-            if self.browsing_ready {
-                change.apply(&mut self.index);
-            }
             if let PathChange::Move(from, to) = change {
                 self.navigation.move_path(from, to);
             }
@@ -733,6 +766,15 @@ impl Books {
             }
             ConfirmRequest::Mark(name, ids, finished) => {
                 self.mark_books(&name, &ids, finished);
+                return;
+            }
+            ConfirmRequest::ResetStats(id) => {
+                self.overlay = None;
+                if self.stats_reset.is_none() {
+                    let waker = self.worker.waker();
+                    self.stats_reset = crate::screens::stats::start_reset(&self.store, Some(id.clone()), &waker);
+                    self.stats_reset_book = id;
+                }
                 return;
             }
             ConfirmRequest::CountItem(_) | ConfirmRequest::CountSelection(_) => return,

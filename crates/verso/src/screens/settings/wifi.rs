@@ -344,7 +344,7 @@ mod tests {
         let ops = Arc::new(FakeNet::new(true, false));
         let waker = Waker::new(|| {});
         let worker = Arc::new(DrawerWorker::new(ops.clone(), ops.keeper(), waker.clone()));
-        let env = Env { store: store.clone(), waker, net: worker.clone(), open_book: None };
+        let env = Env { store: store.clone(), waker, net: worker.clone(), open_book: None, library: None };
         let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
         let mut page = SettingsPage::new(&t, screen, store.clone(), WifiPage::new(env).opened());
         draw(&mut page, &t, screen);

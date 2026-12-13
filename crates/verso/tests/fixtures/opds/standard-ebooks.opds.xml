@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-written from Standard Ebooks' web templates
+     OpdsAcquisitionEntry.php / OpdsAcquisitionFeed.php: open-access
+     acquisitions (epub, advanced epub, kepub, azw3, xhtml), a plain
+     summary plus html content. Without a Patrons Circle login the
+     live feed answers an HTML page, so this is from source. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:schema="http://schema.org/">
+<id>https://standardebooks.org/feeds/opds/new-releases</id>
+<link href="https://standardebooks.org/feeds/opds/new-releases" rel="self" type="application/atom+xml;profile=opds-catalog;kind=acquisition; charset=utf-8"/>
+<link href="https://standardebooks.org/feeds/opds" rel="start" type="application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8"/>
+<link href="https://standardebooks.org/feeds/opds" rel="up" type="application/atom+xml;profile=opds-catalog;kind=navigation; charset=utf-8"/>
+<link href="https://standardebooks.org/opensearch" rel="search" type="application/opensearchdescription+xml" title="Standard Ebooks"/>
+<title>Newest Ebooks</title>
+<icon>https://standardebooks.org/images/logo.png</icon>
+<updated>2026-01-01T00:00:00Z</updated>
+<author><name>Standard Ebooks</name><uri>https://standardebooks.org</uri></author>
+<entry>
+<id>https://standardebooks.org/ebooks/example-author/example-book</id>
+<dc:identifier>example-author/example-book</dc:identifier>
+<title>Example Book</title>
+<author><name>Example Author</name><uri>https://standardebooks.org/ebooks/example-author</uri></author>
+<published>2026-01-01T00:00:00Z</published>
+<updated>2026-01-01T00:00:00Z</updated>
+<dc:language>en</dc:language>
+<summary type="text">A short abstract of the example book.</summary>
+<content type="html">&lt;p&gt;A longer description.&lt;/p&gt;</content>
+<link href="https://standardebooks.org/ebooks/example-author/example-book/downloads/cover.jpg" rel="http://opds-spec.org/image" type="image/jpeg"/>
+<link href="https://standardebooks.org/ebooks/example-author/example-book/downloads/cover-thumbnail.jpg" rel="http://opds-spec.org/image/thumbnail" type="image/jpeg"/>
+<link href="https://standardebooks.org/ebooks/example-author/example-book" rel="alternate" title="This ebook's page at Standard Ebooks" type="application/xhtml+xml"/>
+<link href="https://standardebooks.org/ebooks/example-author/example-book/downloads/example.epub" length="560289" rel="http://opds-spec.org/acquisition/open-access" title="Recommended compatible epub" type="application/epub+zip"/>
+<link href="https://standardebooks.org/ebooks/example-author/example-book/downloads/example.kepub.epub" length="478153" rel="http://opds-spec.org/acquisition/open-access" title="Kobo Kepub epub" type="application/kepub+zip"/>
+<link href="https://standardebooks.org/ebooks/example-author/example-book/downloads/example.azw3" length="559655" rel="http://opds-spec.org/acquisition/open-access" title="Amazon Kindle azw3" type="application/x-mobipocket-ebook"/>
+</entry>
+</feed>

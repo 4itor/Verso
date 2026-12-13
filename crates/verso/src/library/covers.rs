@@ -584,6 +584,45 @@ pub fn remove(store: &Store, key: &str, sizes: &[(u32, u32)]) {
 /// about 16 MP, decoded whole on the library thread (64 MiB as RGBA).
 const COVER_SIDE: u32 = 6144;
 const COVER_PIXELS: u64 = 16 * 1024 * 1024;
+
+/// A fetched cover's bytes (a catalogue server's image, say) as a
+/// `width` × `height` [`CoverImage`] fitted on white, in `color`: the
+/// same decode a book's cover gets, without reading a book. The caller
+/// bounds the bytes and, for rasters, the pixel count first.
+pub fn from_bytes(bytes: &[u8], width: u32, height: u32, color: ColorMode) -> Result<CoverImage> {
+    let image = if bytes.windows(4).take(1024).any(|w| w == b"<svg") {
+        svg(bytes, width, height, Frame::Fit)?
+    } else {
+        raster(bytes, width, height, Frame::Fit)?
+    };
+    Ok(match color {
+        ColorMode::Gray8 => {
+            let mut gray = GrayImage::from_pixel(width, height, image::Luma([255]));
+            let dx = (width - image.width()) / 2;
+            let dy = (height - image.height()) / 2;
+            for (x, y, p) in image.enumerate_pixels() {
+                let a = p[3] as u32;
+                let g = (luma(p[0], p[1], p[2]) as u32 * a + 255 * (255 - a) + 127) / 255;
+                gray.put_pixel(dx + x, dy + y, image::Luma([g as u8]));
+            }
+            CoverImage::Gray(gray)
+        }
+        ColorMode::Color32 => {
+            let mut rgb = RgbImage::from_pixel(width, height, image::Rgb([255, 255, 255]));
+            let dx = (width - image.width()) / 2;
+            let dy = (height - image.height()) / 2;
+            for (x, y, p) in image.enumerate_pixels() {
+                let a = p[3] as u32;
+                let bg = 255 * (255 - a) + 127;
+                let r = ((p[0] as u32 * a + bg) / 255) as u8;
+                let g = ((p[1] as u32 * a + bg) / 255) as u8;
+                let b = ((p[2] as u32 * a + bg) / 255) as u8;
+                rgb.put_pixel(dx + x, dy + y, image::Rgb([r, g, b]));
+            }
+            CoverImage::Rgb(rgb)
+        }
+    })
+}
 /// A PNG, JPEG, WebP or GIF (its first frame) cover, framed by `frame` (Fill
 /// crops the source to the box's aspect ratio before scaling, leaving any
 /// rounding overflow to the caller) and turned upright by its EXIF orientation

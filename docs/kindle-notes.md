@@ -211,7 +211,9 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   `launch.sh` shares the `SH_Integration` handoff; the hooks refuse while Verso
   runs, install stages `.<name>.kpm-tmp` dotfiles so renames stay inside
   `documents/`'s encryption policy, uninstall keeps `verso/data/`, `ssh/`,
-  `sleep/` and `reports/`).
+  `sleep/` and `reports/`). `kpm install` takes a package ID or a `file://`
+  path, never an `https://` URL, so releases also ship `kpm.json`, a
+  repository whose relative artifact URL resolves beside it on the mirror.
 
 ---
 

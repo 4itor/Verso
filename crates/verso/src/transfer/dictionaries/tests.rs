@@ -2,12 +2,12 @@
 //! limits, clashes and delete, through the real server.
 
 use super::*;
+use crate::library::intake::FREE_SPACE_RESERVE;
 use crate::platform::Waker;
 use crate::transfer::api::{Api, Context};
 use crate::transfer::auth::Auth;
 use crate::transfer::device::FreeSpace;
 use crate::transfer::server::{Server, Timeouts};
-use crate::transfer::upload::FREE_SPACE_RESERVE;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -66,8 +66,8 @@ impl Env {
         });
         let changed = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(Recorded::default());
-        let dictionaries =
-            Dictionaries::with_limits(store.clone(), Space::new(free), activity.clone(), changed.clone(), limits);
+        store.with_space_free(free);
+        let dictionaries = Dictionaries::with_limits(store.clone(), activity.clone(), changed.clone(), limits);
         let api = Arc::new(Api::new(
             Auth::with_code("4827".into()),
             Context {
@@ -81,6 +81,7 @@ impl Env {
                 translate: None,
                 screenshots: None,
                 progress_sync: None,
+                catalogs: None,
             },
         ));
         let server = Server::start("127.0.0.1:0".parse().unwrap(), api.clone(), Timeouts::default()).unwrap();
@@ -693,7 +694,7 @@ fn a_batch_file_being_received_holds_its_name_and_the_batch() {
 fn unpacking_and_copying_give_up_when_the_server_stops() {
     // Stopping joins handler threads: work after the body must notice it.
     let dir = tempfile::tempdir().unwrap();
-    let space = Space::new(Arc::new(|_| Ok(u64::MAX)));
+    let space = crate::library::intake::Space::with_free(Arc::new(|_| Ok(u64::MAX)));
     let mut tracker = UnpackTracker::new(Limits::default(), &space, dir.path(), Stop::stopped());
     let response = copy_limited(&mut &[1u8; 100][..], &mut io::sink(), &mut tracker).unwrap_err();
     assert_eq!(response.status, 503);

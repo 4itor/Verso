@@ -598,6 +598,42 @@ fn a_books_sessions_page_in_its_sheet() {
 }
 
 #[test]
+fn a_books_reset_asks_then_forgets_only_its_sessions_and_reads_again() {
+    let t = Theme::for_dpi(300);
+    let records: [(&str, &str, &[&str]); 2] = [("a", "Emma", &[]), ("b", "Persuasion", &[])];
+    let sessions = [("a", "2026-12-01", 20), ("b", "2026-12-01", 30), ("a", "2026-11-30", 10)];
+    let (_dir, mut s) = screen_of(&sessions, &records, &t, PORTRAIT);
+    let (woke_tx, woke) = std::sync::mpsc::channel();
+    s.waker = Waker::new(move || {
+        let _ = woke_tx.send(());
+    });
+    tap(&mut s, |s| segment(s.tabs.rect(), 3, 2), &t, PORTRAIT);
+    s.books.open_book(&t, "a", &s.history, L10n::default());
+    let reset = |s: &StatsScreen| s.books.sheet.as_ref().unwrap().reset.as_ref().unwrap().rect().center();
+    tap(&mut s, reset, &t, PORTRAIT);
+    assert!(s.confirm.is_some(), "asks first");
+    tap(&mut s, |s| s.confirm.as_ref().unwrap().cancel.rect().center(), &t, PORTRAIT);
+    assert!(s.confirm.is_none() && s.books.sheet.is_some() && !s.busy(), "Cancel keeps everything");
+    tap(&mut s, reset, &t, PORTRAIT);
+    tap(&mut s, |s| s.confirm.as_ref().unwrap().delete.rect().center(), &t, PORTRAIT);
+    assert!(s.confirm.is_none() && s.books.sheet.is_none() && s.busy(), "resets on a thread of its own");
+    // The reset wakes the UI, then the read it starts does.
+    for _ in 0..2 {
+        woke.recv_timeout(std::time::Duration::from_secs(10)).expect("the thread wakes the UI when done");
+        with_cx(&t, PORTRAIT, |cx| {
+            s.on_background(cx);
+            Action::None
+        });
+    }
+    assert!(!s.busy());
+    let left = |id| s.history.book(id).map(|b| b.totals.secs);
+    assert_eq!((left("a").unwrap_or(0), left("b")), (0, Some(1800)), "only that book's time is gone");
+    let text = std::fs::read(files::dir(&s.store.root()).join("2026.json")).unwrap();
+    let year: Year = serde_json::from_slice(&text).unwrap();
+    assert_eq!(year.sessions.iter().map(|x| x.book_id.as_str()).collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
 fn group_by_book_toggle_persists_and_merges_day_rows() {
     let t = Theme::for_dpi(300);
     let records: [(&str, &str, &[&str]); 2] = [("a", "Golden Son", &[]), ("b", "The Hobbit", &[])];
