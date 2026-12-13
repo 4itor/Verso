@@ -850,6 +850,8 @@ if [ -f "${SCRIPTLET}" ]; then
     [ -z "$(ls "${W}/tmp"/verso-launcher* 2>/dev/null)" ] || fail "leftover launcher tmp files: $(ls "${W}/tmp"/verso-launcher*)"
     grep -q "launched from library (waited [1-9][0-9]* of 50 times for Home)" "${R}/verso/verso.log" ||
         fail "library launch and its wait not logged: $(grep 'launched from' "${R}/verso/verso.log")"
+    grep -A1 "launcher: request from library" "${R}/verso/verso.log" | grep -q "launched from library" ||
+        fail "library request not logged before the launch: $(grep 'launcher:' "${R}/verso/verso.log")"
 
     begin "scriptlet repeated launches leave clean state"
     fresh
@@ -1011,6 +1013,7 @@ if [ -d "${KPM_DIR}" ]; then
     wait_scriptlet 1 || fail "launch.sh did not finish running verso.sh"
     runs_are "0.1.0"
     grep -q "launched from kpm" "${R}/verso/verso.log" || fail "KPM launch not logged"
+    grep -q "launcher: request from kpm" "${R}/verso/verso.log" || fail "KPM request not logged"
     ui_restored_once
     # Launch while SH_Integration is active must wait until it unloads.
     : >"${W}/calls"
