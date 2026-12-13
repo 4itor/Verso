@@ -89,3 +89,8 @@ contribute for the first time, the checks start after a maintainer approves
 them.
 
 If you're not sure about a phrase, say so in the pull request.
+
+Before merging, a maintainer reviews the file. The review adds the messages
+that English gained since your copy, fixes plural forms and terms, and
+shortens text that doesn't fit. Corrections after that are welcome as an
+issue or a pull request.
