@@ -1943,7 +1943,9 @@ VersoCreDoc *verso_cre_new(int width, int height, int dpi) {
         props->setInt(PROP_IMG_SCALING_ZOOMOUT_INLINE_MODE, 0);
         props->setInt(PROP_IMG_SCALING_ZOOMOUT_INLINE_SCALE, 1);
         props->setInt(PROP_FONT_KERNING, 2);      // HarfBuzz light (see verso_cre_set_shaping)
-        props->setInt(PROP_FONT_HINTING, 2);      // autohinter (as KOReader)
+        // No PROP_FONT_HINTING: the mode is the font manager's, shared by every
+        // view, so setting it here would reset the reader's choice on each book
+        // (see verso_cre_set_hinting). The manager starts on the autohinter.
         props->setInt(PROP_EMBEDDED_STYLES, 1);
         props->setInt(PROP_EMBEDDED_FONTS, 1);
         lString8 mono = first_monospace_face();
@@ -2001,6 +2003,13 @@ int verso_cre_append_stylesheet(VersoCreDoc *doc, const char *css) {
 void verso_cre_set_shaping(VersoCreDoc *doc, int mode) {
     try {
         set_int(doc->view, PROP_FONT_KERNING, mode);
+    } catch (...) {
+    }
+}
+
+void verso_cre_set_hinting(VersoCreDoc *doc, int mode) {
+    try {
+        set_int(doc->view, PROP_FONT_HINTING, mode);
     } catch (...) {
     }
 }

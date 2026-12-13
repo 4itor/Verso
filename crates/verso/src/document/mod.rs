@@ -96,6 +96,19 @@ impl TextShaping {
     pub const ALL: [TextShaping; 3] = [TextShaping::Full, TextShaping::Light, TextShaping::FreeType];
 }
 
+/// How the engine hints glyphs to the pixel grid. Hinting never moves text
+/// (crengine hints up and down only and measures widths from the outlines), so
+/// a change only redraws and isn't part of the pre-layout key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontHinting {
+    /// FreeType's autohinter.
+    #[default]
+    Automatic,
+    /// The instructions in the font file, where it has them.
+    FontsOwn,
+}
+
 /// Effective shaping for a book: promotes `Light` to `Full` when the book's
 /// language (or title when untagged) uses a script that needs contextual
 /// shaping (joining, reordering, stacking: Arabic, Hebrew, Indic, Thai and

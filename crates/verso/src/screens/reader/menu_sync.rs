@@ -227,7 +227,15 @@ impl Reader {
     /// Pages are drawn at `contrast()` from now on, the one shown again.
     fn send_contrast(&mut self) {
         self.worker.send(Command::Contrast(self.contrast()));
-        // Every page cached or on its way has the old contrast.
+        self.draw_pages_again();
+    }
+    /// Pages are drawn in the saved hinting from now on, the one shown again.
+    fn send_hinting(&mut self) {
+        self.worker.send(Command::Hinting(self.settings.font_hinting));
+        self.draw_pages_again();
+    }
+    fn draw_pages_again(&mut self) {
+        // Every page cached or on its way has the old contrast or hinting.
         self.cache.reset(self.cache.generation);
         // A page asked for now would end the preview with a full layout: the
         // page is previewed again instead.
@@ -239,6 +247,10 @@ impl Reader {
         if !self.layout.busy() && self.pages > 0 {
             self.request_target();
         }
+    }
+    /// The hinting pages are drawn in: a PDF has none to choose.
+    pub(super) fn hinting(&self) -> crate::document::FontHinting {
+        if self.pdf.is_some() { Default::default() } else { self.settings.font_hinting }
     }
     /// The contrast pages are drawn with: the PDF view's, or the text settings'.
     pub(super) fn contrast(&self) -> i32 {
@@ -383,10 +395,15 @@ impl Reader {
                     needs_relayout = true;
                 }
             }
+            let hinting_changed = saved.font_hinting != self.settings.font_hinting;
+            self.settings.font_hinting = saved.font_hinting;
             if needs_relayout {
                 self.relayout();
             } else if contrast_only {
                 self.apply_contrast();
+            }
+            if hinting_changed && self.pdf.is_none() {
+                self.send_hinting();
             }
         }
         if self.settings.page_flash != saved.page_flash {

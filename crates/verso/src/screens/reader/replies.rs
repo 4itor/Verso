@@ -87,7 +87,7 @@ impl Reader {
                     self.target_part = page.part;
                 }
                 let dark_ok = page.dark == self.dark;
-                let current = page.contrast == self.contrast() && dark_ok;
+                let current = page.contrast == self.contrast() && page.hinting == self.hinting() && dark_ok;
                 if current {
                     self.cache.insert(page.clone(), (self.target, self.target_part));
                 }
@@ -296,10 +296,12 @@ impl Reader {
                     cx.redraw();
                 }
             }
-            // Drawn before a contrast or polarity change: only the page wanted now is drawn again.
+            // Drawn before a contrast, hinting or polarity change: only the page wanted now is drawn again.
             Reply::Page(page)
                 if page.generation == self.cache.generation
-                    && (page.contrast != self.contrast() || page.dark != self.dark) =>
+                    && (page.contrast != self.contrast()
+                        || page.hinting != self.hinting()
+                        || page.dark != self.dark) =>
             {
                 if self.is_target(&page)
                     && !self.pending_turn
@@ -449,14 +451,15 @@ impl Reader {
             if let Some(shown) = &self.shown
                 && (shown.annotation_revision != page.annotation_revision
                     || shown.contrast != page.contrast
+                    || shown.hinting != page.hinting
                     || shown.dark != page.dark)
             {
                 let polarity_changed = shown.dark != page.dark;
                 // Rendered again after a resolution: without highlights on
                 // either version, the pixels are the same.
                 let unmarked = |p: &Page| p.annotations.is_empty() && p.painted.is_empty();
-                let contrast_changed = shown.contrast != page.contrast;
-                let same = !polarity_changed && !contrast_changed && unmarked(shown) && unmarked(&page);
+                let restyled = shown.contrast != page.contrast || shown.hinting != page.hinting;
+                let same = !polarity_changed && !restyled && unmarked(shown) && unmarked(&page);
                 self.shown = Some(page);
                 if !same {
                     cx.redraw();

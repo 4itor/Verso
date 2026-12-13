@@ -213,6 +213,7 @@ unsafe extern "C" {
 
     pub fn verso_cre_new(width: c_int, height: c_int, dpi: c_int) -> *mut VersoCreDoc;
     pub fn verso_cre_set_shaping(doc: *mut VersoCreDoc, mode: c_int);
+    pub fn verso_cre_set_hinting(doc: *mut VersoCreDoc, mode: c_int);
     pub fn verso_cre_free(doc: *mut VersoCreDoc);
 
     pub fn verso_cre_set_stylesheet_file(doc: *mut VersoCreDoc, path: *const c_char) -> c_int;
@@ -927,6 +928,128 @@ mod tests {
             verso_cre_free(doc);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Literata page of generated paragraphs, laid out for a Paperwhite 2.
+    /// The hinting mode is the engine's, so it is set per call.
+    fn hinting_doc(hinting: Option<c_int>) -> *mut VersoCreDoc {
+        let words = ["river", "lantern", "harbour", "quietly", "morning", "stone", "letter", "window", "silver", "o"];
+        let mut html = String::from("<html><head><title>Hinting</title></head><body>");
+        for p in 0..60usize {
+            html.push_str("<p>");
+            for w in 0..(30 + p * 7 % 90) {
+                html.push_str(words[(w * 7 + p) % words.len()]);
+                html.push(' ');
+            }
+            html.push_str("</p>");
+        }
+        html.push_str("</body></html>");
+        let css =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/crengine/cr3gui/data/epub.css");
+        let ccss = CString::new(css.to_str().unwrap()).unwrap();
+        let (dir, name, lang, face) = (c"/tmp", c"hinting.xhtml", c"en", c"Literata");
+        unsafe {
+            let doc = verso_cre_new(758, 1024, 212);
+            assert!(!doc.is_null());
+            if let Some(mode) = hinting {
+                verso_cre_set_hinting(doc, mode);
+            }
+            assert_eq!(verso_cre_set_stylesheet_file(doc, ccss.as_ptr()), 0);
+            let typo = VersoCreTypography {
+                face: face.as_ptr(),
+                px: 29,
+                line_spacing: 100,
+                margin: 60,
+                top: 60,
+                bottom: 60,
+                alignment: 2,
+                publisher: 0,
+                weight: 400,
+                gamma_index: 15,
+                word_spacing: 100,
+                paragraphs: 0,
+                paragraph_spacing: 60,
+                hyphenate: 1,
+                book_styles: 1,
+                book_margins: 1,
+            };
+            assert_eq!(verso_cre_typography(doc, &typo), 0);
+            let rc = verso_cre_load_html(
+                doc,
+                html.as_ptr().cast(),
+                html.len() as c_int,
+                dir.as_ptr(),
+                name.as_ptr(),
+                lang.as_ptr(),
+            );
+            assert_eq!(rc, 0);
+            verso_cre_render(doc);
+            doc
+        }
+    }
+
+    /// Puts the engine's shared hinting mode back, even when a test fails.
+    struct AutohintAgain;
+    impl Drop for AutohintAgain {
+        fn drop(&mut self) {
+            unsafe {
+                let doc = hinting_doc(Some(2));
+                verso_cre_free(doc);
+            }
+        }
+    }
+
+    /// The reason a hinting change only redraws: crengine hints up and down
+    /// only and measures widths from the outlines, so no page starts elsewhere
+    /// (`hinting_check` runs the wider matrix: other fonts, shaping, weights).
+    #[test]
+    fn hinting_mode_moves_no_page_break() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let _reset = AutohintAgain;
+        let starts = |hinting| unsafe {
+            let doc = hinting_doc(Some(hinting));
+            let mut pos = vec![0 as c_char; 4096];
+            let starts: Vec<String> = (0..verso_cre_page_count(doc))
+                .map(|page| {
+                    verso_cre_go_to_page(doc, page);
+                    let mut info = VersoCrePageInfo::default();
+                    assert_eq!(verso_cre_page_info(doc, std::ptr::null(), pos.as_mut_ptr(), 4096, &mut info), 0);
+                    std::ffi::CStr::from_ptr(pos.as_ptr()).to_string_lossy().into_owned()
+                })
+                .collect();
+            verso_cre_free(doc);
+            starts
+        };
+        let (auto, own) = (starts(2), starts(1));
+        assert!(auto.len() > 5, "{} pages", auto.len());
+        assert_eq!(auto, own);
+    }
+
+    /// The mode is the font manager's, not the view's: a book opened later
+    /// keeps what the reader chose.
+    #[test]
+    fn hinting_mode_survives_the_next_doc() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let _reset = AutohintAgain;
+        let draw = |doc| unsafe {
+            let mut buf = vec![255u8; 758 * 1024];
+            verso_cre_go_to_page(doc, 1);
+            assert_eq!(verso_cre_draw(doc, buf.as_mut_ptr(), 758, 1024, 758, 0), 0);
+            buf
+        };
+        unsafe {
+            let first = hinting_doc(Some(1));
+            let own = draw(first);
+            verso_cre_free(first);
+            // Opened as the app opens a book: no hinting call of its own.
+            let next = hinting_doc(None);
+            assert!(draw(next) == own, "a new doc reset the hinting mode");
+            verso_cre_set_hinting(next, 2);
+            assert_ne!(draw(next), own, "the two modes draw alike");
+            verso_cre_free(next);
+        }
     }
 
     #[test]
