@@ -1,7 +1,7 @@
 //! `settings.json`: the user's settings, their defaults and the fixes
 //! applied when an older or hand-edited file is read.
 use super::{DarkPictures, DarkRefresh, Orientation, TapZones, TranslateProvider, read_to_edit};
-use crate::document::{TextShaping, Typography};
+use crate::document::{FontHinting, TextShaping, Typography};
 use crate::library::format::TextFiles;
 use crate::page_layout::{BarItem, PageLayout, PageNumbers};
 use crate::screens::top_drawer::Tile;
@@ -82,6 +82,8 @@ pub struct Settings {
     pub hostname: String,
     /// Settings → Advanced. Applies from the next book open.
     pub text_shaping: TextShaping,
+    /// Settings → Display. Redraws the open book; no new layout.
+    pub font_hinting: FontHinting,
     /// Settings → Advanced. Applies from the next book open.
     pub hanging_punctuation: bool,
     /// Check for updates when Verso starts or the Kindle wakes (at most every
@@ -298,6 +300,7 @@ impl Default for Settings {
             developer: false,
             hostname: verso_mdns::DEFAULT_LABEL.to_owned(),
             text_shaping: TextShaping::default(),
+            font_hinting: FontHinting::default(),
             hanging_punctuation: true,
             check_updates: true,
             folder_preview: FolderPreview::default(),
@@ -938,6 +941,7 @@ mod tests {
             "progress_sync",
             "language",
             "hostname",
+            "font_hinting",
             "page_numbers",
             "page_chars",
             "footer",
@@ -985,6 +989,7 @@ mod tests {
                 "developer",
                 "hostname",
                 "text_shaping",
+                "font_hinting",
                 "hanging_punctuation",
                 "check_updates",
                 "folder_preview",
@@ -1392,13 +1397,17 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn text_shaping_defaults_to_light_and_round_trips() -> Result<()> {
+    fn text_shaping_and_font_hinting_default_and_round_trip() -> Result<()> {
         let mut settings: Settings = serde_json::from_str(r#"{"footer":true}"#)?;
         assert_eq!(settings.text_shaping, TextShaping::Light, "existing settings switch to light");
+        assert_eq!(settings.font_hinting, FontHinting::Automatic, "settings saved before it read as automatic");
         settings.text_shaping = TextShaping::FreeType;
+        settings.font_hinting = FontHinting::FontsOwn;
         let json = serde_json::to_string(&settings)?;
         assert!(json.contains(r#""text_shaping":"freetype""#), "{json}");
-        assert_eq!(serde_json::from_str::<Settings>(&json)?.text_shaping, TextShaping::FreeType);
+        assert!(json.contains(r#""font_hinting":"fonts_own""#), "{json}");
+        let back = serde_json::from_str::<Settings>(&json)?;
+        assert_eq!((back.text_shaping, back.font_hinting), (TextShaping::FreeType, FontHinting::FontsOwn));
         let full: Settings = serde_json::from_str(r#"{"text_shaping":"full"}"#)?;
         assert_eq!(full.text_shaping, TextShaping::Full);
         Ok(())

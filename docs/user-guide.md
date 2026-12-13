@@ -483,6 +483,11 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   and the periodic full refresh, don't animate. In dark mode, some Kindles play
   the animation and others, such as the Paperwhite 6, turn the page without
   it. The Colorsoft never animates dark pages.
+- **Font’s own hinting** (**Settings → Display**, off by default): when on,
+  letters use the hints the font carries, as its designer drew them, which
+  some readers find sharper. Off, Verso adjusts letters to the pixel grid
+  itself. It takes effect at once and never changes where lines and pages
+  break. PDFs and comics are drawn as they are and don't change.
 - **Bookmark corner:** tapping the top-right corner adds or removes a bookmark
   on the page. You can turn this off in **Settings → Reading → Tap zones**.
 - **Reading mark:** long-press the left or right page margin beside a line to

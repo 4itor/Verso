@@ -1,7 +1,8 @@
 //! Settings → Display: orientation (the rotation picker, and Auto-rotate's
 //! four modes on Kindles with a motion sensor), the link to Full refresh, Page turn animation
-//! (on Kindles whose display can), and the Interface
+//! (on Kindles whose display can), Font's own hinting, and the Interface
 //! (font, Dark mode, Top Drawer) and Sleep screen pages.
+use crate::document::FontHinting;
 use crate::geom::{Point, Rect};
 use crate::gfx::{HAlign, TextRenderer};
 use crate::i18n::{self, L10n};
@@ -107,6 +108,11 @@ impl Page for DisplayPage {
                     .keywords(l10n.keywords("display-kw-animation")),
             );
         }
+        refresh.push(
+            Row::switch("hinting", l10n.t("display-hinting"), s.font_hinting == FontHinting::FontsOwn)
+                .note(l10n.t("display-hinting-note"))
+                .keywords(l10n.keywords("display-kw-hinting")),
+        );
         vec![
             Section::new(orientation),
             Section::new(refresh),
@@ -122,6 +128,11 @@ impl Page for DisplayPage {
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
         let store = &self.env.store;
         match (id, event) {
+            ("hinting", RowEvent::Switch(on)) => {
+                save(store, cx, "settings-what-font-hinting", |s| {
+                    s.font_hinting = if on { FontHinting::FontsOwn } else { FontHinting::Automatic }
+                });
+            }
             ("page_animation", RowEvent::Switch(on)) => {
                 save(store, cx, "settings-what-page-animation", |s| s.page_animation = on);
             }

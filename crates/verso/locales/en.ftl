@@ -910,6 +910,7 @@ settings-what-text = text settings
 settings-what-text-files = text files
 settings-what-prelayout = background prelayout
 settings-what-text-shaping = text shaping
+settings-what-font-hinting = font hinting
 settings-what-update-checks = update checks
 
 ## Settings: About
@@ -1035,6 +1036,9 @@ refresh-summary-screens =
     }
 display-page-animation = Page turn animation
 display-page-animation-note = A swipe across the page as it turns.
+display-hinting = Font’s own hinting
+display-hinting-note = Draws letters with the hinting their designer built into the font.
+display-kw-hinting = sharp, crisp, pixels, grid, glyphs
 display-kw-orientation = rotate, landscape, portrait
 display-kw-auto-rotate = sensor, orientation, portrait, landscape, lock
 display-kw-flash = ghosting, flash

@@ -564,8 +564,8 @@ mod tests {
         let index = index(&t, SCREEN, &env(&store));
         let names = |query| find(&index, query).into_iter().map(|i| index[i].name.as_str()).collect::<Vec<_>>();
         assert_eq!(names("night"), ["Dark mode", "Use dark mode"]);
-        // "font" is in Interface font's title, a keyword of Text.
-        assert_eq!(names("font")[..2], ["Interface font", "Text"]);
+        // "font" is in two titles, then a keyword of Text.
+        assert_eq!(names("font")[..3], ["Font’s own hinting", "Interface font", "Text"]);
         assert_eq!(names("ui")[0], "Interface font");
         assert_eq!(names("interface")[..2], ["Interface", "Interface font"]);
         assert!(names("typeface").contains(&"Interface font"));
