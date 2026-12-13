@@ -1103,7 +1103,7 @@ help-kw-guide = manual, guía, instrucciones
 help-run-setup = Ejecutar configuración inicial
 help-run-setup-note = Repite las páginas iniciales: carpetas, paso de página, diseño y KOReader.
 help-create-report-note = Archivo de texto con versión, ajustes y registro reciente para reportar fallos. Omite nombres de libros.
-help-kw-setup = primera vez, bienvenida
+help-kw-setup = primera vez, bienvenido
 help-kw-report = fallo, registro, comentarios, soporte
 # The user guide's title in the reader. The guide is in English, so this one is never translated.
 user-guide-title = Verso User Guide
@@ -1841,7 +1841,7 @@ online-err-wifi-off = Enciéndelo en el panel superior o en ajustes del { $devic
 
 ## Setup, Wi-Fi Transfer, Downloads & Get Dictionaries (#20)
 
-setup-page-welcome = Bienvenida
+setup-page-welcome = Bienvenido
 setup-page-library = Biblioteca
 setup-page-turning = Paso de página
 setup-page-layout = Tu página
