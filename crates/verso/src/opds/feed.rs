@@ -5,6 +5,7 @@
 //! fields the same way.
 use super::opensearch::Template;
 use crate::library::format::BookFormat;
+use std::path::Path;
 
 /// How an acquisition link may be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +260,94 @@ pub(crate) fn is_kepub_mime(mime: &str) -> bool {
     mime.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/kepub+zip")
 }
 
+/// The format a href's extension denotes, for an `octet-stream` or
+/// missing type. The query and fragment don't count; `book.new.epub`
+/// is EPUB, `book.epub` covered server-side stays the server's word.
+pub(crate) fn format_from_href(href: &str) -> Option<BookFormat> {
+    let path = href.split(['?', '#']).next().unwrap_or(href);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // Percent-decode with the real decoder: an encoded dot (`%2E`) is
+    // still an extension separator, and decoding byte-wise would
+    // mangle anything non-ASCII on the way through.
+    let decoded = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+    BookFormat::from_path(Path::new(&*decoded))
+}
+
+/// The format and access an acquisition link's outer type decides,
+/// shared by both parsers: `mime` is the outer type alone (an Atom
+/// link's `type`, an OPDS 2 link's `type` when it names a MIME or
+/// else its first `indirectAcquisition` entry's), `has_indirect`
+/// whether an `indirectAcquisition` wraps the link, and `access`
+/// what the kind terms named. MIME parameters never change the
+/// format. A missing or `octet-stream` outer type lets the href's
+/// extension decide the format; any other outer type decides it
+/// alone, so an explicit non-book outer type (`.acsm`) is never
+/// given a book's format from an inner type or the href. Under an
+/// `indirectAcquisition` an explicit outer type that is
+/// `octet-stream` or no readable format is rejected outright
+/// (`Access::Other`, never downloadable whatever the inner types
+/// are); a missing outer type is not rejected, and an unwrapped
+/// explicit type keeps `access` (a non-book format still makes it
+/// undownloadable). The inner types themselves are never consulted.
+pub(crate) fn acquisition_outer(
+    mime: &str,
+    href: &str,
+    has_indirect: bool,
+    access: Access,
+) -> (Option<BookFormat>, Access) {
+    let mime = mime.split(';').next().unwrap_or_default().trim();
+    let octet_stream = mime.eq_ignore_ascii_case("application/octet-stream");
+    let format = if mime.is_empty() || octet_stream { format_from_href(href) } else { format_for_mime(mime) };
+    let rejected = has_indirect && !mime.is_empty() && (octet_stream || format.is_none());
+    (format, if rejected { Access::Other } else { access })
+}
+
+/// One entry's acquisitions while a parser collects them: kepub
+/// demotion and its URL-retention refund, shared by both parsers so
+/// a plain EPUB displaces kepubs seen before it and a kepub after a
+/// plain EPUB is dropped. `retained` is the walker's retained-URL
+/// counter: [`Self::push`] refunds the hrefs it demotes away, and
+/// returns whether it kept the candidate, so the caller charges
+/// only kept hrefs.
+#[derive(Default)]
+pub(crate) struct AcquisitionList {
+    items: Vec<Acquisition>,
+    has_plain_epub: bool,
+}
+
+impl AcquisitionList {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Collects `candidate`, demoting kepubs as above. `kepub` is
+    /// whether the candidate's outer type is a kepub type.
+    pub(crate) fn push(&mut self, candidate: Acquisition, kepub: bool, retained: &mut usize) -> bool {
+        if candidate.format == Some(BookFormat::Epub) {
+            if kepub && self.has_plain_epub {
+                return false;
+            }
+            if !kepub && !self.has_plain_epub {
+                // Until the first plain EPUB, all EPUBs collected are kepubs.
+                self.has_plain_epub = true;
+                self.items.retain(|a| {
+                    if a.format == Some(BookFormat::Epub) {
+                        *retained -= a.href.len();
+                        return false;
+                    }
+                    true
+                });
+            }
+        }
+        self.items.push(candidate);
+        true
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<Acquisition> {
+        self.items
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +474,42 @@ mod tests {
         assert!(acquisition(Some(BookFormat::Epub), Access::Sample).downloadable());
         assert!(!acquisition(Some(BookFormat::Epub), Access::Other).downloadable());
         assert!(!acquisition(None, Access::Free).downloadable());
+    }
+
+    #[test]
+    fn acquisition_list_demotes_kepubs_and_refunds_their_urls() {
+        let acq = |href: &str, format| Acquisition {
+            href: href.to_owned(),
+            format,
+            length: None,
+            access: Access::Free,
+            title: None,
+        };
+        let epub = Some(BookFormat::Epub);
+        // A kepub before any plain EPUB is kept (and charged); the
+        // first plain EPUB demotes it away and refunds its bytes;
+        // a kepub after that is dropped uncharged.
+        let mut list = AcquisitionList::default();
+        let mut retained = 0usize;
+        assert!(list.push(acq("http://x/a.kepub.epub", epub), true, &mut retained));
+        retained += "http://x/a.kepub.epub".len();
+        assert!(list.push(acq("http://x/a.epub", epub), false, &mut retained));
+        retained += "http://x/a.epub".len();
+        assert_eq!(retained, "http://x/a.epub".len());
+        assert!(!list.push(acq("http://x/b.kepub.epub", epub), true, &mut retained));
+        assert_eq!(retained, "http://x/a.epub".len());
+        let kept = list.into_vec();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].href, "http://x/a.epub");
+        // A kepub alone stays, and non-EPUB files are never demoted.
+        let mut list = AcquisitionList::default();
+        let mut retained = 0usize;
+        assert!(list.push(acq("http://x/a.kepub.epub", epub), true, &mut retained));
+        retained += "http://x/a.kepub.epub".len();
+        assert!(list.push(acq("http://x/a.pdf", Some(BookFormat::Pdf)), false, &mut retained));
+        retained += "http://x/a.pdf".len();
+        assert!(list.push(acq("http://x/a.epub", epub), false, &mut retained));
+        let kept: Vec<_> = list.into_vec().into_iter().map(|a| a.href).collect();
+        assert_eq!(kept, ["http://x/a.pdf", "http://x/a.epub"]);
     }
 }
