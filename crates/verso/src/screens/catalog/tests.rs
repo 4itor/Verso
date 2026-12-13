@@ -1,8 +1,13 @@
+use super::sheet::format_buttons;
+use super::worker::COVER_LIMIT;
 use super::*;
+use crate::library::format::BookFormat;
 use crate::net::tests::{Reply as Http, Request, Server};
+use crate::opds::downloads::Step;
 use crate::opds::downloads::{Downloads as DlService, Status as DlStatus};
 use crate::platform::wifi::tests::FakeRadio;
 use crate::platform::wifi::{Keeper, Radio as _};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const SCREEN: Rect = Rect { x: 0, y: 0, w: 1272, h: 1696 };
@@ -153,6 +158,28 @@ fn tap(page: &mut Catalog, t: &Theme, rect: Rect) -> Action {
     };
     page.on_gesture(Gesture::Down(rect.center()), &mut e);
     page.on_gesture(Gesture::Tap(rect.center()), &mut e)
+}
+
+/// One gesture through `on_gesture`, reporting whether it asked for a redraw.
+fn redraws(page: &mut Catalog, t: &Theme, g: Gesture) -> bool {
+    let mut toast = None;
+    let mut forced = Vec::new();
+    let mut redraw = false;
+    let mut swipe = None;
+    let mut e = EventCx {
+        theme: t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: Instant::now(),
+        toast: &mut toast,
+        forced: &mut forced,
+        needs_redraw: &mut redraw,
+        swipe: &mut swipe,
+        battery: None,
+        dark: false,
+    };
+    page.on_gesture(g, &mut e);
+    redraw
 }
 
 fn swipe(page: &mut Catalog, t: &Theme, dir: Direction) -> Action {
@@ -376,6 +403,53 @@ fn the_local_pager_pages_entries_without_a_fetch_and_falls_through_to_next() {
     assert_eq!(page.top.title, "Two");
 }
 
+/// Paging a feed locally and re-laying-out the page do not rebuild its
+/// rows (no re-stripping of the section summaries' HTML): rows rebuild
+/// when the feed changes, not when geometry does.
+#[test]
+fn paging_and_relayout_do_not_rebuild_feed_rows() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        if req.path == "/page2" {
+            return Http::Ok(feed_xml(&base, "Two", None, Some("/feed"), false));
+        }
+        let mut xml = format!(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Long</title><id>urn:long</id><updated>2026-01-01T00:00:00Z</updated><link rel="next" type="application/atom+xml" href="{base}/page2"/><entry><title>Section</title><id>s1</id><updated>2026-01-01T00:00:00Z</updated><summary type="html">&lt;p&gt;Two &lt;b&gt;books&lt;/b&gt; here&lt;/p&gt;</summary><link rel="subsection" type="application/atom+xml" href="{base}/section"/></entry>"#
+        );
+        for i in 0..40 {
+            xml.push_str(&format!(
+                r#"<entry><title>Book {i}</title><id>b{i}</id><author><name>A</name></author><updated>2026-01-01T00:00:00Z</updated><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="{base}/b{i}.epub"/></entry>"#
+            ));
+        }
+        xml.push_str("</feed>");
+        Http::Ok(xml.into_bytes())
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert_eq!(page.list.rows[0].sub.as_deref(), Some("Two books here"), "the section summary's HTML is stripped");
+    let baseline = page.row_rebuilds;
+
+    // Local paging and relayouts of the same feed rebuild nothing.
+    swipe(&mut page, &t, Direction::Left);
+    assert_eq!(page.list.page, 1);
+    page.place(&t);
+    page.place(&t);
+    assert_eq!(page.row_rebuilds, baseline, "same feed, new geometry: no row rebuild");
+    assert_eq!(page.list.rows[0].sub.as_deref(), Some("Two books here"));
+
+    // A different feed rebuilds (the counter is not vacuous).
+    let last = page.list.paging().pages() - 1;
+    page.list.page = last;
+    page.pager.page = last;
+    swipe(&mut page, &t, Direction::Left);
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Two");
+    assert!(page.row_rebuilds > baseline, "a new feed rebuilds its rows");
+}
+
 /// Search builds its URL from the template and pushes it; 🔍 is hidden
 /// without a template (and when a description yields none).
 #[test]
@@ -398,10 +472,10 @@ fn search_builds_its_url_and_the_glass_is_hidden_without_a_template() {
     // 🔍 opens the keyboard; typing and Done submit the built URL.
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
-    assert!(page.searching.is_some(), "the keyboard opens");
+    assert!(page.search_state.is_searching(), "the keyboard opens");
     assert!(page.list.row_rect(0).y >= t.top_bar + t.mm(2.0) + t.target, "the first row clears the search field");
     {
-        let search = page.searching.as_mut().unwrap();
+        let search = page.search_state.search_box_mut().unwrap();
         search.field.edit(&TextInput::Insert("dune & more".into()));
     }
     page.submit_search(&t);
@@ -442,7 +516,8 @@ fn search_builds_its_url_and_the_glass_is_hidden_without_a_template() {
     tap(&mut page, &t, glass);
     settle(&mut page, &t);
     assert!(!page.searchable(), "an unusable description hides 🔍");
-    assert!(page.searching.is_none());
+    assert!(matches!(page.search_state, SearchState::Idle), "and search is idle, not awaiting");
+    assert!(!page.search_state.is_searching());
 
     // No template at all: 🔍 hidden.
     let server3 = Server::answering(|req| {
@@ -455,6 +530,46 @@ fn search_builds_its_url_and_the_glass_is_hidden_without_a_template() {
     settle(&mut page, &t);
     assert!(!page.searchable());
     assert!(!page.search_button.enabled);
+}
+
+/// Tapping 🔍 with only a description to fetch awaits it, and a usable
+/// template landing opens the keyboard that was asked for.
+#[test]
+fn a_usable_description_landing_opens_the_asked_for_keyboard() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        match req.path.as_str() {
+            "/osd" => Http::Ok(
+                format!(
+                    r#"<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><ShortName>S</ShortName><Description>d</Description><Url type="application/atom+xml" template="{base}/search?q={{searchTerms}}"/></OpenSearchDescription>"#
+                )
+                .into_bytes(),
+            ),
+            p if p.starts_with("/search") => Http::Ok(feed_xml(&base, "Hits", None, None, false)),
+            _ => {
+                let mut xml = String::from_utf8(feed_xml(&base, "Desc", None, None, false)).unwrap();
+                xml = xml.replace(
+                    "</feed>",
+                    &format!("<link rel=\"search\" type=\"application/opensearchdescription+xml\" href=\"{base}/osd\"/></feed>"),
+                );
+                Http::Ok(xml.into_bytes())
+            }
+        }
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    assert!(page.searchable(), "a description still to fetch shows 🔍");
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(matches!(page.search_state, SearchState::Awaiting(_)), "tapping 🔍 awaits the description");
+    settle(&mut page, &t);
+    assert!(page.search_state.is_searching(), "the keyboard opens when the template lands");
+    let search = page.search_state.search_box().unwrap();
+    assert!(search.keyboard.visible && search.field.focused, "the asked-for keyboard is up and focused");
+    assert!(!page.busy(), "searching is not a fetch in flight");
 }
 
 /// Wi-Fi off in manual mode requests nothing: the page shows lookup's
@@ -1163,7 +1278,7 @@ fn downloading_a_sample_still_offers_the_full_book() {
         DlStatus { working: Some((key.clone(), Step::Downloading { done: 1, total: 2 })), ..Default::default() };
     let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &status, None, false, l10n);
     sheet.pending_acquisition = Some(1);
-    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, true), &status, &t, l10n);
+    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, true), &t, l10n);
     assert_eq!(sheet.state, BookState::Working(Step::Downloading { done: 1, total: 2 }, true));
     let offered: Vec<usize> = sheet.format_buttons.iter().map(|(_, a)| *a).collect();
     assert_eq!(offered, [0], "*Download EPUB* stays offered while its sample downloads");
@@ -1171,7 +1286,7 @@ fn downloading_a_sample_still_offers_the_full_book() {
     // A full download in flight: no format buttons, *Cancel* instead.
     let mut sheet = BookSheet::new(&t, SCREEN, &entry, "home", &status, None, false, l10n);
     sheet.pending_acquisition = Some(0);
-    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, false), &status, &t, l10n);
+    sheet.set_state(BookState::Working(Step::Downloading { done: 1, total: 2 }, false), &t, l10n);
     assert!(sheet.format_buttons.is_empty(), "a full download hides the format buttons");
     assert!(sheet.state.busy_full(), "and reads busy-full (progress with *Cancel*)");
 }
@@ -1225,7 +1340,7 @@ fn many_formats_page_within_a_small_screen() {
     let mut sheet = BookSheet::new(&t, small, &entry, "home", &DlStatus::default(), None, false, l10n);
     sheet.place(&t, l10n);
     let content = sheet.sheet.content(&t);
-    assert!(sheet.buttons_paged, "seven buttons page on a small screen");
+    assert!(sheet.pager_row.is_some(), "seven buttons page on a small screen");
     assert!(sheet.buttons_rect.y >= content.y, "the column starts inside the sheet, not above it");
     assert!(sheet.note_rect.y >= content.y, "the note stands inside the sheet");
     assert!(sheet.text_rect.h >= t.row, "the text keeps a strip");
@@ -1340,6 +1455,73 @@ fn a_missing_summary_never_shows_loading() {
     );
 }
 
+/// A finger move redraws only when it changes what's pressed: a move
+/// with nothing held redraws nothing, the move after a press redraws,
+/// a second move changes nothing — over the rows, with the search
+/// keyboard up, and with the book sheet open.
+#[test]
+fn moves_redraw_only_when_pressed_state_changes() {
+    use crate::geom::Point;
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        Http::Ok(feed_xml(&base, "Root", None, None, true))
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+    let back_p = back_rect(&t).center();
+
+    // Over the rows: the back arrow carries the press.
+    assert!(!redraws(&mut page, &t, Gesture::Move(back_p)), "rows: a move with nothing held");
+    assert!(redraws(&mut page, &t, Gesture::Down(back_p)), "rows: pressing redraws");
+    assert!(redraws(&mut page, &t, Gesture::Move(back_p)), "rows: the move lifting the press");
+    assert!(!redraws(&mut page, &t, Gesture::Move(back_p)), "rows: a second move changes nothing");
+    assert!(redraws(&mut page, &t, Gesture::Cancel(back_p)), "rows: cancel redraws (not a move)");
+
+    // With the search keyboard up: the back arrow still carries it.
+    let glass = page.search_button.rect();
+    tap(&mut page, &t, glass);
+    assert!(page.search_state.is_searching());
+    assert!(!redraws(&mut page, &t, Gesture::Move(back_p)), "search: a move with nothing held");
+    assert!(redraws(&mut page, &t, Gesture::Down(back_p)), "search: pressing redraws");
+    assert!(redraws(&mut page, &t, Gesture::Move(back_p)), "search: the move lifting the press");
+    assert!(!redraws(&mut page, &t, Gesture::Move(back_p)), "search: a second move changes nothing");
+    assert!(redraws(&mut page, &t, Gesture::Cancel(back_p)));
+    {
+        let mut toast = None;
+        let mut forced = Vec::new();
+        let mut redraw = false;
+        let mut swipe = None;
+        let mut e = EventCx {
+            theme: &t,
+            screen: SCREEN,
+            l10n: crate::i18n::L10n::default(),
+            now: Instant::now(),
+            toast: &mut toast,
+            forced: &mut forced,
+            needs_redraw: &mut redraw,
+            swipe: &mut swipe,
+            battery: None,
+            dark: false,
+        };
+        assert!(page.on_text_input(&TextInput::Dismiss, &mut e));
+    }
+    assert!(!page.search_state.is_searching());
+
+    // With the book sheet open: its first format button carries it.
+    let row = page.list.row_rect(1);
+    tap(&mut page, &t, row);
+    assert!(page.sheet.is_some(), "the book sheet opens");
+    let button_p = page.sheet.as_ref().unwrap().format_buttons[0].0.rect().center();
+    assert!(button_p != Point::new(0, 0));
+    assert!(!redraws(&mut page, &t, Gesture::Move(button_p)), "sheet: a move with nothing held");
+    assert!(redraws(&mut page, &t, Gesture::Down(button_p)), "sheet: pressing redraws");
+    assert!(redraws(&mut page, &t, Gesture::Move(button_p)), "sheet: the move lifting the press");
+    assert!(!redraws(&mut page, &t, Gesture::Move(button_p)), "sheet: a second move changes nothing");
+}
+
 /// A real gesture on the search keyboard does not submit on Down:
 /// `Some(None)` (a press in flight) is consumed in place, the armed key
 /// survives the gesture (no relayout clears it), and a completed tap
@@ -1360,8 +1542,8 @@ fn a_keyboard_down_does_not_submit_and_the_press_survives() {
     settle(&mut page, &t);
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
-    assert!(page.searching.is_some(), "the keyboard opens");
-    let kb = page.searching.as_ref().unwrap().keyboard.rect();
+    assert!(page.search_state.is_searching(), "the keyboard opens");
+    let kb = page.search_state.search_box().unwrap().keyboard.rect();
     assert!(kb.w > 0 && kb.h > 0, "keyboard placed");
     // Down on a key: still searching, nothing typed yet, no feed fetched.
     let q = crate::geom::Point::new(kb.x + kb.w / 10, kb.y + kb.h / 8);
@@ -1383,13 +1565,16 @@ fn a_keyboard_down_does_not_submit_and_the_press_survives() {
     };
     let asked = server.paths().len();
     page.on_gesture(Gesture::Down(q), &mut e);
-    assert!(page.searching.is_some(), "Down on a key does not submit or close search");
+    assert!(page.search_state.is_searching(), "Down on a key does not submit or close search");
     assert_eq!(server.paths().len(), asked, "Down fetches nothing");
-    assert!(page.searching.as_ref().unwrap().keyboard.visual_state().4.is_some(), "the key press is armed after Down");
+    assert!(
+        page.search_state.search_box().unwrap().keyboard.visual_state().4.is_some(),
+        "the key press is armed after Down"
+    );
     // Completing the tap types the letter; still no submit.
     page.on_gesture(Gesture::Tap(q), &mut e);
-    assert!(page.searching.is_some(), "a letter tap does not submit");
-    assert!(!page.searching.as_ref().unwrap().field.value().is_empty(), "the letter was typed");
+    assert!(page.search_state.is_searching(), "a letter tap does not submit");
+    assert!(!page.search_state.search_box().unwrap().field.value().is_empty(), "the letter was typed");
     assert_eq!(server.paths().len(), asked, "typing fetches nothing");
 }
 
@@ -1408,22 +1593,22 @@ fn back_while_searching_cancels_without_submitting() {
     settle(&mut page, &t);
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
-    assert!(page.searching.is_some());
+    assert!(page.search_state.is_searching());
     {
-        let search = page.searching.as_mut().unwrap();
+        let search = page.search_state.search_box_mut().unwrap();
         search.field.edit(&TextInput::Insert("dune".into()));
     }
     let asked = server.paths().len();
     tap(&mut page, &t, back_rect(&t));
     settle(&mut page, &t);
-    assert!(page.searching.is_none(), "Back closes search");
+    assert!(!page.search_state.is_searching(), "Back closes search");
     assert_eq!(page.stack.len(), 1, "Back from search does not pop the feed");
     assert_eq!(server.paths().len(), asked, "Back from search submits nothing");
 
     // Hardware Dismiss also cancels without submitting.
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
-    assert!(page.searching.is_some());
+    assert!(page.search_state.is_searching());
     let mut toast = None;
     let mut forced = Vec::new();
     let mut redraw = false;
@@ -1441,7 +1626,7 @@ fn back_while_searching_cancels_without_submitting() {
         dark: false,
     };
     assert!(page.on_text_input(&TextInput::Dismiss, &mut e));
-    assert!(page.searching.is_none(), "Dismiss closes search");
+    assert!(!page.search_state.is_searching(), "Dismiss closes search");
     assert_eq!(server.paths().len(), asked, "Dismiss submits nothing");
 }
 
@@ -1501,9 +1686,9 @@ fn back_after_a_refetch_and_search_restore_the_list_page() {
     page.pager.page = 1;
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
-    assert!(page.searching.is_some());
+    assert!(page.search_state.is_searching());
     {
-        let search = page.searching.as_mut().unwrap();
+        let search = page.search_state.search_box_mut().unwrap();
         search.field.edit(&TextInput::Insert("dune".into()));
     }
     page.submit_search(&t);
@@ -1609,7 +1794,8 @@ fn the_server_counter_needs_a_start_index() {
 }
 
 /// A failed OpenSearch description fetch shows its note with *Try again*
-/// instead of silently hiding 🔍, and retrying asks again.
+/// instead of silently hiding 🔍; retrying asks again, and when the
+/// retry lands usable the keyboard the reader asked for opens.
 #[test]
 fn a_failed_description_fetch_shows_a_retry() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1619,8 +1805,16 @@ fn a_failed_description_fetch_shows_a_retry() {
         let base = base_of(req);
         match req.path.as_str() {
             "/osd" => {
-                hits.fetch_add(1, Ordering::SeqCst);
-                Http::Status(500)
+                if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Http::Status(500)
+                } else {
+                    Http::Ok(
+                        format!(
+                            r#"<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><ShortName>S</ShortName><Description>d</Description><Url type="application/atom+xml" template="{base}/search?q={{searchTerms}}"/></OpenSearchDescription>"#
+                        )
+                        .into_bytes(),
+                    )
+                }
             }
             _ => {
                 let xml = include_str!("../../../tests/fixtures/opds/gutenberg-search.opds.xml")
@@ -1638,7 +1832,7 @@ fn a_failed_description_fetch_shows_a_retry() {
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
     settle(&mut page, &t);
-    assert!(page.search_failed.is_some(), "the failure is kept for the note");
+    assert!(matches!(page.search_state, SearchState::Failed(_)), "the failure is kept for the note");
     assert!(page.searchable(), "🔍 stays while the note offers retry");
     let retry = page.search_retry_button.rect();
     assert!(page.pager.visible());
@@ -1646,8 +1840,11 @@ fn a_failed_description_fetch_shows_a_retry() {
     assert!(retry.bottom() <= page.pager.rect().y);
     assert!(page.pager.rect().bottom() <= page.next_button.rect().y);
     tap(&mut page, &t, retry);
+    assert!(matches!(page.search_state, SearchState::Awaiting(_)), "retrying awaits the description again");
     settle(&mut page, &t);
     assert!(osd_hits.load(Ordering::SeqCst) >= 2, "retry asks for the description again");
+    assert!(page.search_state.is_searching(), "a usable retry landing opens the keyboard");
+    assert!(page.search_state.search_box().unwrap().keyboard.visible);
 }
 
 /// The stack budget counts a feed's actual storage (vector capacities),
