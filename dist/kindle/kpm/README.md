@@ -46,7 +46,9 @@ against the repository's own, so the file must sit beside the `.kpkg`.
 
 `.github/workflows/updates-mirror.yml` uploads it, uncached, to
 `https://updates.verso-reader.app/kpm.json` after the archives. Users add it
-once and install by name:
+once and install by name, from kTerm or SSH (the search bar's `;kpm`
+silently drops arguments containing `.` or `:`, so it can't add the
+repository; `;kpm install verso` and `;kpm launch verso` work there):
 
 ```sh
 kpm add-repo https://updates.verso-reader.app/kpm.json

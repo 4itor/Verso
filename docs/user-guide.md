@@ -38,31 +38,30 @@ KUAL: **5.16.2.1.1** on the Paperwhite 3, Basic 2, Oasis 1 and Oasis 2,
 
 - **KPM:** use this on 5.19.4 and later if `.sh` items don't show up in your
   library, or if you prefer a package manager. It installs Verso over Wi-Fi,
-  with no computer. Connect the Kindle to Wi-Fi, then type these two commands
-  in the Kindle's search bar, one at a time:
-
-  ```
-  ;kpm add-repo https://updates.verso-reader.app/kpm.json
-  ;kpm install verso
-  ```
-
-  Over SSH or in kterm, leave out the `;`. You only need to add the
-  repository once. Start Verso with `;kpm launch verso`.
-- **KPM without Wi-Fi:** download the `.kpkg` file from the release, such as
-  `verso-0.5.1.kpkg`. Copy it over USB to the top folder of the Kindle drive,
-  next to the `documents` folder, not inside it. Keep its name exactly as it
-  is; some browsers add `.gz` or `.tar` to it, so remove anything added. Eject
-  the Kindle and type the command with the real file name in the search bar,
-  for example `;kpm install file:///mnt/us/verso-0.5.1.kpkg`. If the name or
-  folder is wrong, KPM returns to the library without a message.
+  with no computer. The Kindle's search bar silently drops any command with a
+  `.` or `:` in it, so you add Verso's repository from kTerm, a terminal app.
+  Connect the Kindle to Wi-Fi. Type `;kpm install kterm` in the search bar,
+  and then `;kpm launch kterm` to open kTerm. In kTerm, type
+  `/var/local/kmc/bin/kpm add-repo https://updates.verso-reader.app/kpm.json`
+  and then `/var/local/kmc/bin/kpm install verso`. Close kTerm and start Verso
+  with `;kpm launch verso` in the search bar. You only need to add the
+  repository once. Over SSH, run the same two commands. If KPM reports a
+  permission or database error, run each one as
+  `/var/local/kmc/bin/su -c "<command>"` instead.
+- **KPM without Wi-Fi:** this needs kTerm already installed, or SSH. Download
+  the `.kpkg` file from the release, such as `verso-0.5.1.kpkg`. Copy it over
+  USB to the top folder of the Kindle drive, next to the `documents` folder,
+  not inside it. Keep its name exactly as it is; some browsers add `.gz` or
+  `.tar` to it, so remove anything added. Eject the Kindle, open kTerm and run
+  the command with the real file name, for example
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.5.1.kpkg`.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
 computer over MTP instead of as a USB drive. On these, Windows may copy the
 `verso` folder as a single file named `verso` instead of a folder. It may
 also hang when deleting or replacing files in the `documents` folder. If this
-happens, install with KPM instead: over Wi-Fi you copy nothing, and without
-Wi-Fi you copy only one file, the `.kpkg`.
+happens, install with KPM over Wi-Fi instead, which copies nothing.
 
 While Verso runs, its launcher pauses Amazon's interface in the background.
 When you exit Verso, or if it crashes, you always return to Amazon's home

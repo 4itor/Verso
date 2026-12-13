@@ -214,6 +214,10 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   `sleep/` and `reports/`). `kpm install` takes a package ID or a `file://`
   path, never an `https://` URL, so releases also ship `kpm.json`, a
   repository whose relative artifact URL resolves beside it on the mirror.
+  Search-bar `;` commands pass through Amazon's `scriptExecutor`, which
+  (reported, not measured) silently refuses arguments outside
+  `[A-Za-z0-9/_ -]`, so `add-repo <url>` and `file://` installs need kTerm
+  (`;kpm install kterm`) or SSH.
 
 ---
 
