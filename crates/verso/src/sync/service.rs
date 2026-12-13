@@ -799,7 +799,7 @@ impl Worker {
                 let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
                     Ok(_hold) => {
-                        log::info!("sync: sync now: {}", config.login().log_label());
+                        log::info!("sync: sync now: {}", config.login().log_label(&self.state.device_id));
                         self.backfill(&config);
                         self.sync_now(&config, open.as_ref())
                     }
@@ -811,7 +811,7 @@ impl Worker {
                 let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
                     Ok(_hold) => {
-                        log::info!("sync: test connection: {}", config.login().log_label());
+                        log::info!("sync: test connection: {}", config.login().log_label(&self.state.device_id));
                         self.server(&config).check()
                     }
                 };

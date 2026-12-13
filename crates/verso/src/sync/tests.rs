@@ -417,13 +417,17 @@ fn login_log_label_hides_the_login_and_tells_logins_apart() -> anyhow::Result<()
         key: "k".into(),
         ..Config::default()
     };
-    let label = config("https://sync.example.org", "reader").login().log_label();
+    let label = config("https://sync.example.org", "reader").login().log_label("device-a");
     assert!(label.starts_with("Other server ") && !label.contains("example") && !label.contains("reader"), "{label}");
     // The login part also covers the password and the address as typed.
     let server = |label: &str| label.split(" login ").next().unwrap().to_owned();
-    assert_eq!(server(&label), server(&config("HTTPS://sync.example.org/", "reader").login().log_label()));
-    assert_ne!(label, config("https://sync.example.org", "reader2").login().log_label());
-    assert_ne!(label, config("https://other.example.org", "reader").login().log_label());
+    assert_eq!(server(&label), server(&config("HTTPS://sync.example.org/", "reader").login().log_label("device-a")));
+    assert_ne!(label, config("https://sync.example.org", "reader2").login().log_label("device-a"));
+    assert_ne!(label, config("https://other.example.org", "reader").login().log_label("device-a"));
+    // Salted with this device's id: same salt, same label; another device's
+    // log can't be searched offline for a guessed password or username.
+    assert_eq!(label, config("https://sync.example.org", "reader").login().log_label("device-a"));
+    assert_ne!(label, config("https://sync.example.org", "reader").login().log_label("device-b"));
     // A typed address adds its shape: never the host or an unknown path part
     // (Kavita's path holds an API key).
     assert!(label.ends_with(" address https domain"), "{label}");

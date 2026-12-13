@@ -489,23 +489,29 @@ impl Login {
     /// The login for the log, which never holds the address or username:
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,
-    /// which also changes with the password. Two log lines with the same
-    /// label talked to the same account. A typed address adds its shape
-    /// ([`address_shape`]).
-    pub fn log_label(&self) -> String {
+    /// which also changes with the password. The hashes are salted with
+    /// this device's id (`salt`, itself never logged), so a shared log
+    /// can't be searched offline for a guessed password or username. Two
+    /// log lines with the same label talked to the same account. A typed
+    /// address adds its shape ([`address_shape`]).
+    pub fn log_label(&self, salt: &str) -> String {
         use md5::{Digest, Md5};
-        let short = |s: &str| Md5::digest(s.as_bytes())[..3].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let short = |s: &str| {
+            Md5::digest(format!("{salt}{s}").as_bytes())[..3].iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
         let address = if self.preset.fixed_address() {
             String::new()
         } else {
             self.address.trim().trim_end_matches('/').to_lowercase()
         };
+        let fingerprint = self.fingerprint();
+        let login = Md5::digest(format!("{salt}{fingerprint}").as_bytes());
         let label = format!(
             "{:?} server {} user {} login {}",
             self.preset,
             short(&address),
             short(self.username.trim()),
-            &self.fingerprint()[..8]
+            login[..4].iter().map(|b| format!("{b:02x}")).collect::<String>()
         );
         if self.preset.fixed_address() { label } else { format!("{label} address {}", address_shape(&self.address)) }
     }
