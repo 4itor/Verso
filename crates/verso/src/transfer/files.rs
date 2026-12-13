@@ -223,6 +223,17 @@ fn classify_verso(rel: &[String]) -> Class {
     Class::App
 }
 
+/// Verso's files that hold credentials in plain text: catalogue passwords
+/// (`catalogs.json`), the DeepL key and the sync key (`settings.json`).
+/// Their own APIs never hand them back, so Files doesn't either.
+const SECRETS: [&[&str]; 2] = [&["verso", "data", "catalogs.json"], &["verso", "data", "settings.json"]];
+
+/// Whether `rel` is one of `SECRETS`, compared ignoring ASCII case.
+fn is_secret(layout: Layout, rel: &[String]) -> bool {
+    let rel = lower(rel);
+    layout.in_verso(&rel).is_some_and(|verso| SECRETS.iter().any(|s| is(verso, s)))
+}
+
 /// Whether `rel` is, or holds, a path that must stay: Verso's folder, its
 /// launcher entries (the KUAL extension and `documents`, which holds
 /// `Verso.sh`, on the Kindle; NickelMenu's and KFMon's on the Kobo), the
@@ -764,6 +775,10 @@ impl Files {
         };
         if target.dir {
             return err(400, "Folders can't be downloaded.");
+        }
+        // Checked on the resolved path too, so a link to one is refused.
+        if is_secret(self.layout, &target.rel) || is_secret(self.layout, &target.canon_rel) {
+            return err(403, "This file holds passwords and can't be downloaded.");
         }
         match open_regular(&target.canon, true) {
             // The length of the file that was opened, even if it was replaced since.

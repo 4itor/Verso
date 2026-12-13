@@ -886,10 +886,16 @@ fn symlinks_are_checked_where_they_lead() {
     assert_eq!(env.post("move", json!({ "path": "documents/notes.txt", "to": "documents/escape" })).0, 403);
     assert_eq!(env.list("documents/cache").0, 404);
 
-    // A link into Verso's live data reads as live data: read-only.
+    // A link into Verso's live data reads as live data: read-only, and the
+    // files holding passwords can't be downloaded either way.
     let settings = fs::read(env.root.join("verso/data/settings.json")).unwrap();
-    let (status, _, body) = env.req("GET", "/api/files/download?path=documents/data/settings.json", b"");
-    assert_eq!((status, &body), (200, &settings));
+    fs::write(env.root.join("verso/data/catalogs.json"), "{}").unwrap();
+    fs::write(env.root.join("verso/data/home.json"), "{}").unwrap();
+    for path in ["documents/data/settings.json", "verso/data/settings.json", "documents/data/catalogs.json"] {
+        assert_eq!(env.json("GET", &format!("/api/files/download?path={path}"), b"").0, 403, "{path}");
+    }
+    let (status, _, body) = env.req("GET", "/api/files/download?path=documents/data/home.json", b"");
+    assert_eq!((status, &body[..]), (200, &b"{}"[..]));
     assert_eq!(env.put("documents/data/settings.json", true, b"{\"x\":1}").0, 403);
     assert_eq!(env.put("documents/data/new.txt", false, b"x").0, 403);
     assert_eq!(env.entry("documents", "data")["writable"], false);
