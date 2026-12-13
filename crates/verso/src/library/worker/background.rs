@@ -60,7 +60,7 @@ impl Background {
                 self.sleep_cover(request);
                 continue;
             }
-            let (retry, rescans, scan, home, hero, run_covers, repairs, run_sleep) = {
+            let (retry, rescans, scan, home, hero, run_covers, run_pending_covers, repairs, run_sleep) = {
                 let mut state = self.channel.lock();
                 while !state.stop
                     && state.mark_finished_requests.is_empty()
@@ -73,6 +73,7 @@ impl Background {
                     && state.stretch_covers.is_none()
                     && ((state.paused || state.covers_paused > 0)
                         || (!self.covers_needed
+                            && self.pending_covers.is_empty()
                             && !self.sleep_needed
                             && !state.sleep_requested
                             && state.hero_request.is_none()
@@ -125,9 +126,25 @@ impl Background {
                 let hero = if covers_ok { state.hero_request.take() } else { None };
                 let scan = requested || needs_scan;
                 let run_covers = !scan && covers_ok && std::mem::take(&mut self.covers_needed);
-                let repairs = !scan && !run_covers && covers_ok && !state.repairs.is_empty();
-                let run_sleep = !scan && !run_covers && !repairs && covers_ok && std::mem::take(&mut self.sleep_needed);
-                (retry, rescans, scan, std::mem::take(&mut state.home_requested), hero, run_covers, repairs, run_sleep)
+                let run_pending_covers = !scan && !run_covers && covers_ok && !self.pending_covers.is_empty();
+                let repairs = !scan && !run_covers && !run_pending_covers && covers_ok && !state.repairs.is_empty();
+                let run_sleep = !scan
+                    && !run_covers
+                    && !run_pending_covers
+                    && !repairs
+                    && covers_ok
+                    && std::mem::take(&mut self.sleep_needed);
+                (
+                    retry,
+                    rescans,
+                    scan,
+                    std::mem::take(&mut state.home_requested),
+                    hero,
+                    run_covers,
+                    run_pending_covers,
+                    repairs,
+                    run_sleep,
+                )
             };
             if home {
                 self.rebuild_home();
@@ -141,16 +158,35 @@ impl Background {
                     break;
                 }
             } else if run_covers {
-                // Missing covers (from added books or a new tile size), without a scan.
+                // Missing covers (from a new tile size, stretch change, or an interrupted pass), without a scan.
                 let mut errors = self.last_errors.clone();
                 self.set_status(false, true, &errors);
                 let mut interrupted = self.covers(&mut errors);
                 if !interrupted {
+                    self.pending_covers.clear();
                     // Identity work a scan-free edit interrupted resumes here.
                     interrupted = self.fingerprint_books(&mut errors).0;
                 }
                 if interrupted && !self.channel.stopped() {
                     self.covers_needed = true;
+                }
+                self.save(&mut errors, "covers");
+                if std::mem::take(&mut self.home_stale) {
+                    self.refresh_home_metadata();
+                }
+                self.publish();
+                self.set_status(false, interrupted && !self.channel.stopped(), &errors);
+                self.last_errors = errors;
+            } else if run_pending_covers {
+                // Newly added books' covers only, without walking every shard or sweeping orphans.
+                let mut errors = self.last_errors.clone();
+                self.set_status(false, true, &errors);
+                let mut interrupted = self.covers_for_pending(&mut errors);
+                if !interrupted {
+                    interrupted = self.fingerprint_books(&mut errors).0;
+                    if interrupted && !self.channel.stopped() {
+                        self.covers_needed = true;
+                    }
                 }
                 self.save(&mut errors, "covers");
                 if std::mem::take(&mut self.home_stale) {
@@ -241,7 +277,7 @@ impl Background {
             push_error(&mut errors, format!("Couldn't read the library index, so changes aren't saved: {e}"));
         }
         self.set_status(true, true, &errors);
-        let mut checkpoint_index = None;
+        let mut checkpoint_index: Option<Arc<LibraryIndex>> = None;
         let unread = self.index_unread.is_some();
         let result = {
             let (channel, store, roots, text_files) = (&self.channel, &self.store, &self.roots, &self.text_files);
@@ -261,15 +297,16 @@ impl Background {
                     }
                     let collections = hierarchy(built, checkpoint, roots);
                     let groups = groups(grouped, checkpoint, roots, &collections);
+                    let index = Arc::new(checkpoint.clone());
                     channel.content(Snapshot {
-                        index: Arc::new(checkpoint.clone()),
+                        index: Arc::clone(&index),
                         partial: true,
                         revision: self.revision,
                         collections: Some((roots.clone(), collections)),
                         groups: Some(groups),
                         cached: false,
                     });
-                    checkpoint_index = Some(checkpoint.clone());
+                    checkpoint_index = Some(index);
                 },
             )
         };
@@ -281,7 +318,7 @@ impl Background {
             // the edit applies to it and the restarted scan continues from it
             // instead of hiding the books and reading them all again.
             if let Some(checkpoint) = checkpoint_index {
-                self.index = checkpoint;
+                self.index = Arc::unwrap_or_clone(checkpoint);
             }
             return !self.channel.stopped();
         };
@@ -319,6 +356,7 @@ impl Background {
             self.covers_needed = true;
         } else if !interrupted {
             self.covers_needed = false;
+            self.pending_covers.clear();
         }
 
         // Before identities: those aren't displayed, and new pictures are few.
@@ -438,10 +476,7 @@ impl Background {
             return;
         }
         let color = self.store.color_mode();
-        let old_keys = changes
-            .iter()
-            .any(|(_, c, _)| matches!(c, PathChange::Add(_)))
-            .then(|| self.index.books.iter().map(|b| cover_key(b, color, self.stretch_covers)).collect::<HashSet<_>>());
+        let stretch = self.stretch_covers;
         // Ids Home must look at again when the batch only adds (see
         // `Store::add_to_home`); `None` rebuilds Home in full.
         let mut touched =
@@ -454,36 +489,33 @@ impl Background {
                         log::warn!("removing deleted reading state: {e:#}");
                     }
                     for book in removed {
-                        covers::remove(
-                            &self.store,
-                            &cover_key(book, self.store.color_mode(), self.stretch_covers),
-                            &self.tile_sizes,
-                        );
+                        covers::remove(&self.store, &cover_key(book, color, stretch), &self.tile_sizes);
+                    }
+                    change.apply(&mut self.index);
+                }
+                PathChange::Add(book) => {
+                    let (added, dropped) = self.index.add_book_with_dropped((**book).clone());
+                    let keep_cover = cover_key(&added, color, stretch);
+                    let keep_expected = covers::key(&added, color, stretch);
+                    for old in &dropped {
+                        let old_key = cover_key(old, color, stretch);
+                        if old_key != keep_cover && old_key != keep_expected {
+                            covers::remove(&self.store, &old_key, &self.tile_sizes);
+                        }
+                    }
+                    if let Some(touched) = &mut touched {
+                        touched.extend(dropped.into_iter().map(|b| b.id));
+                        touched.push(added.id.clone());
+                    }
+                    if !self.pending_covers.contains(&added.id) {
+                        self.pending_covers.push_back(added.id);
                     }
                 }
-                PathChange::Add(_) => {
-                    self.covers_needed = true;
+                PathChange::Move(_, _) | PathChange::AddEmpty(_) => {
+                    change.apply(&mut self.index);
                 }
-                PathChange::Move(_, _) | PathChange::AddEmpty(_) => {}
-            }
-            match &mut touched {
-                Some(touched) => change.apply_noting_adds(&mut self.index, touched),
-                None => change.apply(&mut self.index),
             }
             self.revision = *revision;
-        }
-        if let Some(old_keys) = old_keys {
-            let color = self.store.color_mode();
-            let stretch = self.stretch_covers;
-            let kept: HashSet<String> = self
-                .index
-                .books
-                .iter()
-                .flat_map(|b| [cover_key(b, color, stretch), covers::key(b, color, stretch)])
-                .collect();
-            for key in old_keys.into_iter().filter(|k| !kept.contains(k)) {
-                covers::remove(&self.store, &key, &self.tile_sizes);
-            }
         }
         self.unsaved = true;
         self.unpublished = true;

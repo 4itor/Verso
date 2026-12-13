@@ -931,10 +931,23 @@ impl Listing {
         let files = shard_entries(store).filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
         Self(files.map(|e| e.file_name()).collect())
     }
+    /// Lists only the single shard folder that holds `key`'s thumbnails.
+    pub fn of_shard(store: &Store, key: &str) -> Self {
+        let files = std::fs::read_dir(store.cover_shard(key))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+        Self(files.map(|e| e.file_name()).collect())
+    }
     #[cfg(test)]
     pub fn count(&self) -> usize {
         self.0.len()
     }
+    pub fn has_name(&self, name: &str) -> bool {
+        self.0.contains(std::ffi::OsStr::new(name))
+    }
+    #[cfg(test)]
     fn has(&self, path: &Path) -> bool {
         path.file_name().is_some_and(|name| self.0.contains(name))
     }
@@ -952,23 +965,36 @@ pub fn generate(book: &Book, store: &Store, sizes: &[(u32, u32)], listed: &Listi
     if matches!(&book.cover, Cover::Unavailable(old) if *old == unavailable(&key)) {
         return Ok(book.cover.clone());
     }
-    if matches!(&book.cover, Cover::Ready(old) if old == &key && listed.has(&store.cover_path(&key))) {
-        let small = !listed.has(&store.small_cover_path(&key));
-        let tiles: Vec<_> =
-            sizes.iter().copied().filter(|&(w, h)| !listed.has(&store.tile_cover_path(&key, w, h))).collect();
-        if !small && tiles.is_empty() {
-            return Ok(book.cover.clone());
-        }
-        if let Ok(full) = load(&store.cover_path(&key), color) {
-            let mut batch = Vec::with_capacity(usize::from(small) + tiles.len());
-            if small {
-                push_png(&mut batch, &store.small_cover_path(&key), &shrink(&full))?;
+    if matches!(&book.cover, Cover::Ready(old) if old == &key) {
+        use std::fmt::Write;
+        let mut name = String::with_capacity(key.len() + 20);
+        let _ = write!(name, "{key}.png");
+        if listed.has_name(&name) {
+            name.truncate(key.len());
+            name.push_str("-s.png");
+            let small = !listed.has_name(&name);
+            let mut tiles = Vec::new();
+            for &(w, h) in sizes {
+                name.truncate(key.len());
+                let _ = write!(name, "-{w}x{h}.png");
+                if !listed.has_name(&name) {
+                    tiles.push((w, h));
+                }
             }
-            for (w, h) in tiles {
-                push_png(&mut batch, &store.tile_cover_path(&key, w, h), &tile(&full, w, h))?;
+            if !small && tiles.is_empty() {
+                return Ok(book.cover.clone());
             }
-            write_png_batch(&store.cover_shard(&key), &batch)?;
-            return Ok(book.cover.clone());
+            if let Ok(full) = load(&store.cover_path(&key), color) {
+                let mut batch = Vec::with_capacity(usize::from(small) + tiles.len());
+                if small {
+                    push_png(&mut batch, &store.small_cover_path(&key), &shrink(&full))?;
+                }
+                for (w, h) in tiles {
+                    push_png(&mut batch, &store.tile_cover_path(&key, w, h), &tile(&full, w, h))?;
+                }
+                write_png_batch(&store.cover_shard(&key), &batch)?;
+                return Ok(book.cover.clone());
+            }
         }
     }
     repair_with_key(book, store, sizes, color, key, stretch)

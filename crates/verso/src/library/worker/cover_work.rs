@@ -109,6 +109,87 @@ impl Background {
         added
     }
 
+    fn generate_one_cover(&mut self, index: usize, listed: &covers::Listing, errors: &mut Vec<String>) -> Option<bool> {
+        match covers::generate(&self.index.books[index], &self.store, &self.tile_sizes, listed, self.stretch_covers) {
+            Ok(cover) if cover != self.index.books[index].cover => {
+                let next_key = match &cover {
+                    Cover::Ready(k) | Cover::Unavailable(k) => Some(k.as_str()),
+                    Cover::Pending => None,
+                };
+                if let Cover::Ready(old) = &self.index.books[index].cover
+                    && next_key != Some(old.as_str())
+                {
+                    covers::remove(&self.store, old, &self.tile_sizes);
+                }
+                self.index.books[index].cover = cover;
+                self.changed();
+                Some(true)
+            }
+            Ok(_) => Some(false),
+            Err(e) => {
+                push_error(errors, format!("Couldn't cache cover: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Generates covers for newly added books only, listing each book's own
+    /// shard instead of walking all 256 shards or sweeping orphans. True when
+    /// interrupted before draining `pending_covers`.
+    pub(super) fn covers_for_pending(&mut self, errors: &mut Vec<String>) -> bool {
+        let (covers_started, waited) = (Instant::now(), self.channel.waited.get());
+        let mut since_publish = Instant::now();
+        let (mut confirmed, mut changed, mut unsaved) = (0, 0, 0);
+        while !self.pending_covers.is_empty() {
+            if self.channel.take_home_request() {
+                self.rebuild_home();
+            }
+            if let Some(request) = self.channel.take_warm_request() {
+                self.warm(request);
+            }
+            let (_, repair_changed) = self.repair_requested(errors);
+            if repair_changed {
+                self.changed();
+                unsaved += 1;
+            }
+            let Some(state) = self.wait_cover_turn() else {
+                return true;
+            };
+            if !state.repairs.is_empty() {
+                continue;
+            }
+            drop(state);
+            let Some(id) = self.pending_covers.pop_front() else {
+                break;
+            };
+            let Some(index) = self.index.books.iter().position(|b| b.id == id && b.available) else {
+                continue;
+            };
+            let key = covers::key(&self.index.books[index], self.store.color_mode(), self.stretch_covers);
+            let listed = covers::Listing::of_shard(&self.store, &key);
+            match self.generate_one_cover(index, &listed, errors) {
+                Some(true) => {
+                    changed += 1;
+                    unsaved += 1;
+                }
+                Some(false) => confirmed += 1,
+                None => {}
+            }
+            if unsaved >= SAVE_EVERY {
+                self.save(errors, "covers");
+                unsaved = 0;
+            }
+            if self.unpublished && since_publish.elapsed() >= PUBLISH_INTERVAL {
+                self.publish();
+                since_publish = Instant::now();
+            }
+            self.set_status(false, true, errors);
+        }
+        let took = working_time(covers_started, self.channel.waited.get() - waited);
+        log::info!("library pending covers: {confirmed} confirmed, {changed} changed in {took}");
+        false
+    }
+
     /// Makes missing thumbnails, visible books first, then Home's. Home shows
     /// its covers once they are all there, not after the whole library's, and
     /// not one by one. True when a scan request, folder edit or shutdown
@@ -152,25 +233,13 @@ impl Background {
                 Next::Cover(i) => i,
             };
             pending.remove(&next);
-            match covers::generate(&self.index.books[next], &self.store, &self.tile_sizes, &listed, self.stretch_covers)
-            {
-                Ok(cover) if cover != self.index.books[next].cover => {
-                    let next_key = match &cover {
-                        Cover::Ready(k) | Cover::Unavailable(k) => Some(k.as_str()),
-                        Cover::Pending => None,
-                    };
-                    if let Cover::Ready(old) = &self.index.books[next].cover
-                        && next_key != Some(old.as_str())
-                    {
-                        covers::remove(&self.store, old, &self.tile_sizes);
-                    }
-                    self.index.books[next].cover = cover;
-                    self.changed();
+            match self.generate_one_cover(next, &listed, errors) {
+                Some(true) => {
                     changed += 1;
                     unsaved += 1;
                 }
-                Ok(_) => confirmed += 1,
-                Err(e) => push_error(errors, format!("Couldn't cache cover: {e}")),
+                Some(false) => confirmed += 1,
+                None => {}
             }
             if !home.is_empty() {
                 home.retain(|i| pending.contains(i));
@@ -196,7 +265,9 @@ impl Background {
         false
     }
 
-    fn next_cover(&self, pending: &BTreeSet<usize>, id_indices: &HashMap<String, usize>, home: &[usize]) -> Next {
+    /// Waits while cover work is paused, returning `None` if higher-priority
+    /// work or shutdown should interrupt the current cover pass.
+    fn wait_cover_turn(&self) -> Option<MutexGuard<'_, Shared>> {
         let mut state = self.channel.lock();
         while (state.paused || state.covers_paused > 0)
             && !state.stop
@@ -215,7 +286,7 @@ impl Background {
             if state.changes.iter().any(|(_, _, rescan)| *rescan) {
                 state.requested = true;
             }
-            return Next::Interrupted;
+            return None;
         }
         if state.stop
             || state.requested
@@ -224,8 +295,15 @@ impl Background {
             || state.sleep_cover_request.is_some()
             || state.stretch_covers.is_some()
         {
-            return Next::Interrupted;
+            return None;
         }
+        Some(state)
+    }
+
+    fn next_cover(&self, pending: &BTreeSet<usize>, id_indices: &HashMap<String, usize>, home: &[usize]) -> Next {
+        let Some(state) = self.wait_cover_turn() else {
+            return Next::Interrupted;
+        };
         if !state.repairs.is_empty() {
             return Next::Repairs;
         }

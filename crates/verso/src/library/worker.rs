@@ -68,9 +68,12 @@ struct Background {
     unsaved: bool,
     /// Displayed metadata or covers changed since the Home summary was refreshed.
     home_stale: bool,
-    /// Pending cover generation (from added books, new tile sizes, or an
+    /// Pending full cover pass (from new tile sizes, stretch change, or an
     /// interrupted cover pass), run once cover work isn't paused, without a scan.
     covers_needed: bool,
+    /// Book ids added through `PathChange::Add` whose covers are generated from
+    /// each book's own shard listing, without a full cover pass or orphan sweep.
+    pending_covers: VecDeque<String>,
     /// The last status sent to the UI; identical updates are not resent.
     status: Status,
     last_errors: Vec<String>,
@@ -197,6 +200,7 @@ impl Worker {
                     unsaved: false,
                     home_stale: false,
                     covers_needed: false,
+                    pending_covers: VecDeque::new(),
                     status: Status::default(),
                     last_errors: Vec::new(),
                     missing: Vec::new(),

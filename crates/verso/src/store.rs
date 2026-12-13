@@ -213,12 +213,19 @@ impl BookStateIds {
 #[cfg(test)]
 thread_local! {
     static BOOK_EDIT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REMOVE_BOOKS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Reads on the current thread, so UI dispatch tests don't count worker I/O.
 #[cfg(test)]
 pub(crate) fn book_edit_reads() -> usize {
     BOOK_EDIT_READS.with(std::cell::Cell::get)
+}
+
+/// Calls to [`Store::remove_books`] on the current thread.
+#[cfg(test)]
+pub(crate) fn remove_books_calls() -> usize {
+    REMOVE_BOOKS_CALLS.with(std::cell::Cell::get)
 }
 
 #[derive(Clone)]
@@ -912,6 +919,8 @@ impl Store {
     /// `remove_book` for several books, with one folder sync for them all.
     /// Every record that can go goes; the first failure is returned.
     pub fn remove_books<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
+        #[cfg(test)]
+        REMOVE_BOOKS_CALLS.with(|n| n.set(n.get() + 1));
         let books = self.root.join("books");
         if frozen(&books) {
             return Ok(());
