@@ -240,16 +240,16 @@ sort-series = Серия
 sort-recently-read = Наскоро четени
 sort-recently-added = Наскоро добавени
 bar-item-chapter-title = Заглавие на главата
-bar-item-chapter-pages-left = Глава и оставащи страници
+bar-item-chapter-pages-left = Глава, оставащи стр.
 bar-item-book-title = Заглавие на книгата
 bar-item-author = Автор
-bar-item-pages-left = Оставащи страници в главата
+bar-item-pages-left = Оставащи стр.
 bar-item-page-in-chapter = Страница в главата
-bar-item-time-left-chapter = Оставащо време в главата
+bar-item-time-left-chapter = До края на главата
 bar-item-percent = Процент
 bar-item-page-total = Страница / общо
 bar-item-book-page = Страница в книгата
-bar-item-time-left-book = Оставащо време в книгата
+bar-item-time-left-book = До края на книгата
 bar-item-clock-24 = Часовник (24 ч)
 bar-item-clock-12 = Часовник (12 ч)
 bar-item-battery = Батерия
@@ -306,10 +306,10 @@ update-status-checking = Проверява се…
 update-status-error-tried = Опит { $tried }: { $error }
 update-status-error-checked = { $error } Последна проверка { $checked }.
 update-status-error-tried-checked = Опит { $tried }: { $error } Последна проверка { $checked }.
-update-status-available = Verso { $version } е наличен, изтегляне от { $size }.
-update-status-available-checked = Verso { $version } е наличен, изтегляне от { $size }. Проверено { $checked }.
-update-status-available-skipped = Verso { $version } е наличен, изтегляне от { $size }. Пропуснахте го.
-update-status-available-skipped-checked = Verso { $version } е наличен, изтегляне от { $size }. Пропуснахте го. Проверено { $checked }.
+update-status-available = Verso { $version } е наличен, { $size } за изтегляне.
+update-status-available-checked = Verso { $version } е наличен, { $size } за изтегляне. Проверено { $checked }.
+update-status-available-skipped = Verso { $version } е наличен, { $size } за изтегляне. Пропуснахте го.
+update-status-available-skipped-checked = Verso { $version } е наличен, { $size } за изтегляне. Пропуснахте го. Проверено { $checked }.
 update-status-up-to-date = Актуален. Проверено { $checked }.
 update-status-never-checked = Още не е проверявано.
 update-dl-title-wifi-off = Wi-Fi е изключен
@@ -358,7 +358,7 @@ dict-dl-err-stale = Сървърът изпрати по-стар списък �
 dict-dl-err-not-offered = Този речник вече не се предлага.
 dict-dl-err-update-verso = Този речник изисква Verso { $version } или по-нов.
 dict-dl-err-low-battery = Батерията е на { $percent }%. Заредете до { $min }% или включете зарядно.
-dict-dl-err-no-space = Необходими са { $needed } свободно място, а свободните са { $free }. Първо премахнете няколко книги или речника.
+dict-dl-err-no-space = Нужни са { $needed } свободно място, а има { $free }. Първо премахнете няколко книги или речника.
 dict-dl-err-disk-full = Хранилището се напълни. Освободете място и опитайте отново.
 dict-dl-err-download = Изтеглянето е спряно. Опитайте отново, за да продължи от мястото, на което е спряло.
 dict-dl-err-damaged = Изтеглянето беше повредено, затова нищо не е инсталирано. Опитайте отново.
@@ -371,6 +371,7 @@ sync-err-too-many-requests = Сървърът е зает
 sync-err-status = Сървърът отговори { $code }
 sync-err-network = Сървърът е недостъпен: { $error }
 sync-err-unreadable = Отговорът на сървъра не може да се прочете
+sync-err-conflict = Друго устройство има по-нова позиция
 sync-err-not-kept = Сървърът не запази позицията: проверете адреса и потребителското име
 sync-err-off = Синхронизирането на напредъка е изключено
 sync-err-no-login = Няма зададен вход за сървъра
@@ -401,6 +402,7 @@ exit-ssh-message = SSH ще продължи да работи, след кат�
 exit-ssh-stopping = SSH се спира…
 exit-stop-and-exit = Спиране и изход
 exit-stop-ssh-failed = SSH не може да се спре. Опитайте отново или изберете Изход.
+exit-dictionary-busy = Настройките на речника още се запазват. Опитайте отново след малко.
 usb-title = USB е свързан
 usb-message =
     { $device ->
@@ -552,7 +554,7 @@ folder-picker-title = Добавяне на папка
 folder-open-error = Тази папка не може да се отвори.
 folder-up-to = Нагоре до { $folder }
 folder-no-subfolders = Няма подпапки
-folder-choice-no-books = Все още няма книги на { $device }. Verso отваря EPUB, PDF, FB2, TXT, комикси и Markdown, но не и книги на Amazon във формат AZW3, KFX или MOBI. Изпратете няколко през Wi-Fi от компютър или телефон.
+folder-choice-no-books = Още няма книги на { $device }. Verso чете EPUB, PDF, FB2, TXT, комикси и Markdown, но не AZW3, KFX и MOBI на Amazon. Изпратете книги по Wi-Fi от компютър или телефон.
 folder-choice-loose-cap = 1000+ книги са пръснати на най-горното ниво на { $device }, извън всяка папка, където Verso не търси. Преместете ги в папка през USB или с Файлове в Wi-Fi пренос.
 folder-choice-loose =
     { $count ->
@@ -623,8 +625,8 @@ ko-import-done-highlights =
     }
 ko-import-done-both =
     { $progress ->
-        [one] Импортиран е напредъкът от KOReader за { $progress } книга и маркировките за { $highlights }
-       *[other] Импортиран е напредъкът от KOReader за { $progress } книги и маркировките за { $highlights }
+        [one] Импортирани са напредъкът от KOReader за { $progress } книга и маркировките за { $highlights }
+       *[other] Импортирани са напредъкът от KOReader за { $progress } книги и маркировките за { $highlights }
     }
 ko-import-partial-progress =
     { $total ->
@@ -638,8 +640,8 @@ ko-import-partial-highlights =
     }
 ko-import-partial-both =
     { $total ->
-        [one] Импортиран е напредъкът на { $done } от { $total } книга
-       *[other] Импортиран е напредъкът на { $done } от { $total } книги
+        [one] Импортирани са напредъкът на { $done } от { $total } книга
+       *[other] Импортирани са напредъкът на { $done } от { $total } книги
     } и { $highlights-total ->
         [one] маркировките на { $highlights-done } от { $highlights-total } книга
        *[other] маркировките на { $highlights-done } от { $highlights-total } книги
@@ -648,45 +650,45 @@ ko-import-empty = Не са намерени напредък или марки�
 ko-import-empty-note = KOReader пази напредъка и маркировките на всяка книга в папка .sdr до книгата.
 ko-import-found-progress =
     { $count ->
-        [one] Намерен е напредък от KOReader за { $count } книга:
-       *[other] Намерен е напредък от KOReader за { $count } книги:
+        [one] Напредък от KOReader за { $count } книга:
+       *[other] Напредък от KOReader за { $count } книги:
     }
 ko-import-not-started =
     { $count ->
-        [one] { "    " }{ $count } не е започната във Verso
-       *[other] { "    " }{ $count } не са започнати във Verso
+        [one] { "    " }{ $count } незапочната във Verso
+       *[other] { "    " }{ $count } незапочнати във Verso
     }
 ko-import-newer-ko =
     { $count ->
-        [one] { "    " }{ $count } е по-нова в KOReader
-       *[other] { "    " }{ $count } са по-нови в KOReader
+        [one] { "    " }{ $count } по-нова в KOReader
+       *[other] { "    " }{ $count } по-нови в KOReader
     }
 ko-import-newer-verso =
     { $count ->
-        [one] { "    " }{ $count } е по-нова във Verso (запазена)
-       *[other] { "    " }{ $count } са по-нови във Verso (запазени)
+        [one] { "    " }{ $count } по-нова във Verso (запазена)
+       *[other] { "    " }{ $count } по-нови във Verso (запазени)
     }
 ko-import-up-to-date =
     { $count ->
-        [one] { "    " }{ $count } вече е актуална
-       *[other] { "    " }{ $count } вече са актуални
+        [one] { "    " }{ $count } вече актуална
+       *[other] { "    " }{ $count } вече актуални
     }
 ko-import-open-skipped =
     { $count ->
-        [one] { "    " }{ $count } е отворена в четеца (пропусната)
-       *[other] { "    " }{ $count } са отворени в четеца (пропуснати)
+        [one] { "    " }{ $count } отворена в четеца (пропусната)
+       *[other] { "    " }{ $count } отворени в четеца (пропуснати)
     }
 ko-import-finished-only =
     { $count ->
-        [one] { "    " }{ $count } е отбелязана като прочетена
-       *[other] { "    " }{ $count } са отбелязани като прочетени
+        [one] { "    " }{ $count } отбелязана като прочетена
+       *[other] { "    " }{ $count } отбелязани като прочетени
     }
 ko-import-dnf-only =
     { $count ->
-        [one] { "    " }{ $count } е отбелязана като недочетена
-       *[other] { "    " }{ $count } са отбелязани като недочетени
+        [one] { "    " }{ $count } отбелязана като недочетена
+       *[other] { "    " }{ $count } отбелязани като недочетени
     }
-ko-import-finished-and-dnf = { "    " }{ $finished } са отбелязани като прочетени, { $dnf } като недочетени
+ko-import-finished-and-dnf = { "    " }прочетени: { $finished }, недочетени: { $dnf }
 ko-import-hl-count =
     { $count ->
         [one] { $count } маркировка
@@ -709,16 +711,16 @@ ko-import-with-highlights =
     }
 ko-import-unreadable =
     { $count ->
-        [one] { $count } книга не може да се прочете: { $names }
-       *[other] { $count } книги не могат да се прочетат: { $names }
+        [one] { $count } нечетима книга: { $names }
+       *[other] { $count } нечетими книги: { $names }
     }
 ko-import-unreadable-more =
     { $count ->
-        [one] { $count } книга не може да се прочете: { $names } и още { $more }
-       *[other] { $count } книги не могат да се прочетат: { $names } и още { $more }
+        [one] { $count } нечетима книга: { $names } и още { $more }
+       *[other] { $count } нечетими книги: { $names } и още { $more }
     }
 ko-import-note-up-to-date = Няма какво да се импортира: Verso вече има всичко.
-ko-import-note-one-way = Импортът е еднопосочен; файловете на KOReader не се променят.
+ko-import-note-one-way = Импортът е еднопосочен: KOReader не се променя.
 
 ## Updates, Rollback & What's New
 
@@ -816,6 +818,10 @@ settings-page-progress-sync = Синхронизиране на напредък
 settings-page-sync-server = Сървър
 settings-page-sync-options = Опции за синхронизиране
 settings-page-refresh = Пълно опресняване
+settings-page-catalogs = Каталози
+settings-page-catalog-one = Каталог
+settings-page-catalog-folder = Запазване на книги в
+settings-page-catalog-preset = Предварителна настройка на каталога
 settings-short-lookup = Речници
 settings-short-updates = Актуализации
 settings-short-about = Информация
@@ -850,6 +856,10 @@ settings-kw-progress-sync = синхронизиране, bookorbit, koreader, c
 settings-kw-sync-server = синхронизиране, bookorbit, koreader, crosspoint, kosync, адрес, вход, парола, подробности, заглавие, метаданни
 settings-kw-sync-options = синхронизиране, отваряне, събуждане, интервал, wi-fi, батерия, съвпадение
 settings-kw-refresh = остатъчни следи, мигане, опресняване, e-ink
+settings-kw-catalogs = opds, calibre, изтегляне на книги
+settings-kw-catalog-one = opds каталог
+settings-kw-catalog-folder = изтегляния, къде отиват книгите
+settings-kw-catalog-preset = предварителна настройка, calibre, kavita, komga
 settings-kw-about = устройство, система, модел, памет, ram, хранилище, процесор, фърмуер, време на работа, монитор, версия
 settings-what-auto-rotate = автоматично завъртане
 settings-what-auto-wifi = автоматичен Wi-Fi
@@ -884,6 +894,7 @@ settings-what-progress-sync = синхронизиране на напредък
 settings-what-provider = доставчик на превод
 settings-what-rtl-turns = обръщане на страници отдясно наляво
 settings-what-series-numbers = номера на серии
+settings-what-format-tags = форматите върху книгите
 settings-what-settings = настройки
 settings-what-skip-hidden = пропускане на скрити раздели
 settings-what-sleep-screen = екран за заспиване
@@ -897,7 +908,7 @@ settings-what-tap-zones = зони за докосване
 settings-what-transfer-code = кодът за пренос
 settings-what-text = текстови настройки
 settings-what-text-files = текстови файлове
-settings-what-prelayout = предварително оформяне на фона
+settings-what-prelayout = предварително оформяне на заден план
 settings-what-text-shaping = оформяне на текста
 settings-what-update-checks = проверки за актуализации
 
@@ -950,7 +961,7 @@ advanced-shaping = Оформяне на текста
 advanced-hanging = Висяща пунктуация
 advanced-hanging-note = Пунктуацията в края на редовете виси в полето.
 advanced-next-book = И двете се прилагат от следващата отворена книга.
-advanced-prelayout = Предварително оформяне на фона
+advanced-prelayout = Предварително оформяне на заден план
 advanced-prelayout-auto = Автоматично
 advanced-prelayout-charging = Само при зареждане
 advanced-prelayout-note = Подготвя книгите в празно време, за да се отварят по-бързо.
@@ -1101,12 +1112,105 @@ library-summary-latest = последни корици
 library-summary-icons = иконки на папки
 library-covers-stretched = разтегнати
 library-covers-series = номера на серии
+library-covers-formats = формати
 library-koreader-import = Импортиране от KOReader
 library-kw-folders = книги, местоположение, добавяне на папка
 library-kw-text-files = txt, обикновен текст
 library-kw-home = скорошни, статистика, статистика за четене
 library-kw-covers = миниатюри, значки, разтягане, съотношение, полета
 library-kw-koreader = напредък, позиции, koreader
+library-reset-stats = Нулиране на статистиката за четене
+library-reset-stats-note = Изтрива времето за четене, страниците и сесиите на всяка книга. Датите на прочитане остават.
+library-reset-stats-title = Да се нулира ли цялата статистика за четене?
+library-reset-stats-message = Времето за четене, страниците и сесиите на всяка книга ще бъдат изтрити, заедно с вашите поредици и календара. Датите на прочитане и дневната ви цел остават. Това не може да се отмени.
+library-kw-reset-stats = статистика, време за четене, поредици, изчистване, изтриване, започване отначало
+catalog-none = Няма
+catalog-count-one = 1 каталог
+catalog-count =
+    { $count ->
+        [one] { $count } каталог
+       *[other] { $count } каталога
+    }
+catalog-add = Добавяне на каталог
+catalog-empty-note = Добавете каталог, за да изтегляте книги от него на това устройство през Wi-Fi.
+catalog-save-to = Запазване на книги в
+catalog-folder-default = Папка с най-много книги
+catalog-folder-default-row = Папка с най-много книги
+catalog-folder-auto = Вградено по подразбиране
+catalog-preset = Предварителна настройка
+catalog-preset-other = Друг
+catalog-name = Име
+catalog-address = Адрес
+catalog-username = Потребителско име
+catalog-password = Парола
+catalog-login = Вход
+catalog-test-connection = Проверка на връзката
+catalog-test-idle = Проверява адреса и входа, без да изтегля нищо.
+catalog-testing = Проверка на връзката…
+catalog-test-ok = Свързано: адресът и входът работят.
+catalog-test-error = { $error }.
+catalog-test-login = Грешно потребителско име или парола
+catalog-test-forbidden = Сървърът отказа този каталог
+catalog-test-not-a-catalog = Този адрес не е OPDS каталог
+catalog-connected-toast = Свързано: адресът и входът работят.
+catalog-enter-password = Въведете парола
+catalog-not-set = Не е зададено
+catalog-remove = Премахване
+catalog-remove-title = Да се премахне ли каталогът?
+catalog-remove-message = Да се премахне ли „{ $name }“? Изтеглените книги остават в библиотеката. Това не може да се отмени.
+catalog-removed-elsewhere = Този каталог е премахнат другаде.
+catalog-save-failed = Каталогът не може да се запази
+catalog-http-warning = Този каталог не е шифрован: входът ви може да се прочете в мрежата.
+catalog-kw-open = opds, calibre, книги онлайн, изтегляне на книги
+catalog-kw-add = нов каталог, opds
+catalog-kw-save-to = папка за изтегляния, където отиват книгите
+catalog-kw-preset = calibre, calibre-web, cops, kavita, komga, gutenberg, standard ebooks
+catalog-kw-name = име на каталог
+catalog-kw-address = opds url, адрес на сървъра
+catalog-kw-login = потребителско име, парола
+catalog-kw-test = проверка на връзката
+catalog-kw-remove = изтриване на каталог
+catalog-kw-folder = папка за изтегляния
+catalog-kw-folder-default = автоматична папка
+settings-what-catalog-folder = където отиват изтеглените книги
+catalog-prev = Предишна
+catalog-next = Следваща
+catalog-loading = Зареждане…
+catalog-truncated = Показани са първите { $limit } записа; списъкът продължава на сървъра
+catalog-search-failed = Търсенето в този каталог не успя
+catalog-search-placeholder = Търсене в този каталог
+catalog-download = Изтегляне
+catalog-download-format = Изтегляне на { $format }
+catalog-sample = Откъс
+catalog-not-available = Не е налично във Verso
+catalog-in-library = В библиотеката
+catalog-book-gone = Тази книга вече не е в библиотеката
+catalog-state-waiting = Изчакване
+catalog-state-preparing = Подготовка…
+catalog-state-downloading = Изтегляне { $percent }%
+catalog-state-finishing = Завършване…
+catalog-state-downloaded = Изтеглена
+catalog-sheet-error = { $error }
+catalog-err-login = Грешно потребителско име или парола
+catalog-err-wifi-off = Включете Wi-Fi, за да изтеглите тази книга
+catalog-err-not-connected = Свързване с Wi-Fi…
+catalog-err-no-connection = Не може да се свърже с Wi-Fi
+catalog-err-unreachable = Каталогът е недостъпен
+catalog-err-timeout = Каталогът се забави твърде много с отговора
+catalog-err-busy = Каталогът е зает. Опитайте отново по-късно
+catalog-err-status = Сървърът отговори с { $code }
+catalog-err-forbidden = Сървърът отказа това изтегляне
+catalog-err-not-found = Тази книга вече не е в каталога
+catalog-err-too-large = Тази книга е твърде голяма за изтегляне
+catalog-err-space = Няма достатъчно място на { $device }
+catalog-err-unreadable = Изтеглената книга не може да се прочете
+catalog-err-live-edited = Данните на Verso се промениха. Опитайте изтеглянето отново
+catalog-err-unsupported = Verso не може да прочете този формат
+catalog-err-unknown-catalog = Този каталог вече не е запазен
+catalog-err-disk = Книгата не може да се запази
+catalog-web-invalid = Проверете името, адреса и входа, после опитайте отново.
+catalog-web-not-found = Този каталог вече не е запазен
+catalog-web-save-failed = Каталогът не може да се запази.
 home-recent-books-summary = скорошни книги
 home-reading-stats-summary = статистика за четене
 home-continue-only = Само „Продължаване на четенето“
@@ -1124,6 +1228,9 @@ covers-series-badges-note = От метаданните за серията на
 covers-kw-previews = миниатюри
 covers-kw-stretch = съотношение, полета, рамки, побиране
 covers-kw-series = значки
+covers-format-tags = Формати върху книгите
+covers-format-tags-note = Показва PDF, CBZ, FB2 и други формати върху кориците и в списъчния изглед. EPUB, най-често срещаният формат, не се показва.
+covers-kw-formats = pdf, epub, cbz, fb2, файлов тип, разширение, значки
 progress-style-solid = Плътна
 progress-style-dotted = Пунктирана
 progress-by-length = по дължина
@@ -1270,7 +1377,7 @@ sleep-pictures-note-skipped =
         [0] Няма готови изображения: вместо това се показва корицата на книгата
         [one] { $ready } изображение е готово
        *[other] { $ready } изображения са готови
-    }, { $skipped } пропуснати. { $folder }
+    }, пропуснати: { $skipped }. { $folder }
 sleep-kw-show = скрийнсейвър, тапет, корица, изображения
 sleep-kw-cover-fill = скрийнсейвър, изрязване, мащаб, ленти, побиране
 sleep-kw-cover-background = скрийнсейвър, бял, черен, ленти
@@ -1482,7 +1589,7 @@ dicts-err-delete-read-detail = Инсталираните речници не м
 dicts-err-delete-stopped = Услугата за речници спря. Опитайте отново.
 dicts-err-prefs-reread = Предпочитанията за речници можаха да се прочетат отново, затова нищо не е променено. Направете промяната пак.
 dicts-err-prefs-too-big = Предпочитанията за речници надвишават лимита от 1 МиБ. Първо премахнете неизползваните набори или забравете липсващите речници.
-dicts-assigned-to = Зададен към { $name }
+dicts-assigned-to = Зададен на { $name }
 dicts-built-in = Вграден
 dicts-card-always-bottom = Винаги в долната част
 dicts-card-away-from-word = Отваря се встрани от думата
@@ -1501,7 +1608,7 @@ dicts-detail-source-path = Път на източника:
 dicts-details = Подробности
 dicts-details-title = Подробности за речника
 dicts-disable = Изключване
-dicts-edit-language-codes = Редактиране на езиковите кодове
+dicts-edit-language-codes = Промяна на кодовете
 dicts-editor-languages-placeholder = Езикови кодове
 dicts-editor-set-placeholder = Име на набора
 dicts-enable = Включване
@@ -1511,9 +1618,9 @@ dicts-forget = Забравяне на речника
 dicts-forget-sub = Премахване на предпочитанията му от всеки набор
 dicts-get-dictionaries = Изтегляне на речници
 dicts-hint-languages = Езикови кодове, разделени със запетаи: en, ru, fr. Празно ги изчиства. Задаването на език го премества от предишния му набор.
-dicts-hint-new = Новите набори започват с изключени всички речници. Включете ги в реда, в който искате да се пробват.
+dicts-hint-new = Новите набори започват с изключени всички речници. Включете ги в реда, в който искате да се претърсват.
 dicts-hint-rename = Изберете име за този набор от речници.
-dicts-invalid-language-tag = Невалиден езиков етикет
+dicts-invalid-language-tag = Невалиден езиков код
 dicts-languages = Езици
 dicts-loc-needs-preparation = Нужна е подготовка · { $location }
 dicts-loc-read-error = Грешка при четене · { $location }
@@ -1577,7 +1684,7 @@ dicts-wordforms-russian-available = Руски е наличен
 dicts-wordforms-unsupported-detail = Речникът Hunspell { $dictionary } използва кодировката { $encoding }, която Verso не може да чете, затова думите на { $language } не получават основни форми. Инсталирайте негово копие в UTF-8 и докоснете „Повторно сканиране“.
 dicts-wordforms-unsupported-sub = Неподдържана кодировка { $encoding } · използвайте копие в UTF-8
 dicts-wordforms-unused-first = използва се само първият по име
-dicts-wordforms-unused-own = { $language } използва собствени словоформи
+dicts-wordforms-unused-own = { $language } използва собствените си словоформи
 lookup-action-extend = Разширяване
 lookup-action-highlight = Маркиране
 lookup-action-note = Бележка
@@ -1752,7 +1859,7 @@ transfer-exit-message = Променихте данните на Verso през 
 transfer-later-toast = Verso може да презапише промените ви, докато не стартира отново.
 transfer-restarting = Рестартиране…
 transfer-stopping = Спиране…
-transfer-start-again = Старт отново
+transfer-start-again = Стартиране отново
 transfer-saved-networks = Verso използва мрежите, запазени в настройките на { $device }.
 transfer-starting-title = Включване на Wi-Fi…
 transfer-waiting-title = Изчакване на свързване на Wi-Fi…
@@ -1771,6 +1878,8 @@ transfer-open-prompt = На телефона или компютъра си от
 transfer-or-ip = или { $ip }
 transfer-code-label = Код
 transfer-code-note = Само в същата Wi-Fi мрежа. QR кодът включва кода.
+transfer-locked-label = Входът е заключен
+transfer-locked-note = Твърде много грешни кодове. Докоснете Готово, след което отворете отново Wi-Fi пренос за нов код.
 transfer-no-code-label = Не е нужен код
 transfer-no-code-note = Всеки в тази Wi-Fi мрежа може да го отвори. Включете отново кода от Настройки → Wi-Fi и пренос.
 transfer-received-label = Получени
@@ -1778,6 +1887,7 @@ transfer-received-empty = Изпратените от вас книги и ре�
 transfer-activity-receiving = получава се…
 transfer-activity-deleted = Изтрит: { $name }
 transfer-activity-dictionary = Речник: { $name }
+transfer-setting-catalogs-saved = Каталозите са запазени от уеб страницата
 transfer-setting-sync-saved = Данните за вход за синхронизиране са запазени
 transfer-setting-translate = Превод: { $provider }
 downloads-install = Инсталиране
@@ -1791,7 +1901,7 @@ downloads-empty-title = Още няма изтегляния
 downloads-empty-note = Допълнителни шрифтове и словоформи се показват тук, когато версия ги предлага.
 downloads-update-first = Първо актуализирайте Verso
 downloads-update-first-note = Изтеглянията идват от най-новата версия, Verso { $version }. Актуализирайте от Настройки → Актуализации и изтегляния.
-module-remove-title = Да се премахне ли { $name }?
+module-remove-title = Премахване на { $name }?
 module-remove-message = Verso се рестартира към Начало, за да го премахне. Неговите { $size } файлове се изтриват със следващата актуализация или изтегляне.
 module-install-message = { $about }{ $download } за изтегляне, { $unpacked } след инсталиране. Verso се рестартира към Начало, за да го инсталира.
 module-fonts-reopen-note = Verso трябва да оформи книгите наново. Първото им отваряне може да отнеме повече време.
@@ -1852,11 +1962,11 @@ stats-books-count =
        *[other] { $count } книги
     }
 stats-books-empty-all = Още не са прочетени книги.
-stats-books-empty-finished = Още няма завършени книги.
+stats-books-empty-finished = Още няма прочетени книги.
 stats-books-finished-count =
     { $count ->
-        [one] { $count } завършена
-       *[other] { $count } завършени
+        [one] { $count } прочетена
+       *[other] { $count } прочетени
     }
 stats-calendar-landscape-note = { $duration } · { $days } д
 stats-calendar-tap-hint = Докоснете ден за сесиите
@@ -1869,11 +1979,11 @@ stats-chart-weekly = Четене по седмици
 stats-chart-yearly = Четене по години
 stats-chart-pages-goal = { $days } с четене · цел { $goal } страници
 stats-compact-min = { $minutes }м
-stats-compact-pages = { $pages }стр.
+stats-compact-pages = { $pages }с
 stats-daily-goal-heading = Дневна цел за четене
 stats-daily-goal-label = Дневна цел
 stats-day-empty = За този ден няма записано четене.
-stats-day-summary = { $duration } · { $pages } · { $sessions }
+stats-day-summary = { $duration } · { $pages } · { $sessions }
 stats-day-title = { $weekday }, { $date }
 stats-days =
     { $count ->
@@ -1884,9 +1994,9 @@ stats-days-compact = { $days } д
 stats-empty-note = Отворете книга и прочетете няколко страници. Времето за четене, поредиците и историята ви ще се появят тук.
 stats-empty-title = Още няма статистика за четене
 stats-filter-all = Всички
-stats-filter-finished = Завършени
-stats-finished-date = Завършена: { $date }
-stats-finished-on = Завършена на { $date }
+stats-filter-finished = Прочетени
+stats-finished-date = Прочетена: { $date }
+stats-finished-on = Прочетена на { $date }
 stats-first-read = Първо четене: { $date }
 stats-goal-kind-pages = Страници
 stats-goal-kind-time = Време
@@ -1904,21 +2014,21 @@ stats-goal-pages-left =
     }
 stats-goal-pages-pill =
     { $count ->
-        [one] Цел: { $goal } страница
-       *[other] Цел: { $goal } страници
+        [one] Цел: { $goal } стр.
+       *[other] Цел: { $goal } стр.
     }
 stats-goal-pages-today-progress =
     { $count ->
-        [one] Днес: { $done } / { $goal } страница
-       *[other] Днес: { $done } / { $goal } страници
+        [one] Днес: { $done } / { $goal } стр.
+       *[other] Днес: { $done } / { $goal } стр.
     }
 stats-goal-pill = Цел: { $goal }
 stats-goal-today-progress = Днес: { $done } / { $goal }
 stats-group-by-book = Групиране по книга
-stats-kpi-avg-day = Средно / ден с четене
-stats-kpi-books-finished = Завършени книги
+stats-kpi-avg-day = На ден с четене
+stats-kpi-books-finished = Прочетени книги
 stats-kpi-days-read = Дни с четене
-stats-kpi-pages-read = Прочетени страници
+stats-kpi-pages-read = Прочетени стр.
 stats-kpi-reading-pace = Темп на четене
 stats-kpi-time-read = Време за четене
 stats-legend-less = По-малко
@@ -1926,7 +2036,8 @@ stats-legend-more = Повече
 stats-longest-label = Най-дълга
 stats-month-finished =
     { $count ->
-       *[other] { $count } завършени
+        [one] { $count } прочетена
+       *[other] { $count } прочетени
     }
 stats-no-sessions = Няма сесии
 stats-no-time-logged = Няма записано време
@@ -1942,6 +2053,12 @@ stats-period-week = { $d1 } { $m1 } – { $d2 } { $m2 } { $year }
 stats-reading-sessions = Сесии на четене ({ $count })
 stats-removed-from-library = Премахната от библиотеката
 stats-removed-tag = Премахната
+stats-reset = Нулиране
+stats-reset-book = Нулиране
+stats-reset-book-title = Да се нулира ли статистиката за четене?
+stats-reset-book-message = Времето за четене, прочетените страници и сесиите на { $title } ще бъдат изтрити. Датите ѝ на прочитане остават. Това не може да се отмени.
+stats-reset-done = Статистиката за четене е нулирана
+stats-reset-error = Статистиката за четене не може да се нулира
 stats-save-goal-error = Целта не може да се запази
 stats-save-setting-error = Настройката не може да се запази
 stats-sessions-count =
@@ -1957,7 +2074,7 @@ stats-span-all-time = За всичко
 stats-span-month = Месец
 stats-span-week = Седмица
 stats-span-year = Година
-stats-status-finished = Завършена
+stats-status-finished = Прочетена
 stats-status-rereading = Препрочита се
 stats-streak-label = Поредица
 stats-tab-books = Книги
@@ -1966,8 +2083,8 @@ stats-tab-overview = Преглед
 stats-thousands-sep = { "\u00A0" }
 stats-title = Статистика за четене
 stats-under-min-short = <1м
-stats-untimed-finished = Отбелязана като завършена. Във Verso не е записано време за четене (импортирана или завършена по-рано).
-stats-untimed-finished-on = Отбелязана като завършена на { $date }. Във Verso не е записано време за четене (импортирана или завършена по-рано).
+stats-untimed-finished = Отбелязана като прочетена. Във Verso няма записано време за четене (импортирана или прочетена по-рано).
+stats-untimed-finished-on = Прочетена на { $date }. Във Verso няма записано време за четене (импортирана или прочетена по-рано).
 stats-untitled = Без заглавие
 stats-zero-mins = 0 мин
 
@@ -1980,7 +2097,7 @@ web-book-dnf-progress = недочетена · { $percent }%
 web-book-done = прочетена
 web-book-done-rereading = прочетена · препрочита се { $percent }%
 web-book-download-title = Изтегляне на { $name }
-web-book-finished-title = Завършена { $date }
+web-book-finished-title = Прочетена { $date }
 web-book-invalid-header = { $name }: Този файл не е валиден { $format }. Използвайте раздела „Файлове“ за други файлове.
 web-book-new = нова
 web-book-unsupported = { $name }: тук могат да се добавят само книги EPUB, PDF, FB2, комикси (CBZ, CBT), Markdown и текст (TXT). Използвайте раздела „Файлове“ за други файлове.
@@ -1988,13 +2105,32 @@ web-book-word = книга
 web-books-drop = Пуснете книги тук или
 web-books-empty = В библиотеката още няма книги.
 web-books-formats = Приема файлове .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown и .txt.
-web-books-group-loose = Отделни книги
-web-books-group-root-loose = { $root } (отделни)
+web-books-group-loose = Книги извън папки
+web-books-group-root-loose = { $root } (извън папки)
 web-books-readonly = Книгите са само за четене, докато Verso не се рестартира, защото променихте данните му във Файлове. Докоснете Готово на { $device }, после Рестартиране.
 web-books-search-empty = Няма книги, съвпадащи с „{ $query }“.
 web-cancel = Отказ
+web-catalog-add = Добавяне на каталог
+web-catalog-address = Адрес
+web-catalog-confirm-delete = Това премахва каталога от Verso. Изтеглените книги остават в библиотеката.
+web-catalog-delete-failed = Каталогът не може да се премахне.
+web-catalog-edit = Редактиране на { $name }
+web-catalog-empty = Още няма каталози. Добавете един, за да изтегляте книги от него на { $device } през Wi-Fi.
+web-catalog-http-hint = Този каталог не е шифрован: вашият вход може да се прочете в мрежата.
+web-catalog-name = Име
+web-catalog-password = Парола
+web-catalog-password-hint = Паролата никога не се показва отново: оставете я празна, за да остане запазената. Тази страница не е шифрована, така че други в мрежата могат да прочетат вашия вход: въведете го само в мрежа, на която имате доверие.
+web-catalog-password-placeholder = Запазена (оставете празно, за да я запазите)
+web-catalog-preset = Предварителна настройка
+web-catalog-readonly = Каталозите са само за четене, докато Verso не се рестартира, защото сте променили данните му във Файлове. Докоснете Готово на { $device }, след което докоснете Рестартиране.
+web-catalog-remove = Премахване
+web-catalog-save = Добавяне на каталог
+web-catalog-save-edited = Каталогът е запазен.
+web-catalog-save-failed = Каталогът не може да се запази.
+web-catalog-saved = Добавен е „{ $name }“.
+web-catalog-username = Потребителско име
 web-choose-dest-first = Първо изберете папка за местоназначение.
-web-choose-files = Избор на файлове
+web-choose-files = Изберете файлове
 web-close = Затваряне
 web-confirm-delete-all-title = Да се изтрие ли всичко от „{ $name }“?
 web-confirm-delete-book = Това премахва файла на книгата и напредъка ви в четенето от { $device }.
@@ -2126,6 +2262,7 @@ web-hl-style-strikethrough = Зачертаване
 web-hl-style-underline = Подчертаване
 web-kept-existing = Запазен е файлът, който вече е там: { $name }.
 web-login-busy = Изчакайте малко и опитайте отново.
+web-login-locked = Твърде много грешни кодове. Входът е заключен: на { $device } докоснете Готово, след което отворете отново Wi-Fi пренос за нов код.
 web-login-new-code = Твърде много опити. { $device } вече показва нов код.
 web-login-wrong = Този код не работи. Проверете кода на { $device }.
 web-more-queued =
@@ -2164,6 +2301,7 @@ web-save-to = Запазване в:
 web-search-books-label = Търсене на книги
 web-search-books-placeholder = Търсене на книги…
 web-search-highlighted-label = Търсене на книги с маркировки
+web-settings-catalogs = Каталози
 web-settings-sync = Синхронизиране
 web-settings-translation = Превод
 web-shot-close = Затваряне на прегледа
@@ -2189,6 +2327,7 @@ web-status-battery = { $percent }% батерия
 web-status-battery-charging = { $percent }% батерия, зарежда се
 web-status-free = { $size } свободни
 web-sync-address = Адрес на сървъра
+web-sync-address-needs-password = Въведете отново паролата за новия сървър.
 web-sync-enter-password = Първо въведете паролата.
 web-sync-http-hint = Този сървър не е шифрован: данните ви за вход и позициите могат да бъдат прочетени в мрежата.
 web-sync-koreader-hint = Публичният сървър на KOReader се избира на { $device }, затова адресът не се използва.
@@ -2204,6 +2343,7 @@ web-sync-save-failed = Настройките за синхронизиране 
 sync-web-address-too-long = Адресът е твърде дълъг.
 sync-web-address-spaces = Адресът не може да съдържа интервали.
 sync-web-address-scheme = Адресът трябва да започва с https:// или http://.
+sync-web-address-needs-password = Въведете отново паролата за новия сървър.
 sync-web-invalid-username = Невалидно потребителско име.
 sync-web-password-empty = Въведете парола.
 sync-web-password-too-long = Паролата е твърде дълга.
@@ -2263,10 +2403,10 @@ font-loading = Зареждане на шрифтовете…
 font-more = Още шрифтове…
 font-more-faces = { $faces } · { $size } за изтегляне
 font-more-size = { $size } за изтегляне
-reader-menu-contents = Съдържание
+reader-menu-contents = Оглавление
 reader-menu-notes = Бележки
-reader-menu-view = Изглед
-reader-menu-layout = Оформление
+reader-menu-view = Вид
+reader-menu-layout = Макет
 layout-title = Оформление на страницата
 layout-bar-top = Горна лента
 layout-bar-bottom = Долна лента
@@ -2310,14 +2450,14 @@ end-read-in-days =
 end-undo = Отмяна
 end-home = Начало
 end-next-book = Следваща: { $title }
-end-finished = Завършена
+end-finished = Прочетена
 offer-lost = Позицията ви в KOReader не може да се намери. Отворена в началото.
 offer-another-device = Друго устройство
 offer-card-title = { $device }: стр. { $page } · { $percent }%
-offer-ahead = Пред тази страница
-offer-behind = Зад тази страница
-offer-ahead-at = { $age } · пред тази страница
-offer-behind-at = { $age } · зад тази страница
+offer-ahead = След тази страница
+offer-behind = Преди тази страница
+offer-ahead-at = { $age } · след тази страница
+offer-behind-at = { $age } · преди тази страница
 offer-go-there = Отиване там
 offer-stay-here = Оставане тук
 sync-pill-go-there = { $device }: стр. { $page } · Отиване там
@@ -2329,10 +2469,10 @@ bookmark-remove-action = Премахване
 search-title = Търсене в книгата
 search-placeholder = Дума или фраза
 search-submit = Търсене
-search-return = Връщане
+search-return = Назад
 search-return-page = Връщане към страница { $page }
 search-result-page = { $chapter } · страница { $page }
-search-results = Резултати
+search-results = Обзор
 search-show-bar = Показване на лентата
 search-counter = { $current } от { $total }
 search-prompt = Въведете дума или фраза
@@ -2412,7 +2552,7 @@ notes-import-summary =
     }, { $bookmarks ->
         [one] { $bookmarks } отметка
        *[other] { $bookmarks } отметки
-    } · { $duplicates } вече импортирани · { $unresolved } неразрешени · { $unsupported } неподдържани
+    } · вече импортирани: { $duplicates } · неразрешени: { $unresolved } · неподдържани: { $unsupported }
 notes-import-unresolved-highlights = Неразрешените маркировки се импортират без страница.
 notes-import-unresolved-bookmarks = Неразрешените отметки се пропускат.
 notes-import-one-way = Еднопосочен импорт. Файловете на KOReader остават непроменени.
@@ -2428,6 +2568,7 @@ common-delete = Изтриване
 book-author-unknown = Неизвестен автор
 book-details-author = Автор: { $author }
 book-details-file = Файл: { $path }
+book-details-format = Формат: { $format }
 book-details-language = Език: { $language }
 book-details-metadata-error = Грешка в метаданните: { $error }
 book-details-series = Серия: { $series }
@@ -2442,7 +2583,7 @@ book-stats-pace = Темп на четене: { $pace } думи/мин
 book-stats-pages-read = Прочетени страници: { $pages }
 book-stats-time-read = Време за четене: { $duration }
 book-status-did-not-finish = Недочетена
-book-status-finished = Завършена
+book-status-finished = Прочетена
 book-status-new = Нова
 book-status-rereading = препрочита се { $percent }%
 home-card-library = Библиотека
@@ -2490,10 +2631,10 @@ library-action-delete-dots = Изтриване…
 library-action-details = Подробности
 library-action-folder-details = Подробности
 library-action-mark-all-finished = Отбелязване на всички като прочетени
-library-action-mark-all-unfinished = Отбелязване на всички като непрочетени
+library-action-mark-all-unfinished = Отбелязване на всички като незавършени
 library-action-mark-dnf = Отбелязване като недочетена
 library-action-mark-finished = Отбелязване като прочетена
-library-action-mark-unfinished = Отбелязване като непрочетена
+library-action-mark-unfinished = Отбелязване като незавършена
 library-action-move = Преместване
 library-action-new-folder = Нова папка…
 library-action-open = Отваряне
@@ -2579,7 +2720,7 @@ library-folder-renamed = Папката е преименувана
 library-go-to-page = Към страница
 library-loading-states = Зареждане на състоянията на четене…
 library-mark-confirm-finished = Отбелязване като прочетени
-library-mark-confirm-unfinished = Отбелязване като непрочетени
+library-mark-confirm-unfinished = Отбелязване като незавършени
 library-mark-folder-finished-body =
     { $count ->
         [one] Да се отбележи ли 1 книга в „{ $name }“ и нейните подпапки като прочетена? Позициите за четене се запазват.
@@ -2589,11 +2730,11 @@ library-mark-folder-finished-title = Да се отбележи ли папка�
 library-mark-folder-finished-unknown-body = Да се отбележат ли книгите в „{ $name }“ и нейните подпапки като прочетени? Позициите за четене се запазват.
 library-mark-folder-unfinished-body =
     { $count ->
-        [one] Да се отбележи ли 1 книга в „{ $name }“ и нейните подпапки като непрочетена? Тя се връща там, където сте спрели да четете.
-       *[other] Да се отбележат ли { $count } книги в „{ $name }“ и нейните подпапки като непрочетени? Те се връщат там, където сте спрели да четете.
+        [one] Да се отбележи ли 1 книга в „{ $name }“ и нейните подпапки като незавършена? Тя се връща там, където сте спрели да четете.
+       *[other] Да се отбележат ли { $count } книги в „{ $name }“ и нейните подпапки като незавършени? Те се връщат там, където сте спрели да четете.
     }
-library-mark-folder-unfinished-title = Да се отбележи ли папката като непрочетена?
-library-mark-folder-unfinished-unknown-body = Да се отбележат ли книгите в „{ $name }“ и нейните подпапки като непрочетени? Те се връщат там, където сте спрели да четете.
+library-mark-folder-unfinished-title = Да се отбележи ли папката като незавършена?
+library-mark-folder-unfinished-unknown-body = Да се отбележат ли книгите в „{ $name }“ и нейните подпапки като незавършени? Те се връщат там, където сте спрели да четете.
 library-mark-group-finished-body =
     { $count ->
         [one] Да се отбележи ли 1 книга в „{ $name }“ като прочетена? Позициите за четене се запазват.
@@ -2603,17 +2744,17 @@ library-mark-group-finished-title = Да се отбележат ли всичк
 library-mark-group-finished-unknown-body = Да се отбележат ли книгите в „{ $name }“ като прочетени? Позициите за четене се запазват.
 library-mark-group-unfinished-body =
     { $count ->
-        [one] Да се отбележи ли 1 книга в „{ $name }“ като непрочетена? Тя се връща там, където сте спрели да четете.
-       *[other] Да се отбележат ли { $count } книги в „{ $name }“ като непрочетени? Те се връщат там, където сте спрели да четете.
+        [one] Да се отбележи ли 1 книга в „{ $name }“ като незавършена? Тя се връща там, където сте спрели да четете.
+       *[other] Да се отбележат ли { $count } книги в „{ $name }“ като незавършени? Те се връщат там, където сте спрели да четете.
     }
-library-mark-group-unfinished-title = Да се отбележат ли всички като непрочетени?
-library-mark-group-unfinished-unknown-body = Да се отбележат ли книгите в „{ $name }“ като непрочетени? Те се връщат там, където сте спрели да четете.
+library-mark-group-unfinished-title = Да се отбележат ли всички като незавършени?
+library-mark-group-unfinished-unknown-body = Да се отбележат ли книгите в „{ $name }“ като незавършени? Те се връщат там, където сте спрели да четете.
 library-marked-dnf = Отбелязана като недочетена
 library-marked-finished = Отбелязана като прочетена
 library-marked-group-finished = Отбелязани като прочетени: { $books } в „{ $name }“
 library-marked-group-partial = Състоянието на книгата не може да се запази: { $error }. Отбелязани: { $books }.
-library-marked-group-unfinished = Отбелязани като непрочетени: { $books } в „{ $name }“
-library-marked-unfinished = Отбелязана като непрочетена
+library-marked-group-unfinished = Отбелязани като незавършени: { $books } в „{ $name }“
+library-marked-unfinished = Отбелязана като незавършена
 library-marking-progress = Отбелязване на „{ $name }“…
 library-missing-folders-line1 =
     { $count ->
@@ -2628,19 +2769,19 @@ library-missing-folders-line2 =
 library-move-cancelled =
     { $skipped ->
         [0] Преместени { $moved } от { $total } · останалите са оставени на място
-       *[other] Преместени { $moved } от { $total } · { $skipped } пропуснати · останалите са оставени на място
+       *[other] Преместени { $moved } от { $total } · пропуснати: { $skipped } · останалите са оставени на място
     }
 library-move-failed-header =
     { $skipped ->
         [0] Преместени { $moved } от { $total }, преди да спре.
-       *[other] Преместени { $moved } от { $total } ({ $skipped } пропуснати), преди да спре.
+       *[other] Преместени { $moved } от { $total } (пропуснати: { $skipped }), преди да спре.
     }
 library-move-incomplete-title = Преместването е непълно
 library-move-partial-toast = Преместени { $moved } от { $total }, преди да спре
 library-moved-items =
     { $skipped ->
         [0] Преместени: { $items }
-       *[other] Преместени: { $items } · { $skipped } пропуснати
+       *[other] Преместени: { $items } · пропуснати: { $skipped }
     }
 library-new-folder-title = Нова папка
 library-no-books-found-in = Няма намерени книги в { $paths }.
@@ -2677,7 +2818,7 @@ library-selection-count =
         [one] 1 избрана
        *[other] { $count } избрани
     }
-library-selection-moving = Премества се { $items }
+library-selection-moving = Преместване на { $items }
 library-selection-word = избрани
 library-starts-with = Започва с { $start }
 library-synopsis-empty = Тази книга няма резюме
