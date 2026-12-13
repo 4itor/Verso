@@ -948,6 +948,7 @@ if [ -d "${KPM_DIR}" ]; then
     [ "$(cat "${R}/verso/fonts/User.ttf")" = "user font" ] || fail "user font modified"
     [ "$(cat "${R}/documents/book.epub")" = "a book" ] || fail "book modified"
     [ -z "$(find "${R}" -name '*.kpm-tmp')" ] || fail "staging files left: $(find "${R}" -name '*.kpm-tmp')"
+    absent "${W}/kpm-v1/payload"
 
     begin "kpm upgrade replaces app files without touching verso/data or verso/ssh"
     kpm_run "${W}/kpm-v1" uninstall.sh upgrade || fail "uninstall.sh upgrade exited non-zero"
