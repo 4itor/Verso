@@ -912,7 +912,7 @@ impl Walker {
         // the inner types are. Only a missing outer type lets the
         // href's extension decide.
         let _ = link.indirect_type.as_deref();
-        let indirect_bad = link.indirect && !mime.is_empty() && format.is_none();
+        let indirect_bad = link.indirect && !mime.is_empty() && (format.is_none() || mime_missing_or_octet);
         let access = if indirect_bad || access == Access::Other { Access::Other } else { access };
         if let Some(nav) = draft.navigation.take() {
             self.urls_retained -= nav.len();
@@ -1387,12 +1387,12 @@ mod tests {
     #[test]
     fn indirect_inner_type_never_makes_a_file_downloadable() {
         let feed = parse_str(&feed_with(
-            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/vnd.adobe.acsm+xml" href="book.acsm"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/octet-stream" href="licence.bin"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" href="plain.epub"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/epub+zip; charset=utf-8" href="params.epub"/></entry>"#,
+            r#"<entry><id>1</id><title>T</title><link rel="http://opds-spec.org/acquisition" type="application/vnd.adobe.acsm+xml" href="book.acsm"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/octet-stream" href="licence.bin"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" href="plain.epub"><opds:indirectAcquisition type="application/epub+zip"/></link><link rel="http://opds-spec.org/acquisition" type="application/epub+zip; charset=utf-8" href="params.epub"/><link rel="http://opds-spec.org/acquisition" type="application/octet-stream" href="licence.epub"><opds:indirectAcquisition type="application/epub+zip"/></link></entry>"#,
         ));
         let book = only_book(&feed);
         let got: Vec<_> =
             book.acquisitions().iter().map(|a| (a.href.as_str(), a.format, a.access, a.downloadable())).collect();
-        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got.len(), 5, "{got:?}");
         // Explicit non-book outer type: never downloadable, whatever
         // the inner type says, and access is Other.
         assert_eq!(got[0].1, None);
@@ -1408,6 +1408,11 @@ mod tests {
         // MIME parameters are ignored.
         assert_eq!(got[3].1, Some(BookFormat::Epub));
         assert!(got[3].3, "{got:?}");
+        // An explicit octet-stream over a bookish href, under an
+        // indirectAcquisition, is never downloadable either.
+        assert_eq!(got[4].1, Some(BookFormat::Epub));
+        assert_eq!(got[4].2, Access::Other);
+        assert!(!got[4].3, "{got:?}");
     }
 
     #[test]
