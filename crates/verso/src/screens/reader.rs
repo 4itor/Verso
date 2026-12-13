@@ -615,8 +615,9 @@ impl Reader {
     /// Recomputes `bars.hidden` from the active switch, text map, page flows
     /// and left-out Contents entries, dropping entries that no longer
     /// resolve. When it changes: clears cached chapter ticks, renumbers an
-    /// open Contents and asks for the pages turns now land on.
-    pub(super) fn rebuild_hidden(&mut self) {
+    /// open Contents, updates the menu slider bounds, and asks for the pages
+    /// turns now land on. Returns whether `bars.hidden` changed.
+    pub(super) fn rebuild_hidden(&mut self) -> bool {
         use reader::hidden::{manual_sections, marked_pages};
         // A book with no text gets a length-0 map; it resolves nothing, like
         // a map that hasn't arrived.
@@ -642,7 +643,8 @@ impl Reader {
         } else {
             Hidden::default()
         };
-        if self.bars.hidden != hidden {
+        let changed = self.bars.hidden != hidden;
+        if changed {
             self.bars.hidden = hidden;
             self.bars.ticks = None;
             // Skipping turns land elsewhere now.
@@ -663,8 +665,14 @@ impl Reader {
                     self.pages,
                     self.bars.pages_stale,
                 );
+            } else if let Overlay::Menu(menu) = &mut self.overlay
+                && !menu.progress.is_dragging()
+            {
+                menu.progress.value = self.bars.hidden.main_index(self.target, self.pages) as f32;
+                menu.progress.max = self.bars.hidden.main_total(self.pages).saturating_sub(1) as f32;
             }
         }
+        changed
     }
     /// Asks again for the pages the next turns land on, once the target is on
     /// screen with no turn, jump or layout under way (else they ask anyway).

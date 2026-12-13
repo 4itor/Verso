@@ -670,6 +670,57 @@ fn a_left_out_chapter_is_out_of_the_counts_until_counted_in_again() {
         (vec![appendix.clone()], 5_000, Some(4_000))
     );
 
+    // On a relayout whose Reply::Page arrives and presents before a pending
+    // Contents, Reply::Contents refreshes an open menu slider and re-arms
+    // save_pending so main progress replaces the raw save.
+    let t = Theme::for_dpi(150);
+    let toc = r.toc.clone();
+    r.relayout();
+    test_cx(&t, |cx| {
+        r.menu(cx);
+        r.receive(
+            Reply::Opened {
+                generation: r.cache.generation,
+                metadata: Metadata::default(),
+                toc: Default::default(),
+                page_map: Default::default(),
+                pages: 10,
+                current: 4,
+                part: 0,
+                pdf: None,
+                lost: false,
+                contents_pending: true,
+                flows: Vec::new(),
+                starts: vec![],
+            },
+            cx,
+        );
+        let mut page = (*page_at(4, 4_000, Some(4_000))).clone();
+        page.generation = r.cache.generation;
+        r.receive(Reply::Page(Arc::new(page)), cx);
+    });
+    r.after_present();
+    r.flush_position().unwrap();
+    assert_eq!(r.store.book("book").progress, 4_000, "raw progress saved while Contents were pending");
+    assert!(!r.save_pending);
+    if let Overlay::Menu(menu) = &r.overlay {
+        assert_eq!((menu.progress.value, menu.progress.max), (4.0, 9.0));
+    } else {
+        panic!("expected the menu");
+    }
+    test_cx(&t, |cx| {
+        r.receive(Reply::Contents { generation: r.cache.generation, toc }, cx);
+    });
+    assert!(r.save_pending, "Reply::Contents must re-save main progress");
+    if let Overlay::Menu(menu) = &r.overlay {
+        assert_eq!((menu.progress.value, menu.progress.max), (4.0, 7.0));
+    }
+    r.overlay = Overlay::None;
+    r.after_present();
+    r.flush_position().unwrap();
+    let saved = r.store.book("book");
+    assert_eq!((saved.progress, saved.raw_progress), (5_000, Some(4_000)));
+
     assert!(r.set_section_hidden(&appendix, false));
     assert_eq!(counts(&r), (40, "5 / 10".into(), Some(6_000)));
     r.after_present();

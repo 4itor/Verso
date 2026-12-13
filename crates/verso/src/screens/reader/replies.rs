@@ -204,8 +204,11 @@ impl Reader {
                 self.contents_pending = false;
                 self.bars.ticks = None;
                 // Left-out sections resolve against the Contents: after a
-                // relayout no text map follows to rebuild them.
-                self.rebuild_hidden();
+                // relayout no text map follows to rebuild them, so a page
+                // already presented with an empty Contents must re-save.
+                if self.rebuild_hidden() || self.sections_pruned {
+                    self.save_pending = true;
+                }
                 if matches!(self.overlay, Overlay::Contents(_)) {
                     self.open_contents(cx.theme);
                 }

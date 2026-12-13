@@ -473,14 +473,21 @@ impl Kobo {
     }
 
     /// Reads the cable events waiting on the socket, whose poll flags are
-    /// `revents`; an errored socket is dropped, so it can't spin the poll.
+    /// `revents`; an errored socket is dropped, so it can't spin the poll,
+    /// while `POLLERR` still lets `socket.read` consume and recover from
+    /// netlink `ENOBUFS` overruns.
     fn read_uevents(&mut self, revents: i16) {
         let Some(socket) = &mut self.uevents else { return };
         let mut events = Vec::new();
-        let read = if revents & POLL_FAILED != 0 {
+        let read = if revents & (libc::POLLHUP | libc::POLLNVAL) != 0 {
             Err(std::io::Error::other(format!("poll flags {revents:#x}")))
         } else {
-            socket.read(&mut events)
+            match socket.read(&mut events) {
+                Ok(false) if revents & POLL_FAILED != 0 => {
+                    Err(std::io::Error::other(format!("poll flags {revents:#x}")))
+                }
+                other => other,
+            }
         };
         let lost = match read {
             Ok(lost) => lost,
