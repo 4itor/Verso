@@ -102,6 +102,10 @@ pub fn wait_ms(deadline: Option<Instant>) -> i32 {
     }
 }
 
+/// The poll flags of a descriptor that failed: it stays ready, so a loop
+/// that doesn't drop it spins.
+pub const POLL_FAILED: i16 = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+
 /// Polls `fds` for input, filling `pfds` (kept by the caller to reuse its
 /// allocation) in the same order. `Ok(None)` means a signal interrupted the
 /// wait (the caller checks `take_quit` at the top of its loop); `Ok(Some(n))`

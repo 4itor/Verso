@@ -27,7 +27,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::eink::display::{Display, Setup};
 pub use super::eink::display::{restore_fb_grayscale, restore_fb_rotate};
 use super::eink::event_loop::{
-    drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
+    POLL_FAILED, drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
 };
 use super::eink::input::{self, KeySource, Remote, TouchInput};
 use super::kindle_light::FrontlightWriter;
@@ -138,7 +138,7 @@ impl Inputs {
         for i in (0..pfds.len()).rev().filter(|&i| pfds[i].revents != 0) {
             let source = &mut self.keys[i];
             let before = queue.len();
-            let read = if pfds[i].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            let read = if pfds[i].revents & POLL_FAILED != 0 {
                 Err(anyhow!("poll flags {:#x}", pfds[i].revents))
             } else {
                 source.read(orientation, &mut self.gate, queue)
@@ -805,7 +805,7 @@ impl Platform for Kindle {
                     }
                 }
                 let pfd = &self.pfds[0];
-                if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if pfd.revents & POLL_FAILED != 0 {
                     bail!("the touchscreen stopped working (poll flags {:#x})", pfd.revents);
                 }
                 let inputs = self.inputs.as_mut().expect("finish_startup opened the inputs");

@@ -52,7 +52,7 @@ use fbink_sys as fb;
 use super::eink::display::{Display, Setup, hwtcon_night};
 pub use super::eink::display::{restore_fb_bpp, restore_fb_rotate};
 use super::eink::event_loop::{
-    drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
+    POLL_FAILED, drain_wake, fd_waker, install_signal_handlers, new_wake_fd, poll_fds, take_quit, wait_ms,
 };
 use super::eink::input::{self, KeySource, SystemKey, TouchInput};
 use super::kobo_light;
@@ -410,14 +410,23 @@ impl Kobo {
         let awake = self.sleeper.awake();
         let before = self.queue.len();
         let out = if awake { &mut self.queue } else { &mut self.asleep_input };
-        self.touch.read(out)?;
+        if pfds[0].revents & libc::POLLIN != 0 {
+            self.touch.read(out)?;
+        }
         // Backwards, so dropping a device doesn't shift the ones left.
         for i in (0..self.keys.len()).rev() {
-            if pfds[2 + i].revents == 0 {
+            let revents = pfds[2 + i].revents;
+            if revents == 0 {
                 continue;
             }
             let source = &mut self.keys[i];
-            if let Err(e) = source.read(self.display.orientation, &mut self.gate, out) {
+            // An errored device stays readable to poll: drop it, or it spins.
+            let read = if revents & POLL_FAILED != 0 {
+                Err(anyhow::anyhow!("poll flags {revents:#x}"))
+            } else {
+                source.read(self.display.orientation, &mut self.gate, out)
+            };
+            if let Err(e) = read {
                 log::warn!("{}: {e:#}; no longer read", source.label());
                 self.keys.remove(i);
             }
@@ -463,11 +472,17 @@ impl Kobo {
         plugged
     }
 
-    /// Reads the cable events waiting on the socket.
-    fn read_uevents(&mut self) {
+    /// Reads the cable events waiting on the socket, whose poll flags are
+    /// `revents`; an errored socket is dropped, so it can't spin the poll.
+    fn read_uevents(&mut self, revents: i16) {
         let Some(socket) = &mut self.uevents else { return };
         let mut events = Vec::new();
-        let lost = match socket.read(&mut events) {
+        let read = if revents & POLL_FAILED != 0 {
+            Err(std::io::Error::other(format!("poll flags {revents:#x}")))
+        } else {
+            socket.read(&mut events)
+        };
+        let lost = match read {
             Ok(lost) => lost,
             Err(e) => {
                 log::warn!("uevent socket: {e}; no more cable events");
@@ -718,11 +733,12 @@ impl Platform for Kobo {
                     self.pfds = pfds;
                     return Ok(Some(Event::Background));
                 }
-                if pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                if pfds[0].revents & POLL_FAILED != 0 {
                     bail!("the touchscreen stopped working (poll flags {:#x})", pfds[0].revents);
                 }
-                if self.uevents.is_some() && pfds.last().is_some_and(|p| p.revents != 0) {
-                    self.read_uevents();
+                let uevent_flags = if self.uevents.is_some() { pfds.last().map_or(0, |p| p.revents) } else { 0 };
+                if uevent_flags != 0 {
+                    self.read_uevents(uevent_flags);
                 }
                 self.read_input(&pfds)?;
             }
