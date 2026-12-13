@@ -264,6 +264,7 @@ fn classifies_every_class_ignoring_case() {
         (&["linkss"], Class::App),
         (&["linkfonts", "fonts"], Class::App),
         (&["python3"], Class::App),
+        (&["kmc", "kpm", "kpm.db"], Class::App),
         (&["documents", "KUAL-KDK-2.0.azw2"], Class::App),
         (&["documents", "kual.azw2.epub"], Class::User),
         (&["documents", "KUAL", "x.azw2"], Class::User),
