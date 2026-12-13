@@ -374,6 +374,8 @@ impl Client {
     }
 
     /// Like `post_form`, with extra request headers (such as `Authorization`).
+    /// With headers, redirects are not followed and a 3xx is an error, so
+    /// a credential is never resent to a redirect target.
     pub fn post_form_headers(
         &self,
         url: &str,
@@ -382,10 +384,22 @@ impl Client {
         limit: u64,
     ) -> Result<Vec<u8>, FetchError> {
         let mut request = self.configure(self.agent.post(url), true);
+        if !headers.is_empty() {
+            request = request.config().max_redirects(0).build();
+        }
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        read(request.send_form(form.iter().copied()), limit)
+        let response = request.send_form(form.iter().copied());
+        // ureq errors only on 4xx/5xx, so the unfollowed 3xx above would
+        // otherwise come back as an empty Ok body.
+        if !headers.is_empty()
+            && let Ok(response) = &response
+            && response.status().is_redirection()
+        {
+            return Err(FetchError::Status(response.status().as_u16()));
+        }
+        read(response, limit)
     }
 
     /// GETs `url` with extra request headers and returns the answer
@@ -1001,6 +1015,27 @@ pub(crate) mod tests {
         let server = Server::start(vec![("/a", Reply::Redirect("/b".into())), ("/b", Reply::Redirect("/a".into()))]);
         assert!(matches!(client(2000).get(&server.url("/a"), 100), Err(FetchError::Other(_))));
         assert_eq!(server.paths().len(), MAX_REDIRECTS as usize + 1);
+    }
+
+    #[test]
+    fn a_credentialed_post_is_not_redirected_and_a_3xx_is_an_error() {
+        let server = Server::start(vec![
+            ("/form", Reply::Answer(307, "Location: /elsewhere\r\n".into(), Vec::new())),
+            ("/plain", Reply::Redirect("/elsewhere".into())),
+            ("/elsewhere", Reply::Ok(b"ok".to_vec())),
+        ]);
+        let result = client(2000).post_form_headers(
+            &server.url("/form"),
+            &[("Authorization", "DeepL-Auth-Key secret")],
+            &[("text", "hi")],
+            100,
+        );
+        assert_eq!(result, Err(FetchError::Status(307)));
+        assert_eq!(server.paths(), ["/form"]);
+        assert_eq!(server.request(0).authorization, "DeepL-Auth-Key secret");
+        // Without headers a redirect is still followed, as before.
+        assert_eq!(client(2000).post_form(&server.url("/plain"), &[("text", "hi")], 100).unwrap(), b"ok");
+        assert_eq!(server.paths(), ["/form", "/plain", "/elsewhere"]);
     }
 
     #[test]
