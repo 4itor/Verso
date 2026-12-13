@@ -571,6 +571,40 @@ fn a_cold_load_persists_the_filtered_snapshot_for_a_removed_catalogue() {
 }
 
 #[test]
+fn an_unreadable_records_file_is_neither_set_aside_nor_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    // A records file that exists but can't be read (a permission error,
+    // not a broken file) may hold every record: a later download must
+    // not replace it with this session's records alone.
+    let b = Bench::new();
+    b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
+    assert_eq!(b.run(&b.job("e1", "First", &[], Some(EPUB.len() as u64))), Ok(()));
+    let path = b.store.root().join(FILE);
+    let before = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        // Root reads through any mode: nothing to show here.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let fresh_store = Store::at(b.root.join("data"));
+    fresh_store.with_space_free({
+        let free = b.free.clone();
+        Arc::new(move |_| Ok(free.load(Ordering::Relaxed)))
+    });
+    fresh_store.install_library_worker(&b._worker);
+    let fresh = fresh_store.catalog_downloads();
+    // The thread loads the records ahead of the job, then the job
+    // finishes and would record.
+    let job = b.job("e2", "Second", &[], Some(EPUB.len() as u64));
+    assert_eq!(b.download_and_wait(&fresh, &job), Ok(()));
+    assert!(fresh.status().book("cat1", "e2").is_some(), "the session still shows its own download");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the file was not written over");
+    assert!(!path.with_extension("json.bad").exists(), "the file was not set aside");
+}
+
+#[test]
 fn jobs_run_one_at_a_time() {
     let b = Bench::new();
     b.serve_book("/book.epub", Serve::Ok(EPUB.to_vec()));
@@ -1075,7 +1109,7 @@ fn oversized_entry_keys_are_compacted_at_derivation_and_round_trip() {
     .collect();
     let legacy_path = b.store.root().join("legacy.json");
     crate::store::atomic_bytes(&legacy_path, &serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let back = load_records(&legacy_path);
+    let back = load_records(&legacy_path).unwrap();
     let book_of = |entry: &str| back.iter().find(|r| r.1 == entry).map(|r| r.2.as_str());
     assert_eq!(book_of(short), Some("b1"));
     assert_eq!(book_of(&stored_a), Some("b2"), "a raw long key normalizes at load");
@@ -1090,7 +1124,7 @@ fn oversized_entry_keys_are_compacted_at_derivation_and_round_trip() {
     .collect();
     let hashed_path = b.store.root().join("hashed.json");
     crate::store::atomic_bytes(&hashed_path, &serde_json::to_vec(&hashed_file).unwrap()).unwrap();
-    let back = load_records(&hashed_path);
+    let back = load_records(&hashed_path).unwrap();
     let book_of = |entry: &str| back.iter().find(|r| r.1 == entry).map(|r| r.2.as_str());
     assert_eq!(book_of(&stored_a), Some("b3"), "an already-hashed key is kept, not re-hashed");
     assert_eq!(book_of(&stored_prefixed), Some("b4"), "a raw prefixed key hashes at load");

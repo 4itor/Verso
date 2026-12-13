@@ -374,6 +374,11 @@ struct State {
     records: Records,
     /// The records file was read (on this service's thread).
     loaded: bool,
+    /// The records file is there but couldn't be read (a permission or
+    /// read error, not a broken file): this session keeps its records
+    /// in memory only and never writes the file, which would replace
+    /// every record in it with this session's.
+    unreadable: bool,
     /// A records load waits its turn on the download thread: queued by
     /// [`Downloads::activate`], or by a prune that raced one, ahead of
     /// the first job it runs. One request coalesces the rest.
@@ -453,6 +458,7 @@ impl Downloads {
                 status: Status::default(),
                 records: Records::default(),
                 loaded: false,
+                unreadable: false,
                 loading: false,
                 pending_prune: VecDeque::new(),
                 pending_forget: Vec::new(),
@@ -964,7 +970,10 @@ impl Downloads {
         // a catalogue no longer saved, one removed in this session, or
         // one past the cap — marks the load changed, so the filtered
         // snapshot is written back below.
-        let loaded = load_records(&self.records_path());
+        let (loaded, unreadable) = match load_records(&self.records_path()) {
+            Some(records) => (records, false),
+            None => (Vec::new(), true),
+        };
         let saved: HashSet<String> = self.store.catalogs().into_iter().map(|c| c.id).collect();
         let removed: HashSet<String> = self.lock().pending_prune.iter().cloned().collect();
         let keep = |catalog: &str| saved.contains(catalog) && !removed.contains(catalog);
@@ -1033,6 +1042,7 @@ impl Downloads {
         state.status.books = state.records.books_arc();
         state.status.downloaded = state.records.downloaded_arc();
         state.loaded = true;
+        state.unreadable = unreadable;
         state.loading = false;
         state.status.revision += 1;
         self.wake(state);
@@ -1122,7 +1132,13 @@ impl Downloads {
     /// records writers (a prune racing a finished download).
     fn persist_records(&self) {
         let _writing = self.records_write.lock_unpoisoned();
-        let snapshot = self.lock().records.snapshot();
+        let snapshot = {
+            let state = self.lock();
+            if state.unreadable {
+                return;
+            }
+            state.records.snapshot()
+        };
         let Ok(bytes) = serde_json::to_vec(&snapshot) else { return };
         if let Err(e) = atomic_bytes(&self.records_path(), &bytes) {
             log::warn!("catalogue downloads: saving the records: {e}");
@@ -1137,20 +1153,25 @@ impl Downloads {
 /// `feed::stored_record_key` exactly once (see the body).
 /// A missing file is empty; a broken or oversized one is set aside as
 /// `.bad` and reads empty (its parse error is never logged: an entry id
-/// can quote a server URL).
-fn load_records(path: &Path) -> Vec<(String, String, String)> {
+/// can quote a server URL). One that can't be opened or read is None:
+/// the file may be fine, so it is neither set aside nor written over.
+fn load_records(path: &Path) -> Option<Vec<(String, String, String)>> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(e) => {
             log::warn!("catalogue downloads: reading {}: {e}", path.display());
-            return Vec::new();
+            return None;
         }
     };
     let mut bytes = Vec::new();
-    if file.take(RECORDS_MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > RECORDS_MAX_BYTES {
+    if let Err(e) = file.take(RECORDS_MAX_BYTES + 1).read_to_end(&mut bytes) {
+        log::warn!("catalogue downloads: reading {}: {e}", path.display());
+        return None;
+    }
+    if bytes.len() as u64 > RECORDS_MAX_BYTES {
         let _ = set_aside(path, &"catalogue downloads file too large");
-        return Vec::new();
+        return Some(Vec::new());
     }
     // The current format first: an ordered list of `[catalog, entry,
     // book]` records, oldest first — the order the file was written in
@@ -1170,7 +1191,7 @@ fn load_records(path: &Path) -> Vec<(String, String, String)> {
                 .collect::<Vec<(String, String, String)>>(),
             Err(_) => {
                 let _ = set_aside(path, &"invalid catalogue downloads file");
-                return Vec::new();
+                return Some(Vec::new());
             }
         },
     };
@@ -1180,12 +1201,13 @@ fn load_records(path: &Path) -> Vec<(String, String, String)> {
     // under its compacted form, an already-hashed key is left alone
     // (never double-hashed), and a short key is untouched.
     let mut seen: HashSet<(String, String)> = HashSet::new();
-    records
+    let records = records
         .into_iter()
         .filter(|(catalog, entry, book)| !catalog.is_empty() && !entry.is_empty() && !book.is_empty())
         .map(|(catalog, entry, book)| (catalog, super::feed::stored_record_key(&entry), book))
         .filter(|(catalog, entry, _)| seen.insert((catalog.clone(), entry.clone())))
-        .collect()
+        .collect();
+    Some(records)
 }
 
 /// The format a download is saved as: the feed's, or the href
