@@ -3003,6 +3003,9 @@ $("sync-form").addEventListener("submit", async (ev) => {
   else if (!syncData.has_password) {
     addSyncNotice(tr("web-sync-enter-password"), true);
     return;
+  } else if (payload.address !== syncData.address) {
+    addSyncNotice(tr("web-sync-address-needs-password"), true);
+    return;
   }
   $("sync-save").disabled = true;
   try {
