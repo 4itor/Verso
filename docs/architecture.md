@@ -389,7 +389,9 @@ embeds every `dist/release-notes/*.txt`, so What’s new works offline.
    changes.
 3. **Authoritative vs derived:** `books/<id>.json` is authoritative; `home.json`
    and `opened.json` are derived caches serialized under `SUMMARY_WRITE` and
-   updated only on fresh open, status change and `Flush`.
+   updated only on fresh open, status change and `Flush`. Adds reselect Home
+   from the old summary plus the added books (`Store::add_to_home`), so any
+   change that can make a book Home doesn't show a winner must reselect.
 4. **Barriers:** close, sleep, relayout and quit send `Flush`, which retries any
    failed save and acknowledges only after durable disk commit.
 5. **External cache coherence:** `StoreBackend` tags its cached `BookState` with

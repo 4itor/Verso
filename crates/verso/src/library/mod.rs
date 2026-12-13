@@ -368,6 +368,18 @@ impl PathChange {
             }
         }
     }
+    /// [`Self::apply`], noting in `touched` the ids an `Add` touched: the
+    /// entry's at its path and the added book's (also the id of a tombstone it
+    /// took over). Home looks at these again (`Store::add_to_home`).
+    pub fn apply_noting_adds(&self, index: &mut LibraryIndex, touched: &mut Vec<String>) {
+        if let Self::Add(book) = self {
+            let path = collections::normalize_cow(&book.path);
+            touched.extend(index.books.iter().filter(|b| b.path == *path).map(|b| b.id.clone()));
+            touched.push(index.add_book((**book).clone()).id);
+        } else {
+            self.apply(index);
+        }
+    }
     /// Updates Home's library counts for this edit. A removed text file's
     /// size can't be read any more, so only its name decides (`text_files`);
     /// removed books come from the index, where they were listed.

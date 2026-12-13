@@ -1,7 +1,7 @@
 //! The worker thread's loop: `Background::run` waits for requests and runs
 //! `pass` (scan, covers, identities), finished-state batches, recursive counts
 //! and deletes, sleep pictures and one-shot sleep covers, queued `change_paths`, and publishing
-//! (`changed`, `publish`, `save`, `set_status`) and Home (`rebuild_home`, `refresh_home_metadata`).
+//! (`changed`, `publish`, `save`, `set_status`) and Home (`rebuild_home`, `add_to_home`, `refresh_home_metadata`).
 //! `hierarchy` and `groups` build the cached Collections hierarchy and groups
 //! each publication ships.
 use super::cover_work::{cover_key, stale_cover_keys};
@@ -442,6 +442,10 @@ impl Background {
             .iter()
             .any(|(_, c, _)| matches!(c, PathChange::Add(_)))
             .then(|| self.index.books.iter().map(|b| cover_key(b, color, self.stretch_covers)).collect::<HashSet<_>>());
+        // Ids Home must look at again when the batch only adds (see
+        // `Store::add_to_home`); `None` rebuilds Home in full.
+        let mut touched =
+            changes.iter().all(|(_, c, _)| matches!(c, PathChange::Add(_) | PathChange::AddEmpty(_))).then(Vec::new);
         for (revision, change, _) in changes {
             match change {
                 PathChange::Remove(path) => {
@@ -462,7 +466,10 @@ impl Background {
                 }
                 PathChange::Move(_, _) | PathChange::AddEmpty(_) => {}
             }
-            change.apply(&mut self.index);
+            match &mut touched {
+                Some(touched) => change.apply_noting_adds(&mut self.index, touched),
+                None => change.apply(&mut self.index),
+            }
             self.revision = *revision;
         }
         if let Some(old_keys) = old_keys {
@@ -492,8 +499,11 @@ impl Background {
             }
             self.set_status(self.status.scanning, self.status.working, &all);
         }
-        // This also runs during shutdown; stop between records then.
-        self.rebuild_home();
+        match touched {
+            Some(touched) => self.add_to_home(&touched),
+            // This also runs during shutdown; stop between records then.
+            None => self.rebuild_home(),
+        }
         self.publish();
         {
             let mut state = self.channel.lock();
@@ -582,6 +592,19 @@ impl Background {
             Ok(rebuilt) => channel.rebuilt(rebuilt, self.revision),
             Err(_) if channel.stopped() => {}
             Err(error) => log::warn!("rebuilding Home summary: {error:#}"),
+        }
+    }
+    /// Home after a batch of adds, falling back to [`Self::rebuild_home`]
+    /// wherever only a full rebuild can tell.
+    fn add_to_home(&mut self, touched: &[String]) {
+        if self.index_unread.is_some() {
+            return;
+        }
+        let counts = hierarchy(&mut self.collections, &self.index, &self.roots).top_level_counts(&self.roots);
+        match self.store.add_to_home(&self.index, touched, counts, &self.roots, self.text_files) {
+            Ok(Some(rebuilt)) => self.channel.rebuilt(rebuilt, self.revision),
+            Ok(None) => self.rebuild_home(),
+            Err(error) => log::warn!("updating Home after an add: {error:#}"),
         }
     }
     pub(super) fn refresh_home_metadata(&mut self) {

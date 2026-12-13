@@ -246,7 +246,9 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
     // Drain the initial empty snapshot so the next `take()` comes from `add_book`.
     let _ = a.take();
 
-    let epub = library.join("added.epub");
+    // Into a new folder: Home's Library card counts it as well as the book.
+    std::fs::create_dir_all(library.join("New"))?;
+    let epub = library.join("New/added.epub");
     let unscanned = library.join("unscanned.epub");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub");
     std::fs::copy(&fixture, &epub)?;
@@ -282,6 +284,12 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
     assert_eq!(snapshot.index.books.len(), 1);
     assert_eq!(snapshot.index.books[0].id, added.id);
     assert!(!snapshot.index.books.iter().any(|book| book.path == unscanned));
+    // Home after the add is what a full rebuild gives.
+    let (home, opened) = (store.home_summary().unwrap(), store.opened());
+    assert_eq!((home.library_root_count, home.library_folders, home.library_books), (1, 1, 1));
+    assert_eq!(home.shelf(1)[0].book.id, added.id);
+    store.rebuild_home_summary(&snapshot.index)?;
+    assert_eq!((Some(home), opened), (store.home_summary(), store.opened()));
     Ok(())
 }
 
