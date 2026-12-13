@@ -129,6 +129,8 @@ pub struct Snapshot {
     pub port: u16,
     /// The code to show, or `None` when none is required this session.
     pub code: Option<String>,
+    /// Too many wrong codes: no browser can sign in until a new start.
+    pub locked: bool,
     pub activity: Vec<Activity>,
 }
 
@@ -446,6 +448,7 @@ impl Session {
             hostname: state.hostname.clone(),
             port: self.device.display_port.unwrap_or(self.device.listen.port()),
             code,
+            locked: state.api.as_ref().is_some_and(|api| api.locked()),
             activity: state.activity.iter().map(|(_, a)| a.clone()).collect(),
         }
     }

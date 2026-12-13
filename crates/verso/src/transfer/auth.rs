@@ -17,6 +17,17 @@ pub const THROTTLE: Duration = Duration::from_secs(1);
 /// Each new code an address brings doubles its wait between attempts, up
 /// to this: guessing the code takes days, not hours.
 pub const MAX_THROTTLE: Duration = Duration::from_secs(60);
+/// Wrong codes from all addresses together before sign-in locks until
+/// Wi-Fi transfer starts again.
+///
+/// Decision: a cap across addresses on top of the per-address throttle.
+/// Why: the throttle stays per address so another device can't lock the
+/// owner out by guessing, but on its own a peer that takes many addresses
+/// gets a fresh budget from each (and `CLIENTS` forgets the quiet ones).
+/// 50 guesses find a 4-digit code under 0.5% of the time; past that a
+/// guesser could only lock sign-in, which a restart undoes, and browsers
+/// already signed in keep working.
+pub const MAX_WRONG: u32 = 50;
 /// Addresses whose attempts are remembered; the longest quiet is forgotten
 /// beyond this.
 const CLIENTS: usize = 64;
@@ -33,6 +44,9 @@ pub enum Login {
     /// Another attempt from this address came too soon after its last:
     /// how long until the next is taken.
     Throttled(Duration),
+    /// `MAX_WRONG` wrong codes: no code signs in until Wi-Fi transfer
+    /// starts again.
+    Locked,
 }
 
 /// One address's login attempts.
@@ -48,6 +62,8 @@ pub struct Auth {
     code: String,
     attempts: HashMap<IpAddr, Attempts>,
     sessions: Vec<String>,
+    /// Wrong codes from every address, across new codes; `MAX_WRONG` locks.
+    wrong: u32,
     /// Counts code changes, so the screen knows to redraw it.
     revision: u64,
     /// No code required: anyone on the same Wi-Fi is signed in. The Host
@@ -57,12 +73,12 @@ pub struct Auth {
 
 impl Auth {
     pub fn with_code(code: String) -> Self {
-        Self { code, attempts: HashMap::new(), sessions: Vec::new(), revision: 0, open: false }
+        Self { code, attempts: HashMap::new(), sessions: Vec::new(), wrong: 0, revision: 0, open: false }
     }
 
     /// No code required (the user turned it off for this session).
     pub fn open() -> Self {
-        Self { code: String::new(), attempts: HashMap::new(), sessions: Vec::new(), revision: 0, open: true }
+        Self { code: String::new(), attempts: HashMap::new(), sessions: Vec::new(), wrong: 0, revision: 0, open: true }
     }
 
     pub fn is_open(&self) -> bool {
@@ -77,12 +93,21 @@ impl Auth {
         self.revision
     }
 
+    /// Too many wrong codes: sign-in is refused until Wi-Fi transfer starts
+    /// again.
+    pub fn locked(&self) -> bool {
+        self.wrong >= MAX_WRONG
+    }
+
     pub fn login(&mut self, client: IpAddr, attempt: &str, now: Instant) -> Login {
         // Open mode: anything is accepted, with no token to hand out — a
         // stale `#code=` fragment from an old QR still lands in the app.
         if self.open {
             let _ = (client, attempt, now);
             return Login::Ok(String::new());
+        }
+        if self.locked() {
+            return Login::Locked;
         }
         if let Some(seen) = self.attempts.get(&client)
             && let left = seen.wait.saturating_sub(now.saturating_duration_since(seen.last))
@@ -104,6 +129,12 @@ impl Auth {
             }
             self.sessions.push(token.clone());
             return Login::Ok(token);
+        }
+        self.wrong += 1;
+        if self.locked() {
+            self.revision += 1;
+            log::info!("web app: {MAX_WRONG} wrong codes; sign-in is locked until Wi-Fi transfer starts again");
+            return Login::Locked;
         }
         let seen = self.attempts.entry(client).or_insert(Attempts { last: now, failures: 0, wait: THROTTLE });
         seen.last = now;
@@ -238,6 +269,28 @@ mod tests {
         assert_eq!(auth.login(OTHER, "4827", at(7)), Login::Wrong, "the old code no longer works");
         let code = auth.code().to_owned();
         assert!(matches!(auth.login(OWNER, &code, at(6)), Login::Ok(_)));
+    }
+
+    #[test]
+    fn wrong_codes_from_many_addresses_lock_sign_in() {
+        let start = Instant::now();
+        let mut auth = Auth::with_code("4827".into());
+        let Login::Ok(token) = auth.login(OWNER, "4827", start) else { panic!() };
+        // Each address guesses fewer than ATTEMPTS times, so none brings a new
+        // code, but together they reach the cap.
+        let mut results = Vec::new();
+        for n in 0..70u8 {
+            let peer = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 1, n));
+            results.push(auth.login(peer, &format!("{:04}", 9000 + u16::from(n)), start));
+        }
+        let wrong = results.iter().filter(|r| **r == Login::Wrong).count();
+        assert_eq!(wrong, MAX_WRONG as usize - 1);
+        assert!(results[wrong..].iter().all(|r| *r == Login::Locked), "{results:?}");
+        assert!(auth.locked());
+        assert_eq!(auth.revision(), 1, "the Kindle redraws to say so");
+        // Even the right code, from an address that never guessed, is refused.
+        assert_eq!(auth.login(OWNER, "4827", start + Duration::from_secs(60)), Login::Locked);
+        assert!(auth.signed_in(Some(&token)), "browsers already signed in keep working");
     }
 
     #[test]

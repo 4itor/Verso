@@ -103,6 +103,11 @@ impl Api {
         ((!auth.is_open()).then(|| auth.code().to_owned()), auth.revision())
     }
 
+    /// Sign-in is locked after too many wrong codes.
+    pub fn locked(&self) -> bool {
+        self.auth().locked()
+    }
+
     /// Removes any uncommitted loose-file dictionary staging batches.
     pub fn cleanup_batches(&self) {
         if let Some(dicts) = &self.cx.dictionaries {
@@ -270,6 +275,11 @@ impl Api {
             Login::NewCode => {
                 (self.cx.changed)();
                 Response::json(401, &json!({ "error": "new-code" }))
+            }
+            // No Retry-After: waiting doesn't help, only a new start does.
+            Login::Locked => {
+                (self.cx.changed)();
+                Response::json(429, &json!({ "error": "locked" }))
             }
             Login::Throttled(left) => Response::json(429, &json!({ "error": "busy" }))
                 .header("Retry-After", (left.as_secs() + u64::from(left.subsec_nanos() > 0)).to_string()),

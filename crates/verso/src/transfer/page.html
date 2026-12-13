@@ -810,6 +810,7 @@ async function loadStatus() {
 const messages = {
   wrong: tr("web-login-wrong"),
   "new-code": tr("web-login-new-code"),
+  locked: tr("web-login-locked"),
   busy: tr("web-login-busy"),
 };
 
@@ -827,13 +828,14 @@ async function signIn(code, retries = 2) {
       if (await loadStatus()) await Promise.all([loadBooks(), loadDictionaries()]);
       return;
     }
-    if (response.status === 429 && retries > 0) {
+    const error = (await response.json().catch(() => ({}))).error;
+    if (response.status === 429 && error !== "locked" && retries > 0) {
       const wait = 1000 * (Number(response.headers.get("Retry-After")) || 1);
       await new Promise((resolve) => setTimeout(resolve, wait));
       return await signIn(code, retries - 1);
     }
     let reason = "busy";
-    if (response.status === 401) reason = (await response.json().catch(() => ({}))).error;
+    if (response.status === 401 || error === "locked") reason = error;
     show("signin");
     $("error").textContent = messages[reason] || messages.wrong;
     $("code").select();
