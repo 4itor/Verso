@@ -168,6 +168,29 @@ impl Books {
         cx.refresh(self.screen, RefreshMode::Clean);
         true
     }
+    /// A catalogue sheet's *Open* (`Action::OpenBook`): the carried
+    /// `Book` opens the normal way — `open_book` sends `Command::Open`,
+    /// and the book thread's `prelayout.before_open` runs before the
+    /// layout — without waiting for this screen's snapshot to catch up
+    /// with the download. True once the reader is in; False (with the
+    /// reason toasted) when it couldn't be read in, so the app pops back
+    /// to the catalogue instead.
+    pub(super) fn open_downloaded(&mut self, book: &Book, cx: &mut EventCx) -> bool {
+        if let Some(error) = &self.engine_error {
+            cx.toast(error.clone(), None);
+            return false;
+        }
+        match self.open_book(book.clone(), cx.theme) {
+            Ok(()) => {
+                cx.refresh(self.screen, RefreshMode::Clean);
+                true
+            }
+            Err(e) => {
+                open_failed(&e, cx);
+                false
+            }
+        }
+    }
     /// Opens `book` in a reader, or fails without opening when its saved
     /// state can't be read: a passing read error must not open it at the
     /// start, whose first presented page would then be saved over its place.
@@ -235,7 +258,7 @@ impl Books {
         if self.browsing_ready {
             Some(&self.index)
         } else {
-            self.pending.as_ref().filter(|s| !s.partial).map(|s| &s.index)
+            self.pending.as_ref().filter(|s| !s.partial).map(|s| s.index.as_ref())
         }
     }
     pub(super) fn fill_reader_next_book(&mut self) {

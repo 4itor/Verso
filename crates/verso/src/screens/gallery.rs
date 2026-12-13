@@ -395,7 +395,7 @@ impl Screen for Gallery {
                     self.popup = None;
                 }
                 Some(MenuEvent::Dismissed) => self.popup = None,
-                Some(MenuEvent::Switched(_)) | None => {}
+                Some(MenuEvent::Switched(_) | MenuEvent::Paged) | None => {}
             }
             return Action::None;
         }

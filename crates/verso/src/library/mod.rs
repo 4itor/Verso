@@ -20,6 +20,7 @@ pub mod format;
 pub mod genres;
 pub mod groups;
 pub mod home;
+pub mod intake;
 pub mod language;
 pub mod pdf;
 pub mod previews;

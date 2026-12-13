@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `pack` writes one archive per component, `latest.json`, the first-install
-//! zip, and (with `--kpm`) `verso-<version>.kpkg`. With `--kobo` the zip is the
+//! zip, and (with `--kpm`) `verso-<version>.kpkg` and `kpm.json`. With `--kobo` the zip is the
 //! Kobo's, `verso-<version>-kobo.zip`, with each `--root-file` at its root. `installed` writes an
 //! `installed.json` for the staged files and prints `id hash` lines.
 //! `trusted-comment` prints what the signature must carry. `verify` checks a

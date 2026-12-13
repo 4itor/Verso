@@ -1,10 +1,10 @@
 //! List view: Library and Search items as rows of text in the same `Grid`,
 //! one column (two in landscape) of one row height per view. Views with
-//! books use two-line rows (title, then author · series, status at the
+//! books use two-line rows (title, then author · series · format tag, status at the
 //! right; book rows add their progress bar below, from `progress`); views
 //! of only folders use one-line rows that touch, like the sort menu's. No covers or previews are drawn or requested, so pages refresh
 //! with `Ui` instead of `Clean`.
-use super::cover_draw::{library_grid_dims, library_grid_gaps};
+use super::cover_draw::{format_tag, library_grid_dims, library_grid_gaps};
 use super::progress::{self, Fill};
 use super::text::{CountNoun, counted, folder_subtitle, path_tail};
 use super::{Books, Target};
@@ -61,9 +61,18 @@ pub(super) fn library_grid(
     }
 }
 
-/// Author, series and number in a book row's second line:
-/// `Brandon Sanderson · Mistborn · Book 3`.
-fn byline(book: &Book, l10n: L10n) -> String {
+/// A book row's second line: author, series and number, then the format
+/// tag if any: `Brandon Sanderson · Mistborn · Book 3 · PDF`.
+fn byline(book: &Book, l10n: L10n, tag: Option<&str>) -> String {
+    let line = author_series(book, l10n);
+    match tag {
+        Some(tag) if line.is_empty() => tag.to_owned(),
+        Some(tag) => format!("{line} · {tag}"),
+        None => line,
+    }
+}
+
+fn author_series(book: &Book, l10n: L10n) -> String {
     let m = &book.metadata;
     let authors = m.authors.trim();
     let series = m.series.trim();
@@ -226,7 +235,8 @@ impl Books {
         let w = (right - r.x).max(0);
         let (top, bottom, bar) = book_lines(r, t);
         cx.line(&book.metadata.title, t.body.weight(Weight::SemiBold).gray(fg), Rect { w, ..top }, HAlign::Left);
-        cx.line(&byline(book, cx.l10n), t.small.gray(sub), Rect { w, ..bottom }, HAlign::Left);
+        let tag = format_tag(book).filter(|_| self.format_tags);
+        cx.line(&byline(book, cx.l10n, tag), t.small.gray(sub), Rect { w, ..bottom }, HAlign::Left);
         if let Some(fill) = Fill::of(state, self.progress) {
             let bar = Rect { w: (r.w - status - t.mm(3.0)).max(0), ..bar };
             progress::draw(cx, bar, book.metadata.length, fill, self.progress, pressed);
@@ -255,23 +265,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bylines_join_author_series_and_number() {
+    fn bylines_join_author_series_number_and_format() {
         let l10n = L10n::default();
         let mut book = crate::library::selection_tests::book(0);
         let m = &mut book.metadata;
         (m.authors, m.series, m.series_index) = ("Brandon Sanderson".into(), "Mistborn".into(), "3".into());
-        assert_eq!(byline(&book, l10n), "Brandon Sanderson · Mistborn · Book 3");
+        assert_eq!(byline(&book, l10n, None), "Brandon Sanderson · Mistborn · Book 3");
+        assert_eq!(byline(&book, l10n, Some("PDF")), "Brandon Sanderson · Mistborn · Book 3 · PDF");
         book.metadata.series_index.clear();
-        assert_eq!(byline(&book, l10n), "Brandon Sanderson · Mistborn");
+        assert_eq!(byline(&book, l10n, None), "Brandon Sanderson · Mistborn");
         book.metadata.authors.clear();
         book.metadata.series.clear();
         book.metadata.series_index = "3".into();
-        assert_eq!(byline(&book, l10n), "");
+        assert_eq!(byline(&book, l10n, None), "");
+        assert_eq!(byline(&book, l10n, Some("PDF")), "PDF");
+        // Only books that aren't EPUB are tagged.
+        book.path = "a/Saga.cbt".into();
+        assert_eq!(format_tag(&book), Some("CBT"));
+        book.path = "a/Saga.epub".into();
+        assert_eq!(format_tag(&book), None);
         (book.metadata.authors, book.metadata.series, book.metadata.series_index) =
             ("نجيب محفوظ".into(), "الثلاثية".into(), "1".into());
-        assert_eq!(byline(&book, l10n), "\u{2068}نجيب محفوظ\u{2069} · \u{2068}الثلاثية\u{2069} · Book 1");
+        assert_eq!(byline(&book, l10n, None), "\u{2068}نجيب محفوظ\u{2069} · \u{2068}الثلاثية\u{2069} · Book 1");
         book.metadata.authors.clear();
         book.metadata.series_index.clear();
-        assert_eq!(byline(&book, l10n), "الثلاثية");
+        assert_eq!(byline(&book, l10n, None), "الثلاثية");
     }
 }

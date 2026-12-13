@@ -156,6 +156,20 @@ fn statuses_map_to_errors() {
     assert!(matches!(nobody.check(), Err(SyncError::Network(_))), "{:?}", nobody.check());
 }
 
+/// The login headers never follow a redirect: ureq would strip only
+/// `Authorization`, so a 3xx is an error status instead.
+#[test]
+fn a_redirect_is_a_status_and_not_followed() {
+    let elsewhere = Server::answering(|_| json(200, r#"{"authorized":"OK"}"#));
+    let to = elsewhere.url("/users/auth");
+    let server = Server::answering(move |_| Reply::Redirect(to.clone()));
+    let k = kosync(&server);
+    assert_eq!(k.check(), Err(SyncError::Status(302)));
+    assert_eq!(k.push(&Key("abc".into()), &local("/a", 100), None), Err(SyncError::Status(302)));
+    assert_eq!(server.paths().len(), 2);
+    assert!(elsewhere.paths().is_empty(), "{:?}", elsewhere.paths());
+}
+
 #[test]
 fn presets_choose_the_root() {
     let server = Server::answering(|_| json(200, r#"{"authorized":"OK"}"#));

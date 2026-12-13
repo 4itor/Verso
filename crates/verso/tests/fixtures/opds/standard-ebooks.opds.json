@@ -1,0 +1,91 @@
+{
+  "@context": [
+    "http://readium.org/webpub-manifest/context.jsonld",
+    { "@vocab": "http://idpf.org/epub/vocab/structure/#" }
+  ],
+  "metadata": {
+    "@type": "http://schema.org/Book",
+    "title": "Newest Ebooks",
+    "numberOfItems": 1,
+    "language": "en"
+  },
+  "links": [
+    {
+      "href": "https://standardebooks.org/opensearch",
+      "type": "application/opensearchdescription+xml",
+      "rel": "search",
+      "title": "Standard Ebooks"
+    },
+    {
+      "href": "https://standardebooks.org/feeds/opds",
+      "type": "http://opds-spec.org/type/page/start",
+      "title": "Start"
+    }
+  ],
+  "publications": [
+    {
+      "metadata": {
+        "@type": "http://schema.org/Book",
+        "identifier": "https://standardebooks.org/ebooks/example-author/example-book",
+        "title": "Example Book",
+        "contributors": [
+          { "@type": "http://schema.org/Person", "name": "Example Author" }
+        ],
+        "language": "en",
+        "description": "A short abstract of the example book.",
+        "published": "2020-01-01T00:00:00Z"
+      },
+      "links": [
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book",
+          "type": "application/xhtml+xml",
+          "rel": "alternate",
+          "title": "This ebook's page at Standard Ebooks"
+        },
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book/downloads/example.epub",
+          "type": "http://opds-spec.org/type/acquisition/open-access",
+          "title": "Recommended compatible epub",
+          "properties": {
+            "indirectAcquisition": [
+              { "type": "application/epub+zip" }
+            ],
+            "numberOfBytes": 560289
+          }
+        },
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book/downloads/example.kepub.epub",
+          "type": "http://opds-spec.org/type/acquisition/open-access",
+          "title": "Kobo Kepub epub",
+          "properties": {
+            "indirectAcquisition": [
+              { "type": "application/kepub+zip" }
+            ],
+            "numberOfBytes": 478153
+          }
+        },
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book/downloads/example.azw3",
+          "type": "http://opds-spec.org/type/acquisition/open-access",
+          "title": "Amazon Kindle azw3",
+          "properties": {
+            "indirectAcquisition": [
+              { "type": "application/x-mobipocket-ebook" }
+            ],
+            "numberOfBytes": 559655
+          }
+        }
+      ],
+      "images": [
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book/downloads/cover.jpg",
+          "type": "http://opds-spec.org/type/image"
+        },
+        {
+          "href": "https://standardebooks.org/ebooks/example-author/example-book/downloads/cover-thumbnail.jpg",
+          "type": "http://opds-spec.org/type/image/thumbnail"
+        }
+      ]
+    }
+  ]
+}

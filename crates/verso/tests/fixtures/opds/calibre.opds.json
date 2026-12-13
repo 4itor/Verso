@@ -1,0 +1,87 @@
+{
+  "@context": "http://readium.org/webpub-manifest/context.jsonld",
+  "metadata": {
+    "@type": "http://schema.org/Book",
+    "title": "calibre Library",
+    "numberOfItems": 2,
+    "language": "en"
+  },
+  "links": [
+    {
+      "href": "http://192.168.1.20:8080/opds/search/{query}",
+      "type": "http://opds-spec.org/type/search",
+      "templated": true,
+      "title": "Search"
+    },
+    {
+      "href": "http://192.168.1.20:8080/opds",
+      "type": "http://opds-spec.org/type/page/start",
+      "title": "Start"
+    },
+    {
+      "href": "http://192.168.1.20:8080/opds/navcatalog/authors",
+      "type": "http://opds-spec.org/type/page/up",
+      "title": "Up"
+    },
+    {
+      "href": "http://192.168.1.20:8080/opds/category/authors/I1%3Aauthors?offset=0",
+      "type": "http://opds-spec.org/type/page/next",
+      "title": "Next"
+    }
+  ],
+  "navigation": [
+    {
+      "title": "Navigation entry",
+      "identifier": "calibre:category:Example Series",
+      "href": "http://192.168.1.20:8080/opds/category/series/I7%3Aseries",
+      "type": "http://opds-spec.org/type/link/navigation"
+    }
+  ],
+  "publications": [
+    {
+      "metadata": {
+        "@type": "http://schema.org/Book",
+        "identifier": "urn:uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "title": "The Left Hand of Darkness",
+        "contributors": [
+          { "@type": "http://schema.org/Person", "name": "Ursula K. Le Guin" }
+        ],
+        "language": "en",
+        "description": "SERIES: Example Series [1]<br />A first edition note.",
+        "published": "1969-03-01T00:00:00+00:00"
+      },
+      "links": [
+        {
+          "href": "http://192.168.1.20:8080/get/ezra/1/template/epub",
+          "type": "http://opds-spec.org/type/acquisition/open-access",
+          "properties": {
+            "indirectAcquisition": [
+              { "type": "application/epub+zip" }
+            ],
+            "numberOfBytes": 123456
+          }
+        },
+        {
+          "href": "http://192.168.1.20:8080/get/ezra/1/template/pdf",
+          "type": "http://opds-spec.org/type/acquisition/open-access",
+          "properties": {
+            "indirectAcquisition": [
+              { "type": "application/pdf" }
+            ],
+            "numberOfBytes": 654321
+          }
+        }
+      ],
+      "images": [
+        {
+          "href": "http://192.168.1.20:8080/get/ezra/1/template/cover",
+          "type": "http://opds-spec.org/type/image"
+        },
+        {
+          "href": "http://192.168.1.20:8080/get/ezra/1/template/thumb",
+          "type": "http://opds-spec.org/type/image/thumbnail"
+        }
+      ]
+    }
+  ]
+}

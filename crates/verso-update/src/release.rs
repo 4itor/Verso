@@ -119,6 +119,12 @@ pub fn kpkg_name(version: &Version) -> String {
     format!("verso-{version}.kpkg")
 }
 
+/// The KPM repository manifest a release carries beside its `.kpkg`. The
+/// update mirror serves it at its root, where users add it with
+/// `kpm add-repo https://updates.verso-reader.app/kpm.json`; KPM resolves the
+/// artifact's relative URL against it, so it names the `.kpkg` beside it.
+pub const KPM_REPO_NAME: &str = "kpm.json";
+
 /// Lists the regular files under `dir`, sorted by path, with their sizes and
 /// hashes. A file with any execute bit gets [`MODE_EXEC`], others
 /// [`MODE_FILE`]. Links and other special files are refused.
@@ -188,7 +194,8 @@ pub struct PackOptions<'a> {
     /// become `details`, and the short `notes` are derived from them.
     pub notes: String,
     /// When set, holds the KPM hooks (`install.sh`, `launch.sh`, `uninstall.sh`)
-    /// and `pack` also emits `verso-<version>.kpkg` (Kindle only).
+    /// and `pack` also emits `verso-<version>.kpkg` (Kindle only) and, for a
+    /// plain version, the KPM repository manifest `kpm.json`.
     pub kpm: Option<&'a Path>,
     pub zip: ZipLayout<'a>,
 }
@@ -209,7 +216,8 @@ pub const KOBO_INSTALL_DIR: &str = ".adds";
 
 /// Builds a release in `out`: one archive per component, `latest.json`, the
 /// first-install zip (the required components plus `installed.json`), and
-/// optionally `verso-<version>.kpkg`. Signing is a separate step.
+/// optionally `verso-<version>.kpkg` with its `kpm.json`. Signing is a
+/// separate step.
 pub fn pack(opts: &PackOptions) -> Result<Manifest> {
     ensure!(opts.kpm.is_none() || matches!(opts.zip, ZipLayout::Kindle), "KPM packages are for the Kindle");
     check_stage(opts.specs, opts.stage)?;
@@ -268,6 +276,11 @@ pub fn pack(opts: &PackOptions) -> Result<Manifest> {
     }
     if let Some(kpm_dir) = opts.kpm {
         write_kpkg(kpm_dir, &entries, &opts.version, &opts.out.join(kpkg_name(&opts.version)))?;
+        // KPM versions have no pre-release part, so a beta's would claim the
+        // release's number; pre-releases never reach the mirror anyway.
+        if opts.version.pre.is_empty() {
+            write_kpm_repo(&opts.version, &opts.out.join(KPM_REPO_NAME))?;
+        }
     }
     Ok(manifest)
 }
@@ -380,6 +393,40 @@ struct KpmManifest<'a> {
     supported_platforms: [&'a str; 1],
 }
 
+const KPM_ID: &str = "verso";
+const KPM_NAME: &str = "Verso";
+const KPM_AUTHOR: &str = "Verso";
+const KPM_DESCRIPTION: &str = "A fast, modern e-reader for jailbroken Kindles";
+const KPM_PLATFORMS: [&str; 1] = ["kindlehf"];
+
+/// KPM v2 repository manifest (`kpm.json`): one package with this release's
+/// `.kpkg` as its only artifact, so `kpm install verso` and `kpm upgrade`
+/// fetch the newest release.
+fn write_kpm_repo(version: &Version, out: &Path) -> Result<()> {
+    let repo = serde_json::json!({
+        "manifest_version": 2,
+        "id": KPM_ID,
+        "name": KPM_NAME,
+        "description": "Verso releases",
+        "packages": {
+            KPM_ID: {
+                "name": KPM_NAME,
+                "author": KPM_AUTHOR,
+                "description": KPM_DESCRIPTION,
+                "artifacts": [{
+                    "url": kpkg_name(version),
+                    "version": [version.major, version.minor, version.patch],
+                    "dependencies": [],
+                    "supported_platforms": KPM_PLATFORMS,
+                }],
+            },
+        },
+    });
+    let mut json = serde_json::to_vec_pretty(&repo)?;
+    json.push(b'\n');
+    fs::write(out, json).with_context(|| format!("writing {}", out.display()))
+}
+
 const KPM_HOOKS: [&str; 3] = ["install.sh", "launch.sh", "uninstall.sh"];
 
 /// Reproducible KPM v2 `.kpkg` (`.tar.gz`) containing `manifest.json`,
@@ -397,13 +444,13 @@ fn write_kpkg(kpm_dir: &Path, entries: &BTreeMap<String, (Vec<u8>, u32)>, versio
 
     let kpm_manifest = KpmManifest {
         manifest_version: 2,
-        id: "verso",
-        name: "Verso",
-        author: "Verso",
-        description: "A fast, modern e-reader for jailbroken Kindles",
+        id: KPM_ID,
+        name: KPM_NAME,
+        author: KPM_AUTHOR,
+        description: KPM_DESCRIPTION,
         version: [version.major, version.minor, version.patch],
         dependencies: [],
-        supported_platforms: ["kindlehf"],
+        supported_platforms: KPM_PLATFORMS,
     };
     let mut manifest_json = serde_json::to_vec_pretty(&kpm_manifest)?;
     manifest_json.push(b'\n');

@@ -56,14 +56,14 @@ fn browsing_takes_the_worker_hierarchy_unless_folders_or_edits_changed() -> anyh
     // An empty marker: taken as it is, while a tree built here has folders.
     let tree = Arc::new(Collections::default());
     let snapshot = |roots: Vec<PathBuf>, cached: bool| Snapshot {
-        index: index.clone(),
+        index: Arc::new(index.clone()),
         collections: Some((roots, tree.clone())),
         cached,
         ..Default::default()
     };
     books.pending = Some(snapshot(books.roots.clone(), true));
     books.prepare_browsing();
-    assert!(Arc::ptr_eq(&books.collections, &tree) && books.index == index);
+    assert!(Arc::ptr_eq(&books.collections, &tree) && *books.index == index);
     books.home_active = false;
     with_cx(&t, screen, |cx| {
         // Browsing has an index now; the unchanged copy is dropped.
@@ -564,12 +564,12 @@ fn collection_snapshots_defer_under_touch_and_overlays_then_fall_back_safely() -
         books.save_navigation();
         books.after_present();
         books.navigation_writer.flush().unwrap();
-        let old = books.index.clone();
+        let old = (*books.index).clone();
         books.pending = Some(Snapshot { partial: true, ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.navigation.folder, Some("/books/Fiction/Nested".into()));
         assert_eq!(store.navigation().page(), 1, "incomplete checkpoints cannot erase saved pages");
-        books.pending = Some(Snapshot { index: old, ..Default::default() });
+        books.pending = Some(Snapshot { index: Arc::new(old), ..Default::default() });
         books.apply_pending(cx);
         assert_eq!(books.pager.page, 1);
         let p = books.grid.cells()[0].1.center();
@@ -577,8 +577,10 @@ fn collection_snapshots_defer_under_touch_and_overlays_then_fall_back_safely() -
         books.on_gesture(Gesture::LongPress(p), cx);
         let mut kept = book(0);
         kept.path = "/books/Fiction/Nested/0.epub".into();
-        books.pending =
-            Some(Snapshot { index: LibraryIndex { books: vec![kept], ..Default::default() }, ..Default::default() });
+        books.pending = Some(Snapshot {
+            index: Arc::new(LibraryIndex { books: vec![kept], ..Default::default() }),
+            ..Default::default()
+        });
         books.apply_pending(cx);
         assert_eq!(books.books.len(), 20);
         books.on_gesture(Gesture::End(p), cx);
@@ -594,8 +596,10 @@ fn collection_snapshots_defer_under_touch_and_overlays_then_fall_back_safely() -
         assert!(books.details().is_none());
         assert_eq!(books.books.len(), 1, "closing Details applies the waiting update");
         assert_eq!((books.pager.page, books.grid.cells().len()), (0, 1), "the page clamps");
-        books.pending =
-            Some(Snapshot { index: LibraryIndex { books: vec![book(0)], ..Default::default() }, ..Default::default() });
+        books.pending = Some(Snapshot {
+            index: Arc::new(LibraryIndex { books: vec![book(0)], ..Default::default() }),
+            ..Default::default()
+        });
         books.apply_pending(cx);
         books.after_present();
         books.navigation_writer.flush().unwrap();
@@ -721,7 +725,7 @@ fn browse_by_groups_navigate_like_folders_without_folder_actions() -> anyhow::Re
         // A rescan without her book: back to the view's top.
         let mut index = store.library();
         index.books.retain(|b| b.id != "16");
-        books.receive(Snapshot { index, revision: 1, ..Default::default() }, cx);
+        books.receive(Snapshot { index: Arc::new(index), revision: 1, ..Default::default() }, cx);
         assert!(books.is_top_level());
         assert_eq!(names(&books), ["Hobb, Robin"]);
         books.after_present();
@@ -889,7 +893,7 @@ fn jump_sheet_letters_follow_the_sort_and_tapping_one_jumps() -> anyhow::Result<
         folder_book.metadata.author_sort = "Zoo, Test".into();
         index.books.push(folder_book);
         store.save_library(&index).unwrap();
-        books.receive(Snapshot { index, ..Default::default() }, cx);
+        books.receive(Snapshot { index: Arc::new(index), ..Default::default() }, cx);
         books.set_sort(Sort::Author, cx);
         assert!(books.jump_markers_for_listing().is_empty(), "folders then books");
 

@@ -26,6 +26,8 @@ pub(super) struct InputPanel {
     placeholder: Cow<'static, str>,
     /// Opens on the symbols layer, whose first row is the digits.
     numbers: bool,
+    /// The field is drawn masked (a password): set before `open`.
+    masked: bool,
     pub(super) open: bool,
     pub(super) field: TextField,
     field_rect: Rect,
@@ -53,6 +55,7 @@ impl InputPanel {
             heading,
             placeholder: placeholder.clone(),
             numbers: false,
+            masked: false,
             open: false,
             field: TextField::new(placeholder),
             field_rect: Rect::default(),
@@ -67,6 +70,12 @@ impl InputPanel {
     /// For a number: the keyboard opens on its digits.
     pub(super) fn numbers(mut self) -> Self {
         self.numbers = true;
+        self
+    }
+
+    /// For a password: the field draws dots, never the typed value.
+    pub(super) fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
 
@@ -88,6 +97,7 @@ impl InputPanel {
     pub(super) fn open(&mut self, t: &Theme, value: &str, limit: usize) {
         self.open = true;
         self.field = TextField::new(self.placeholder.clone());
+        self.field.masked = self.masked;
         self.field.limit = Some(limit);
         self.field.focused = true;
         self.field.place(self.field_rect);

@@ -105,10 +105,10 @@ impl Env {
         let library_changed = Arc::new(AtomicBool::new(false));
         let dictionaries_changed = Arc::new(AtomicBool::new(false));
         let activity = Arc::new(Recorded::default());
+        store.with_space_free(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024)));
         let files = Files::new(
             root.clone(),
             store.clone(),
-            Space::new(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024))),
             activity.clone(),
             developer,
             library_changed.clone(),
@@ -126,12 +126,9 @@ impl Env {
                 dictionaries: None,
                 files: Some(files),
                 translate: None,
-                screenshots: Some(Screenshots::new(
-                    store.clone(),
-                    Space::new(Arc::new(|_| Ok(10 * 1024 * 1024 * 1024))),
-                    activity.clone(),
-                )),
+                screenshots: Some(Screenshots::new(store.clone(), activity.clone())),
                 progress_sync: None,
+                catalogs: None,
             },
         ));
         let server = Server::start("127.0.0.1:0".parse().unwrap(), api, Timeouts::default()).unwrap();
@@ -889,10 +886,16 @@ fn symlinks_are_checked_where_they_lead() {
     assert_eq!(env.post("move", json!({ "path": "documents/notes.txt", "to": "documents/escape" })).0, 403);
     assert_eq!(env.list("documents/cache").0, 404);
 
-    // A link into Verso's live data reads as live data: read-only.
+    // A link into Verso's live data reads as live data: read-only, and the
+    // files holding passwords can't be downloaded either way.
     let settings = fs::read(env.root.join("verso/data/settings.json")).unwrap();
-    let (status, _, body) = env.req("GET", "/api/files/download?path=documents/data/settings.json", b"");
-    assert_eq!((status, &body), (200, &settings));
+    fs::write(env.root.join("verso/data/catalogs.json"), "{}").unwrap();
+    fs::write(env.root.join("verso/data/home.json"), "{}").unwrap();
+    for path in ["documents/data/settings.json", "verso/data/settings.json", "documents/data/catalogs.json"] {
+        assert_eq!(env.json("GET", &format!("/api/files/download?path={path}"), b"").0, 403, "{path}");
+    }
+    let (status, _, body) = env.req("GET", "/api/files/download?path=documents/data/home.json", b"");
+    assert_eq!((status, &body[..]), (200, &b"{}"[..]));
     assert_eq!(env.put("documents/data/settings.json", true, b"{\"x\":1}").0, 403);
     assert_eq!(env.put("documents/data/new.txt", false, b"x").0, 403);
     assert_eq!(env.entry("documents", "data")["writable"], false);
@@ -1049,9 +1052,9 @@ fn sweeping_a_folder_removes_only_stale_parts() {
     File::create(&fresh).unwrap();
     // An upload still writing stays, even if the clock jumped past its date.
     let writing = env.root.join("documents/.verso-upload.3.part");
-    let live = crate::transfer::server::PartFile::create(writing.clone()).unwrap();
+    let live = crate::library::intake::PartFile::create(writing.clone()).unwrap();
     File::options().write(true).open(&writing).unwrap().set_modified(old).unwrap();
-    super::sweep_stale_parts(&env.root.join("documents"));
+    crate::library::intake::sweep_stale_parts(&env.root.join("documents"));
     assert!(!stale.exists());
     assert!(fresh.exists());
     assert!(writing.exists());

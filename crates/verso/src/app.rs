@@ -1579,6 +1579,55 @@ impl App {
         self.needs_redraw = true;
     }
 
+    /// A catalogue sheet's *Open* (`Action::OpenBook`): pop back to the
+    /// Books screen at the stack's bottom and open the book there, the
+    /// normal way. Books hasn't applied the worker's snapshot with the
+    /// download yet, so the carried `Book` is what opens. When the book
+    /// can't open (it's gone, or its saved state couldn't be read), the
+    /// catalogue comes back on top with the gone message, and its sheet
+    /// offers *Download* again.
+    fn open_downloaded(&mut self, book: crate::library::Book) {
+        if self.stack.len() < 2 {
+            return;
+        }
+        // The catalogue stays under Books while it tries, so a failure
+        // leaves the stack as it was (its sheet still open).
+        let dark = self.dark_mode();
+        let bounds = self.canvas.bounds();
+        let opened = {
+            let mut cx = EventCx {
+                theme: &self.theme,
+                screen: bounds,
+                l10n: self.l10n,
+                now: Instant::now(),
+                battery: self.battery,
+                toast: &mut self.toast,
+                forced: &mut self.forced,
+                needs_redraw: &mut self.needs_redraw,
+                swipe: &mut self.swipe,
+                dark,
+            };
+            self.stack[0].open_book(&book, &mut cx)
+        };
+        if opened {
+            self.stack.truncate(1);
+            self.with_screen(|screen, cx| {
+                screen.on_return(cx);
+                Action::None
+            });
+            self.needs_redraw = true;
+        } else {
+            // Books couldn't open it (its toast already explains why,
+            // where it has one): back on the catalogue, say it's gone so
+            // the sheet's *Download* again is the way on.
+            if self.toast.is_none() {
+                let message = self.l10n.t("catalog-book-gone").into_owned();
+                self.toast = Some(crate::ui::widgets::Toast::new(message, None, Instant::now()));
+            }
+            self.needs_redraw = true;
+        }
+    }
+
     fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
         let dark = self.dark_mode();
         let Some(screen) = self.stack.last_mut() else { return };
@@ -1650,6 +1699,7 @@ impl App {
             Action::OpenTopDrawer => self.open_drawer(),
             Action::OpenSettings(page) => self.open_settings(page),
             Action::OpenUserGuide => self.open_user_guide(),
+            Action::OpenBook(book) => self.open_downloaded(*book),
         }
         self.finish_dark_wait_if_ready();
     }
