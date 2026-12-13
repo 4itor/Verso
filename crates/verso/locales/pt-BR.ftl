@@ -122,7 +122,7 @@ browse-count-groups =
        *[other] { $count } grupos
     }
 status-reading = Em leitura
-status-unread = Não lido
+status-unread = Para ler
 status-finished = Lido
 status-did-not-finish = Abandonado
 library-unknown-author = Autor desconhecido
