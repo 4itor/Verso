@@ -168,6 +168,9 @@ pub struct App {
     net_seen: u64,
     /// The drawer's Sleep tile, for the platform (`take_sleep_request`).
     sleep_request: bool,
+    /// The area the drawer covered when its Sleep tile asked: a refusal
+    /// returns to the screen and flashes it.
+    sleep_drawer: Option<Rect>,
     /// A problem report the drawer's Report tile is building.
     report: Option<crate::report::Building>,
     /// The drawer's Sync tile sent *Sync now* and waits for the answer
@@ -243,6 +246,7 @@ impl App {
             net: None,
             net_seen: 0,
             sleep_request: false,
+            sleep_drawer: None,
             report: None,
             syncing: None,
             screenshot_pending: false,
@@ -1337,6 +1341,9 @@ impl App {
                 self.l10n.fmt("sleep-refused-failed", &[("device", crate::platform::device_name().into())])
             }
         };
+        if let Some(area) = self.sleep_drawer.take() {
+            self.flash_drawer_area(area);
+        }
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.needs_redraw = true;
     }
@@ -1361,6 +1368,7 @@ impl App {
         // Cancel captures before dropping raw touch state, including overlays.
         self.on_gesture(Gesture::Cancel(crate::geom::Point::default()));
         self.drop_drawer();
+        self.sleep_drawer = None;
         // The requested frame never drew; the wake frame is a different screen.
         self.screenshot_pending = false;
         // `end_countdown` drops the pill too: `Instant` doesn't advance across
