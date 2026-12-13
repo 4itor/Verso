@@ -145,6 +145,8 @@ pub enum SyncError {
     /// The server accepted a book's first position, but reading it back
     /// found no record: it didn't keep it.
     NotKept,
+    /// A newer remote position stopped the send. The connection worked.
+    Conflict,
     /// *Sync now* or *Test connection* with sync Off.
     Off,
     /// *Sync now* or *Test connection* without a complete server login.
@@ -162,6 +164,7 @@ impl std::fmt::Display for SyncError {
             Self::Network(e) => write!(f, "Couldn't reach the server: {e}"),
             Self::Unreadable => f.write_str("The server's answer couldn't be read"),
             Self::NotKept => f.write_str("The server didn't keep the position"),
+            Self::Conflict => f.write_str("Another device has a newer position"),
             Self::Off => f.write_str("Progress sync is off"),
             Self::NoLogin => f.write_str("Server login isn't set"),
             Self::Storage => f.write_str("Couldn't read the saved sync state"),
@@ -222,8 +225,10 @@ pub fn fresh(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64) -> b
     if remote.timestamp <= seen_at.max(pushed) {
         return false;
     }
-    // 3. Moved since it was offered. A percentage alone can't say.
-    !(remote.position.is_some() && seen.and_then(|s| s.position.as_ref()) == remote.position.as_ref())
+    // 3. Ignore a resend of the position we acknowledged. If we pushed
+    // since then, the other reader may have deliberately returned to it.
+    // A percentage alone can't establish that the position is unchanged.
+    pushed > seen_at || remote.position.is_none() || seen.and_then(|s| s.position.as_ref()) != remote.position.as_ref()
 }
 
 /// Formats a position syncs for: EPUB's XPointers, and the page of a PDF
@@ -234,16 +239,9 @@ pub fn syncable(path: &Path) -> bool {
     ["epub", "pdf", "cbz", "cbt"].iter().any(|known| ext.eq_ignore_ascii_case(known))
 }
 
-/// Whether our position may overwrite the server's record: it is empty,
-/// ours, or no newer than what this device has seen or sent. Otherwise
-/// another device read further since, and the next open offers its
-/// position instead.
+/// Only a record the reader can be offered may block a send.
 pub fn may_push(remote: Option<&Remote>, ours: &str, seen: Option<&Seen>, pushed: u64) -> bool {
-    match remote {
-        None => true,
-        Some(r) if r.is_empty() || r.device_id == ours => true,
-        Some(r) => r.timestamp <= seen.filter(|s| s.covers(r)).map_or(0, |s| s.timestamp).max(pushed),
-    }
+    remote.is_none_or(|r| !fresh(r, ours, seen, pushed))
 }
 
 /// How one direction of progress sync runs: checking the server, or

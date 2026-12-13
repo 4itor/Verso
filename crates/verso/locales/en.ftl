@@ -371,6 +371,7 @@ sync-err-too-many-requests = The server is busy
 sync-err-status = The server answered { $code }
 sync-err-network = Couldn't reach the server: { $error }
 sync-err-unreadable = The server's answer couldn't be read
+sync-err-conflict = Another device has a newer position
 sync-err-not-kept = The server didn't keep the position: check the address and username
 sync-err-off = Progress sync is off
 sync-err-no-login = Server login isn't set

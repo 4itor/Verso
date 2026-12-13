@@ -225,6 +225,14 @@ fn offer_follows_koreaders_rules() {
         ("newer than both", remote(101, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 100, Some(9), Show),
         // 3. Moved since it was offered; a percentage alone can't say.
         ("same position", remote(200, "PHONE", at("/a"), None), Some(seen(100, at("/a"))), 0, Some(9), Nothing),
+        (
+            "returned after our push",
+            remote(200, "PHONE", at("/a"), None),
+            Some(seen(100, at("/a"))),
+            150,
+            Some(9),
+            Show,
+        ),
         ("percentage only", remote(200, "PHONE", None, Some(0.6)), Some(seen(100, None)), 0, Some(9), Show),
         // 4. On another page, else recorded without asking.
         ("same page", remote(100, "PHONE", at("/a"), None), None, 0, Some(3), Record),
@@ -268,7 +276,8 @@ fn push_never_overwrites_a_newer_position_from_another_device() {
         ("nothing there", None, None, 0, true),
         ("an empty record", Some(remote(500, "PHONE", None, None)), None, 0, true),
         ("ours, however new", Some(remote(500, "KINDLE", at, None)), None, 0, true),
-        ("newer, from the phone", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 450, false),
+        ("same position re-sent", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 400, true),
+        ("returned after our push", Some(remote(500, "PHONE", at, None)), Some(seen(400, at)), 450, false),
         ("as old as our push", Some(remote(450, "PHONE", at, None)), None, 450, true),
         ("seen (Stay here)", Some(remote(500, "PHONE", at, None)), Some(seen(500, at)), 450, true),
         ("percentage only, newer", Some(remote(500, "PHONE", None, Some(0.4))), None, 0, false),

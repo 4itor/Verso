@@ -1101,11 +1101,13 @@ which never shows them again.
 With **Check the server** on Automatic, Verso checks when you open a book and
 when the Kindle wakes with a book open. With **Send my position** on Automatic,
 it sends your position when you close the book, when the Kindle sleeps, and
-while you read. Sends while you read only use Wi-Fi that's already connected.
-Sleep never waits for the network. Positions that couldn't be sent wait, and go
-out the next time Wi-Fi connects or the Kindle wakes. A direction on **Manual**
-does nothing by itself: **Sync now**, in Settings or as a Top Drawer tile, does
-both a send and a check.
+while you read. While you read and when the Kindle goes to sleep, Verso
+can only send if Wi-Fi is already connected. Otherwise, it saves your place
+and tries again when Wi-Fi connects or the Kindle wakes. If you're switching
+devices, use **Sync now** before putting the Kindle to sleep.
+
+A direction on **Manual** does nothing by itself. **Sync now** in Settings
+or the Top Drawer does both a send and a check.
 
 The **Sync options** page sets when the Automatic directions run:
 
@@ -1113,7 +1115,8 @@ The **Sync options** page sets when the Automatic directions run:
   default. With both off, only **Sync now** checks.
 - **Send while reading** sets how often your position is sent while you read:
   *Off*, *1 min*, *5 min* (the default) or *15 min*. The send happens on the
-  first page turn after that time. Closing the book and sleeping always send.
+  first page turn after that time. Verso also saves your place for sending
+  when you close the book or put the Kindle to sleep.
 - **Turn Wi-Fi on to sync** works with Automatic Wi-Fi (**Settings → Wi-Fi &
   transfer**). Opening, waking and closing a book turn Wi-Fi on for the sync
   when the battery is at the level you pick or charging: *Never*, *10%+*,
@@ -1127,23 +1130,25 @@ The **Sync options** page sets when the Automatic directions run:
   it a different book on the server: its position goes out under the new
   name.
 
-When another device read further, Verso shows the same card KOReader's own
-progress check uses: *"Phone: p. 214 · 62% · 2 hours ago"*, with **Stay here**
+When another device has a newer position, Verso shows a card like
+*"Phone: p. 214 · 62% · 2 hours ago"*, with **Stay here**
 and **Go there**. An answer that arrives after you've turned the page, or after
 the Kindle wakes, shows as a small pill over the page instead, which goes away
 on the next turn. Verso never jumps on its own: **Go there** is the only thing
 that moves you, and it leaves a way back.
 
-Verso never overwrites a position another device read further to. When a send
-stops for that reason, Verso remembers the other device's position. It offers
-it the next time you open the book, even with checking on Manual or without a
-network.
+A newer position can be earlier in the book. If another device has a new
+position you haven't seen, Verso keeps it on the server. **Sync now** tells
+you when this happens in the open book. Verso remembers the position so it
+can offer it the next time you open the book, even with checking on Manual
+or without a network.
 
 The first **Sync now** for an account also sends the position of every book
-you've opened before, the most recently opened first. Books that another device
-read further are skipped and show the card when you next open them. Later taps
-send only what changed. After you switch to another server or account, its
-first **Sync now** sends all your books again.
+you've opened before, the most recently opened first. Verso skips books
+with a newer position on another device and shows the card when you next
+open them. Later taps send the open book's position and any other pending
+positions. After you switch to another server or account, the first
+**Sync now** sends all your books again.
 
 With *File contents*, the server compares the first few kilobytes of the
 file, so only byte-identical copies of the same book sync with each other. Use
