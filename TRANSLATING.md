@@ -9,8 +9,8 @@ from your browser.
 
 Verso's interface text lives in [`crates/verso/locales/`](crates/verso/locales),
 one file per language, in the [Fluent](https://projectfluent.org/) format.
-`en.ftl` is English and `ru.ftl` is Russian. English is the source: every
-other file translates the messages in `en.ftl`.
+`en.ftl` is English, `ru.ftl` is Russian and `ca.ftl` is Catalan. English is
+the source: every other file translates the messages in `en.ftl`.
 
 Each line such as `action-save = Save` is one message. The part before the `=`
 is the message ID, which Verso uses to find the text. The part after it is the
