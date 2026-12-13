@@ -9,7 +9,8 @@ use super::{Metadata, squash};
 use anyhow::{Context, Result, ensure};
 use quick_xml::{Reader, events::Event};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Read, Seek};
+use std::fs::File;
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use zip::ZipArchive;
 
@@ -19,6 +20,8 @@ const XML_NODES: usize = 20_000;
 pub const IMAGE_LIMIT: u64 = 12 * 1024 * 1024;
 /// The most cover pages parsed for the image they show; real books have one.
 const COVER_PAGES: usize = 4;
+/// The read buffer under [`open`]'s archive.
+const BUFFER: usize = 64 * 1024;
 
 pub fn entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64) -> Result<Vec<u8>> {
     let file = zip.by_name(name).with_context(|| format!("missing EPUB entry {name}"))?;
@@ -228,8 +231,11 @@ pub fn refuse_drm(path: &Path) -> Result<()> {
 }
 
 /// Opens an EPUB archive, refusing ones with an unreasonable number of entries.
-pub(super) fn open(path: &Path) -> Result<ZipArchive<std::fs::File>> {
-    let zip = ZipArchive::new(std::fs::File::open(path)?)?;
+/// Buffered: the central directory is many tiny reads, each a syscall (and a
+/// FUSE round trip on the Kindle) unbuffered. A seek drops the buffer, so
+/// each entry read refills it.
+pub(super) fn open(path: &Path) -> Result<ZipArchive<BufReader<File>>> {
+    let zip = ZipArchive::new(BufReader::with_capacity(BUFFER, File::open(path)?))?;
     ensure!(zip.len() <= 50_000, "too many EPUB entries");
     Ok(zip)
 }
