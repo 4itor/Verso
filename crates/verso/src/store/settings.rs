@@ -1389,6 +1389,15 @@ mod tests {
         let mut clamped: Settings = serde_json::from_str(&serde_json::to_string(&pages)?)?;
         clamped.normalize();
         assert_eq!(clamped.daily_reading_goal_pages, MAX_DAILY_GOAL_PAGES);
+        // Contrast saved at its darkest reads back, and a value past it clamps.
+        let contrast = |c: i32| -> Result<i32> {
+            let mut s =
+                Settings { typography: Typography { contrast: c, ..Typography::default() }, ..Settings::default() };
+            s = serde_json::from_str(&serde_json::to_string(&s)?)?;
+            s.normalize();
+            Ok(s.typography.contrast)
+        };
+        assert_eq!([contrast(34)?, contrast(40)?], [34, 34]);
         Ok(())
     }
     #[test]

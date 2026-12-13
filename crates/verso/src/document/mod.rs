@@ -274,8 +274,8 @@ impl Typography {
     /// Points: 1 pt steps up to 24, then 2 pt steps for large print.
     pub const SIZE: Steps = Steps::new(6, 48, 1).coarse(24, 2);
     pub const WEIGHT: Steps = Steps::new(300, 700, 25);
-    /// Gamma 0.8 to 2.0 (crengine's table index 10 to 31).
-    pub const CONTRAST: Steps = Steps::new(-5, 16, 1);
+    /// Gamma 0.8 to 8.0 (crengine's table index 10 to 49). Past +16 a step jumps 6.
+    pub const CONTRAST: Steps = Steps::new(-5, 34, 1).coarse(16, 6);
     pub const LINE_SPACING: Steps = Steps::new(90, 200, 5);
     pub const WORD_SPACING: Steps = Steps::new(50, 200, 10);
     pub const PARAGRAPH_SPACING: Steps = Steps::new(20, 200, 10);
