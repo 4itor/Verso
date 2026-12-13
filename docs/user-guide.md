@@ -334,10 +334,13 @@ when the server offers it. Only enter credentials over HTTP or in the
 Wi-Fi transfer web app on a network you trust.
 
 Tap the books icon next to Wi-Fi transfer on Home or Library. If you have
-several catalogues, choose one. Tap a section to browse it and use **Back**
-to return to the previous list. Use the pager to move through a long list.
-**Previous** and **Next** fetch more pages from the server. If the catalogue
-offers search, tap the magnifying glass, type a query and tap **Done**.
+several catalogues, choose one. Tap a section to browse it. Use the pager
+to move through a long list. **Previous** and **Next** fetch more pages
+from the server. If the catalogue offers search, tap the magnifying glass,
+type a query and tap **Done**.
+
+From any page of the main list, tap **Back** once to close the catalogue.
+From a section or search results, **Back** returns you to the page you left.
 Automatic Wi-Fi keeps the connection on while the catalogue is open.
 
 Tap a book for its details. Choose **Download** or tap the format you want.

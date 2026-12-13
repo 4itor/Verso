@@ -247,7 +247,11 @@ fn a_stale_reply_after_back_is_dropped() {
             }
         }
         let base = base_of(req);
-        let title = if req.path == "/slow" { "Slow" } else { "Root" };
+        let title = match req.path.as_str() {
+            "/slow" => "Slow",
+            "/section" => "Section",
+            _ => "Root",
+        };
         Http::Ok(feed_xml(&base, title, Some("/slow"), None, false))
     });
     let mut catalog = sample("home");
@@ -257,7 +261,10 @@ fn a_stale_reply_after_back_is_dropped() {
     settle(&mut page, &t);
     assert_eq!(page.top.title, "Root");
 
-    // Next heads to the gated feed; the page is busy on it.
+    // Page within a section so Back has a parent while /slow is pending.
+    let row = page.list.row_rect(0);
+    tap(&mut page, &t, row);
+    settle(&mut page, &t);
     let next = page.next_button.rect();
     tap(&mut page, &t, next);
     assert!(page.busy(), "the /slow fetch is on its way");
@@ -314,14 +321,14 @@ fn next_and_previous_follow_the_links_and_the_counter_counts_pages() {
     tap(&mut page, &t, next);
     settle(&mut page, &t);
     assert_eq!(page.top.title, "Two");
-    assert_eq!(page.stack.len(), 2);
+    assert_eq!(page.stack.len(), 1);
 
-    // Previous follows its link back — a push, as any link does.
+    // Previous stays in the same list too.
     let prev = page.prev_button.rect();
     tap(&mut page, &t, prev);
     settle(&mut page, &t);
     assert_eq!(page.top.title, "One");
-    assert_eq!(page.stack.len(), 3);
+    assert!(matches!(tap(&mut page, &t, back_rect(&t)), Action::Pop));
 }
 
 /// The local pager (the footer *n of m* over the feed's own entries) pages
@@ -1481,7 +1488,7 @@ fn back_after_a_refetch_and_search_restore_the_list_page() {
     // row_rect(0) is the first visible row on the deep page; tap a section
     // by pushing directly if the feed has none navigable from here.
     let _ = row;
-    page.follow(&format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
+    page.push(format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
     settle(&mut page, &t);
     assert_eq!(page.top.title, "Section");
     tap(&mut page, &t, back_rect(&t));
@@ -1489,7 +1496,9 @@ fn back_after_a_refetch_and_search_restore_the_list_page() {
     assert_eq!(page.top.title, "Root");
     assert_eq!(page.list.page, deep, "Back after refetch restores the list page");
 
-    // Search via follow: page the hits, follow onward, Back restores.
+    // Start a search on a different local page and visit a section from the hits.
+    page.list.page = 1;
+    page.pager.page = 1;
     let glass = page.search_button.rect();
     tap(&mut page, &t, glass);
     assert!(page.searching.is_some());
@@ -1503,12 +1512,16 @@ fn back_after_a_refetch_and_search_restore_the_list_page() {
     let deep2 = page.list.paging().pages() - 1;
     page.list.page = deep2;
     page.pager.page = deep2;
-    page.follow(&format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
+    page.push(format!("{}/section", catalog.url.trim_end_matches("/feed")), &t);
     settle(&mut page, &t);
     tap(&mut page, &t, back_rect(&t));
     settle(&mut page, &t);
     assert_eq!(page.top.title, "Hits");
     assert_eq!(page.list.page, deep2, "a searched feed restores its page on Back");
+    tap(&mut page, &t, back_rect(&t));
+    settle(&mut page, &t);
+    assert_eq!(page.top.title, "Root");
+    assert_eq!(page.list.page, 1, "leaving search restores the original list page");
 }
 
 /// A download-progress revision updates only the rows whose value moved:

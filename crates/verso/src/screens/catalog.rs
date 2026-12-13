@@ -1083,8 +1083,8 @@ fn download_error_line(error: &DownloadError, l10n: L10n) -> String {
     }
 }
 
-/// The catalogue page. `new` opens the catalogue's own address; a section
-/// or a paging link pushes another visited feed onto the stack.
+/// The catalogue page. `new` opens the catalogue's own address; sections
+/// and searches push a feed, while paging replaces the current feed.
 pub struct Catalog {
     screen: Rect,
     /// Kept for the keyboard's layouts and language when 🔍 opens.
@@ -1335,6 +1335,9 @@ impl Catalog {
     /// Pushes `url` onto the stack and fetches it, shedding parsed feeds
     /// from the bottom first so a push never stands over the cap.
     fn push(&mut self, url: String, t: &Theme) {
+        if let Some(top) = self.stack.last_mut() {
+            top.page = self.list.page;
+        }
         self.stack.push(Visited::new(url));
         self.shed();
         self.fetch_top(t);
@@ -1386,13 +1389,12 @@ impl Catalog {
         }
     }
 
-    /// *Next* / *Previous* / a section: follow a link from the showing
-    /// feed, remembering the local list page in the stack entry left.
-    fn follow(&mut self, url: &str, t: &Theme) {
+    /// Server pages belong to the same list, so Back skips them.
+    fn change_page(&mut self, url: String, t: &Theme) {
         if let Some(top) = self.stack.last_mut() {
-            top.page = self.list.page;
+            *top = Visited::new(url);
+            self.fetch_top(t);
         }
-        self.push(url.to_owned(), t);
     }
 
     /// The rows for the showing feed: sections with a chevron, books with
@@ -1689,7 +1691,7 @@ impl Catalog {
     /// Takes a feed reply in: a reply for a request this page no longer
     /// waits on (after Back, or a newer fetch) is stale and dropped. The
     /// stack top's remembered list page is restored, so Back after a
-    /// refetch and a searched feed reached through `follow` come back
+    /// refetch and a searched feed opened from a list come back
     /// where the reader was; a fresh push starts at page 0.
     fn receive_feed(&mut self, t: &Theme) -> bool {
         let Some((id, result)) = self.feeds.receive() else { return false };
@@ -1816,8 +1818,7 @@ impl Catalog {
         let Showing::Feed(feed) = &self.showing else { return };
         let Some(entry) = feed.entries.get(index).cloned() else { return };
         if let Some(href) = entry.navigation_href() {
-            let href = href.to_owned();
-            self.follow(&href, t);
+            self.push(href.to_owned(), t);
             return;
         }
         self.open_sheet(&entry, t);
@@ -2087,13 +2088,13 @@ impl Screen for Catalog {
         let (has_prev, has_next) = self.neighbours();
         if has_prev && self.prev_button.on_gesture(&g) {
             if let Some(url) = self.server_link(false) {
-                self.follow(&url, t);
+                self.change_page(url, t);
             }
             return Action::None;
         }
         if has_next && self.next_button.on_gesture(&g) {
             if let Some(url) = self.server_link(true) {
-                self.follow(&url, t);
+                self.change_page(url, t);
             }
             return Action::None;
         }
@@ -2106,7 +2107,7 @@ impl Screen for Catalog {
                     if let Some(page) = self.pager.on_swipe(dir) {
                         self.list.page = page;
                     } else if has_next && let Some(url) = self.server_link(true) {
-                        self.follow(&url, t);
+                        self.change_page(url, t);
                     }
                     return Action::None;
                 }
@@ -2114,7 +2115,7 @@ impl Screen for Catalog {
                     if let Some(page) = self.pager.on_swipe(dir) {
                         self.list.page = page;
                     } else if has_prev && let Some(url) = self.server_link(false) {
-                        self.follow(&url, t);
+                        self.change_page(url, t);
                     }
                     return Action::None;
                 }
@@ -2152,14 +2153,14 @@ impl Screen for Catalog {
                 if let Some(page) = self.pager.on_key(key) {
                     self.list.page = page;
                 } else if let Some(url) = self.server_link(true) {
-                    self.follow(&url, cx.theme);
+                    self.change_page(url, cx.theme);
                 }
             }
             KeyAction::PagePrev => {
                 if let Some(page) = self.pager.on_key(key) {
                     self.list.page = page;
                 } else if let Some(url) = self.server_link(false) {
-                    self.follow(&url, cx.theme);
+                    self.change_page(url, cx.theme);
                 }
             }
         }
