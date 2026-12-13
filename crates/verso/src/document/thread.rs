@@ -1284,12 +1284,12 @@ fn send_text_map(d: &mut Book, out: &Replies, generation: u64, contents: &[TocEn
 /// Picks what runs next, given the command taken off the queue (`pending`,
 /// then `rx`), or None: skips intermediate layouts, stale-polarity pages and
 /// page maps of an old layout; a prefetch yields to a newer turn (dropped,
-/// added to `dropped`) and to a `Close`, `Layout`, `Contrast` or
-/// `Position` right behind the queued prefetches (it goes first; a
+/// added to `dropped`) and to the first other command behind the queued
+/// prefetches when it is one of those matched below (it goes first; a
 /// `Position` drops the prefetches of this layout it overtook, as its page
-/// moves the reader elsewhere). Partial layout serves only previews: any
-/// other command about this layout first gets the full layout a closing
-/// preview would.
+/// moves the reader elsewhere, while the others leave them queued). Partial
+/// layout serves only previews: any other command about this layout first
+/// gets the full layout a closing preview would.
 fn schedule(
     c: Command,
     rx: &mpsc::Receiver<Command>,
