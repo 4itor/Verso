@@ -31,6 +31,8 @@ struct Bench {
     server: Server,
     files: Arc<Mutex<HashMap<String, Serve>>>,
     free: Arc<AtomicU64>,
+    /// How often the free-space hook was asked (see `service`).
+    probes: Arc<AtomicU64>,
     downloads: Arc<Downloads>,
 }
 
@@ -61,13 +63,18 @@ impl Bench {
         let server =
             Server::answering(move |r| served.lock().unwrap().get(&r.path).cloned().unwrap_or(Serve::Status(404)));
         let free = Arc::new(AtomicU64::new(1 << 40));
-        let downloads = Self::service(&store, &server, &free);
-        Self { _dir: dir, root, store, _worker: worker, server, files, free, downloads }
+        let probes = Arc::new(AtomicU64::new(0));
+        let downloads = Self::service(&store, &server, &free, &probes);
+        Self { _dir: dir, root, store, _worker: worker, server, files, free, probes, downloads }
     }
 
-    fn service(store: &Store, _server: &Server, free: &Arc<AtomicU64>) -> Arc<Downloads> {
+    fn service(store: &Store, _server: &Server, free: &Arc<AtomicU64>, probes: &Arc<AtomicU64>) -> Arc<Downloads> {
         let space = free.clone();
-        store.with_space_free(Arc::new(move |_| Ok(space.load(Ordering::Relaxed))));
+        let probes = probes.clone();
+        store.with_space_free(Arc::new(move |_| {
+            probes.fetch_add(1, Ordering::Relaxed);
+            Ok(space.load(Ordering::Relaxed))
+        }));
         let device = Device { reach: Box::new(|_| Ok(None)) };
         let service = Arc::new(Downloads::with(store.clone(), device));
         // Register it as the store's service, as `catalog_downloads()`
@@ -881,6 +888,32 @@ fn a_competing_reservation_between_check_and_write_finds_the_room_held() {
         Some(false),
         "the competing reservation found the chunk's room held across the write"
     );
+}
+
+#[test]
+fn an_unknown_length_download_probes_free_space_per_stride_not_per_chunk() {
+    // No stated length: the room is held in strides across chunks, so a
+    // multi-megabyte body asks the free-space hook once for the initial
+    // (zero) reservation and once per stride — not once per 64 KiB chunk
+    // (which would be ~40 probes here).
+    let b = Bench::new();
+    let body_len = 2 * SPACE_STRIDE + SPACE_STRIDE / 2;
+    b.serve_book("/big.md", Serve::Chunked(vec![b'a'; body_len as usize]));
+    let job = Download {
+        catalog: "cat1".into(),
+        entry: "stride".into(),
+        title: "Stride".into(),
+        authors: vec![],
+        acquisition: acquisition(&b.server.url("/big.md"), Some(BookFormat::Markdown)),
+    };
+    let before = b.probes.load(Ordering::Relaxed);
+    assert_eq!(b.run(&job), Ok(()));
+    let probes = b.probes.load(Ordering::Relaxed) - before;
+    assert!(
+        probes <= body_len / SPACE_STRIDE + 2,
+        "{probes} probes for {body_len} bytes (one per stride plus the initial reservation, at most)"
+    );
+    assert!(b.book_path("Stride.md").exists(), "the unknown-length download landed");
 }
 
 #[test]
