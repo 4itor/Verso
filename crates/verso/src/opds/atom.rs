@@ -929,15 +929,16 @@ impl Walker {
 fn read_link(e: &BytesStart<'_>, decoder: quick_xml::encoding::Decoder) -> Link {
     let mut link = Link::default();
     for a in e.attributes().flatten() {
-        let value = a
-            .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
-            .map_or_else(|_| String::new(), |v| v.into_owned());
+        let decode = || {
+            a.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
+                .map_or_else(|_| String::new(), |v| v.into_owned())
+        };
         match local_part(a.key.as_ref()) {
-            b"href" => link.href = Some(value),
-            b"rel" => link.rel = Some(value),
-            b"type" => link.ty = Some(value),
-            b"title" => link.title = Some(value),
-            b"length" => link.length = value.trim().parse().ok(),
+            b"href" => link.href = Some(decode()),
+            b"rel" => link.rel = Some(decode()),
+            b"type" => link.ty = Some(decode()),
+            b"title" => link.title = Some(decode()),
+            b"length" => link.length = decode().trim().parse().ok(),
             _ => {}
         }
     }

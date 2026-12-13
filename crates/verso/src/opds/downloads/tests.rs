@@ -914,6 +914,21 @@ fn an_unknown_length_download_probes_free_space_per_stride_not_per_chunk() {
         "{probes} probes for {body_len} bytes (one per stride plus the initial reservation, at most)"
     );
     assert!(b.book_path("Stride.md").exists(), "the unknown-length download landed");
+
+    // When less than one stride fits beside the reserve, the download
+    // falls back to reserving each chunk's exact bytes and still lands.
+    let small_len = 80 * 1024;
+    b.serve_book("/tight.md", Serve::Chunked(vec![b'b'; small_len]));
+    b.free.store(FREE_SPACE_RESERVE + 100 * 1024, Ordering::Relaxed);
+    let tight = Download {
+        catalog: "cat1".into(),
+        entry: "stride-fallback".into(),
+        title: "Stride Fallback".into(),
+        authors: vec![],
+        acquisition: acquisition(&b.server.url("/tight.md"), Some(BookFormat::Markdown)),
+    };
+    assert_eq!(b.run(&tight), Ok(()));
+    assert!(b.book_path("Stride Fallback.md").exists(), "the fallback download landed");
 }
 
 #[test]

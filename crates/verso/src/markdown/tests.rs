@@ -474,5 +474,13 @@ fn first_h1_skips_an_image_only_heading() -> Result<()> {
     assert_eq!(meta.title, "Real Title");
     let meta = metadata_from_bytes(b"# ![logo](a.png)\n\n## Subheading\n")?;
     assert_eq!(meta.title, "");
+    // A heading whose text hits MAX_TITLE_BYTES with only whitespace stops
+    // heading_text before End(Heading); skipping the rest still finds the
+    // next H1.
+    let mut ws = String::from("# ");
+    ws.push_str(&"&#32;".repeat(MAX_TITLE_BYTES + 10));
+    ws.push_str("\n\n# After Whitespace\n");
+    let meta = metadata_from_bytes(ws.as_bytes())?;
+    assert_eq!(meta.title, "After Whitespace");
     Ok(())
 }

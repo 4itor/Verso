@@ -23,7 +23,7 @@ mod render;
 mod tests;
 
 use frontmatter::{Frontmatter, split_frontmatter};
-use render::{Lookahead, heading_text, peek_events, to_xhtml_in_dir};
+use render::{heading_text, to_xhtml_in_dir};
 
 /// Maximum Markdown file size Verso will open or index (16 MiB).
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -79,6 +79,7 @@ pub fn read_file(path: &Path) -> Result<String> {
 /// so a file that is invalid only there still yields its prefix; a UTF-8
 /// character cut by the truncation point is dropped whole.
 fn read_prefix(path: &Path, prefix_limit: usize) -> Result<String> {
+    let prefix_limit = prefix_limit.min(MAX_BYTES);
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
     ensure!(meta.len() <= MAX_BYTES as u64, "Markdown file exceeds {MAX_BYTES} bytes");
@@ -359,20 +360,32 @@ fn resolve_title(fm: &Frontmatter, body: &str, fallback_title: &str) -> String {
 }
 
 fn first_h1_text(body: &str) -> Option<String> {
-    let mut events = Lookahead { iter: Parser::new_ext(body, GFM_OPTIONS), ahead: Default::default() };
+    let mut events = Parser::new_ext(body, GFM_OPTIONS);
     while let Some(event) = events.next() {
         if !matches!(event, Event::Start(Tag::Heading { level: HeadingLevel::H1, .. })) {
             continue;
         }
-        let squashed = squash(&heading_text(peek_events(&mut events), usize::MAX));
+        let mut closed = false;
+        let text = heading_text(
+            events.by_ref().inspect(|e| {
+                if matches!(e, Event::End(TagEnd::Heading(HeadingLevel::H1))) {
+                    closed = true;
+                }
+            }),
+            usize::MAX,
+        );
+        let squashed = squash(&text);
         if !squashed.is_empty() {
             return Some(squashed);
         }
-        // An empty first heading: skip its remaining events and look for
-        // the next level-1 heading, as before.
-        while let Some(event) = events.next() {
-            if matches!(event, Event::End(TagEnd::Heading(HeadingLevel::H1))) {
-                break;
+        // An empty first heading: if `heading_text` stopped at the byte
+        // budget before its end, skip the rest of it before looking for
+        // the next level-1 heading.
+        if !closed {
+            for event in events.by_ref() {
+                if matches!(event, Event::End(TagEnd::Heading(HeadingLevel::H1))) {
+                    break;
+                }
             }
         }
     }
