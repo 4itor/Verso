@@ -1913,3 +1913,26 @@ fn the_stack_budget_counts_actual_storage_and_sheds_on_push() {
         "only the top may stand over budget: total {total}, top {top}"
     );
 }
+
+#[test]
+fn update_row_values_skips_navigation_entries() {
+    let server = Server::answering(|req| {
+        let base = base_of(req);
+        let xml = format!(
+            r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Mixed</title><id>urn:mixed</id><updated>2026-01-01T00:00:00Z</updated><entry><title>Section</title><id>shared</id><updated>2026-01-01T00:00:00Z</updated><link rel="subsection" type="application/atom+xml" href="{base}/sec"/></entry><entry><title>Book</title><id>shared</id><updated>2026-01-01T00:00:00Z</updated><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="{base}/b.epub"/></entry></feed>"#
+        );
+        Http::Ok(xml.into_bytes())
+    });
+    let mut catalog = sample("home");
+    catalog.url = server.url("/feed");
+    let (mut page, _) = open(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    settle(&mut page, &t);
+
+    let mut status = DlStatus::default();
+    status.queued.push(Key { catalog: catalog.id.clone(), entry: "shared".into() });
+    page.update_row_values(&status, L10n::english());
+
+    assert_eq!(page.list.rows[0].value, None, "navigation rows never show download state");
+    assert!(page.list.rows[1].value.is_some(), "publication rows show download state");
+}

@@ -609,6 +609,9 @@ impl Catalog {
             return;
         }
         for (entry, row) in feed.entries.iter().zip(self.list.rows.iter_mut()) {
+            if !matches!(entry.kind, EntryKind::Publication { .. }) {
+                continue;
+            }
             let value = match BookState::from_status(status, &self.catalog_id, &entry.record_id()) {
                 BookState::Available | BookState::Failed(..) | BookState::Gone => None,
                 BookState::InLibrary => Some(l10n.t("catalog-in-library").into_owned()),
@@ -628,9 +631,8 @@ impl Catalog {
         self.pending_cover = url.map(|u| self.covers.request(Ask::Cover(u)));
         let status = self.downloads.status();
         let l10n = self.store.l10n();
-        let mut sheet =
+        let sheet =
             BookSheet::new(t, self.screen, entry, &self.catalog_id, &status, None, self.pending_cover.is_some(), l10n);
-        sheet.place(t, l10n);
         self.sheet = Some(sheet);
     }
 

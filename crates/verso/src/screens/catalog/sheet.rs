@@ -263,7 +263,6 @@ impl BookSheet {
             state: BookState::Available,
         };
         this.set_state(state, t, l10n);
-        let _ = (catalog_id, pending_cover);
         this
     }
 
