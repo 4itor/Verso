@@ -754,7 +754,7 @@ impl Screen for SetupScreen {
                             return Action::Language;
                         }
                     }
-                    Some(MenuEvent::Dismissed | MenuEvent::Switched(_)) => self.lang_menu = None,
+                    Some(MenuEvent::Dismissed | MenuEvent::Switched(_) | MenuEvent::Paged) => self.lang_menu = None,
                     None => {}
                 }
                 return Action::None;

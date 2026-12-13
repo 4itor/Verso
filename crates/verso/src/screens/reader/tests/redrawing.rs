@@ -53,6 +53,54 @@ fn bars_take_the_clock_and_battery_only_on_reader_redraws() {
 }
 
 #[test]
+fn full_screen_lists_skip_the_page_but_keep_save_errors_and_reset_pill_targets() {
+    use crate::gfx::{Canvas, IconRenderer, TextRenderer};
+    let theme = Theme::for_dpi(150);
+    let (mut r, _commands) = test_reader("reader-lists");
+    r.pages = 20;
+    r.layout = LayoutState::Idle { trying: false };
+    r.settings.page_layout = with_bars(false, true).page_layout;
+    place(&mut r, 3);
+    let (mut text, mut icons) = (TextRenderer::new(), IconRenderer::default());
+    let mut draw = |r: &mut Reader| {
+        let mut canvas = Canvas::new(600, 800);
+        let mut hints = vec![];
+        r.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &theme, &mut hints));
+        (canvas, hints)
+    };
+    let mut check_list = |r: &mut Reader| {
+        r.bars.ticks = None;
+        r.back_rect = r.screen;
+        r.sync.rect = r.screen;
+        let (plain, hints) = draw(r);
+        assert!(r.back_rect.is_empty() && r.sync.rect.is_empty());
+        r.save_error = Some("write failed".into());
+        let (error, error_hints) = draw(r);
+        assert!(plain.gray_data() != error.gray_data(), "the save error must show above the list");
+        assert_eq!(hints, error_hints);
+        assert!(r.bars.ticks.is_none(), "the hidden page bars should not be drawn");
+        r.save_error = None;
+        let back = crate::geom::Point::new(theme.margin + theme.target / 2, theme.top_bar / 2);
+        tap_at(r, &theme, back);
+        // Contents returns to the menu. Search and Notes close to the book.
+        draw(r);
+        assert!(r.bars.ticks.is_some(), "draw the page again, including under the menu");
+    };
+    r.open_contents(&theme);
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::Menu(_)));
+    test_cx(&theme, |cx| r.open_search(Some("word"), cx));
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::None));
+    test_cx(&theme, |cx| r.open_highlights(None, cx));
+    check_list(&mut r);
+    assert!(matches!(r.overlay, Overlay::None));
+    let center = r.screen.center();
+    tap_at(&mut r, &theme, center);
+    assert!(matches!(r.overlay, Overlay::Menu(_)));
+}
+
+#[test]
 fn grayscale_pages_restore_after_menus_usb_and_wake_with_or_without_bars() {
     use crate::{
         app::App,

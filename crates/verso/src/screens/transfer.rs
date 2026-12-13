@@ -417,6 +417,16 @@ impl TransferScreen {
         }
         let c = Rect::new(x + side + gap, y, code_w, side);
         match &self.snapshot.code {
+            // Too many wrong codes: the code no longer signs in, so it isn't shown.
+            Some(_) if self.snapshot.locked => {
+                cx.section_label(&l10n.t("transfer-locked-label"), Rect::new(c.x, c.y + t.mm(2.0), c.w, t.mm(8.0)));
+                cx.paragraph(
+                    &l10n.t("transfer-locked-note"),
+                    t.body.gray(INK2),
+                    Rect::new(c.x, c.y + t.mm(10.0), c.w, t.mm(24.0)),
+                    HAlign::Left,
+                );
+            }
             Some(code) => {
                 cx.section_label(&l10n.t("transfer-code-label"), Rect::new(c.x, c.y + t.mm(2.0), c.w, t.mm(8.0)));
                 let digits = TextStyle::new(t.pt(28.0), Weight::SemiBold, Family::Sans).tracking(0.25);
@@ -510,6 +520,7 @@ fn setting_change(change: SettingChange, l10n: L10n) -> String {
             "transfer-setting-translate",
             &[("provider", crate::screens::format::translate_service(provider, l10n).into())],
         ),
+        SettingChange::Catalogs => l10n.t("transfer-setting-catalogs-saved").into_owned(),
     }
 }
 

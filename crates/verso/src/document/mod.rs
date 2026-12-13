@@ -274,8 +274,8 @@ impl Typography {
     /// Points: 1 pt steps up to 24, then 2 pt steps for large print.
     pub const SIZE: Steps = Steps::new(6, 48, 1).coarse(24, 2);
     pub const WEIGHT: Steps = Steps::new(300, 700, 25);
-    /// Gamma 0.8 to 2.0 (crengine's table index 10 to 31).
-    pub const CONTRAST: Steps = Steps::new(-5, 16, 1);
+    /// Gamma 0.8 to 8.0 (crengine's table index 10 to 49). Past +16 a step jumps 6.
+    pub const CONTRAST: Steps = Steps::new(-5, 34, 1).coarse(16, 6);
     pub const LINE_SPACING: Steps = Steps::new(90, 200, 5);
     pub const WORD_SPACING: Steps = Steps::new(50, 200, 10);
     pub const PARAGRAPH_SPACING: Steps = Steps::new(20, 200, 10);
@@ -858,15 +858,16 @@ impl Paths {
     /// (colon-separated), VERSO_FONT_FACE and VERSO_CACHE.
     pub fn for_device() -> Self {
         let device = crate::platform::storage::paths();
+        let font_dirs = match std::env::var("VERSO_FONT_DIRS") {
+            Ok(v) => v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+            Err(_) => with_font_packs(&device.font_dirs, device.font_packs.as_deref()),
+        };
         let mut p = Self {
             engine_data: device.engine_data.clone(),
             cache: Some(device.cache.clone()),
-            font_dirs: with_font_packs(&device.font_dirs, device.font_packs.as_deref()),
+            font_dirs,
             font_face: "Literata".into(),
         };
-        if let Ok(v) = std::env::var("VERSO_FONT_DIRS") {
-            p.font_dirs = v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
-        }
         if let Ok(v) = std::env::var("VERSO_FONT_FACE") {
             p.font_face = v;
         }

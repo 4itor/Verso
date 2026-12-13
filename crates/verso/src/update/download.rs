@@ -252,6 +252,8 @@ fn stage(
         match saved {
             Ok(()) => {}
             Err(SaveError::Cancelled) => return Err(DownloadError::Cancelled),
+            // `save` never stalls (only `save_chunked` asks before writing).
+            Err(SaveError::Stalled) => return Err(DownloadError::Cancelled),
             Err(SaveError::Fetch(e)) => return Err(DownloadError::Network(e)),
             Err(SaveError::Io(e)) => return Err(storage(e)),
         }

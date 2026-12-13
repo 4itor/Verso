@@ -1,8 +1,9 @@
 //! The only thread that touches crengine and the open PDF's MuPDF context
 //! (`Book`). Results carry a book/layout generation.
 //!
-//! Startup waits for `Command::Start` (sent after the first frame) before
-//! registering fonts. Rendered pages reuse buffers from a bounded `PixelPool`
+//! Font discovery and registration wait for `Command::Start` (sent after
+//! the first frame) or an earlier request such as `Command::Open`.
+//! Rendered pages reuse buffers from a bounded `PixelPool`
 //! (at most 4 buffers / 32 MiB) and closing a book drops pooled buffers and
 //! calls `malloc_trim(0)` so glibc returns freed arenas to the OS. Before any
 //! book open, `prelayout.before_open` kills any idle pre-layout child and
@@ -348,15 +349,21 @@ pub struct Worker {
     dark: Arc<AtomicBool>,
 }
 impl Worker {
-    pub fn new(paths: Paths, dpi: u32, color: ColorMode, waker: Waker) -> Self {
-        Self::spawn(paths, dpi, color, waker, None)
+    pub fn new(dpi: u32, color: ColorMode, waker: Waker) -> Self {
+        Self::spawn(Paths::for_device, dpi, color, waker, None)
     }
     /// A book thread on an engine already started (crengine is one per process).
     #[cfg(test)]
     pub fn with_engine(engine: CreEngine, paths: Paths, dpi: u32, color: ColorMode, waker: Waker) -> Self {
-        Self::spawn(paths, dpi, color, waker, Some(engine))
+        Self::spawn(move || paths, dpi, color, waker, Some(engine))
     }
-    fn spawn(paths: Paths, dpi: u32, color: ColorMode, waker: Waker, engine: Option<CreEngine>) -> Self {
+    fn spawn(
+        resolve_paths: impl FnOnce() -> Paths + Send + 'static,
+        dpi: u32,
+        color: ColorMode,
+        waker: Waker,
+        engine: Option<CreEngine>,
+    ) -> Self {
         let (tx, commands) = mpsc::channel();
         let (results, rx) = mpsc::channel();
         let out = Replies { results, waker: waker.clone() };
@@ -376,6 +383,7 @@ impl Worker {
                     Ok(Command::Shutdown) | Err(_) => return,
                     Ok(command) => Some(command),
                 };
+                let paths = resolve_paths();
                 let prelayout = Runner::new(paths.cache.as_deref());
                 let engine = engine.map_or_else(|| CreEngine::new(paths, dpi), Ok);
                 let engine = match engine {

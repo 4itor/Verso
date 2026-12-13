@@ -79,7 +79,10 @@ impl App {
         let net = self.net.get_or_insert_with(|| services.drawer_worker()).clone();
         // The KOReader import leaves out a book open under Settings.
         let open_book = self.relayout_state().open_book;
-        let env = crate::screens::settings::Env { store, waker, net, open_book };
+        // Books' index snapshot, for *Save books to*: read here, once,
+        // shared as-is, never cloned or waited on.
+        let library = self.stack.first().and_then(|s| s.library_snapshot());
+        let env = crate::screens::settings::Env { store, waker, net, open_book, library };
         let bounds = self.canvas.bounds();
         let screen = match page {
             None => crate::screens::settings::open_list(&self.theme, bounds, &env),

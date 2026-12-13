@@ -14,8 +14,10 @@ built by `verso-release pack --kpm dist/kindle/kpm` (invoked from
 - `install.sh` — installs `payload/` into `/mnt/us` (each file staged as a
   `.<name>.kpm-tmp` dotfile, then renamed), writes `verso/update/hand-install`
   and, after a `sync`, `verso/installed.json` last, and preserves
-  pre-existing user files under `verso/data/` and `verso/ssh/`. Refuses while
-  `verso` is running.
+  pre-existing user files under `verso/data/` and `verso/ssh/`. Then it deletes
+  `payload/`, since KPM keeps the unpacked package in
+  `/mnt/us/kmc/kpm/packages/verso/` for the hooks. Refuses while `verso` is
+  running.
 - `launch.sh` — invokes `/mnt/us/verso/verso.sh` in a detached session
   (waiting for `SH_Integration` to unload if launched through it).
 - `uninstall.sh` — handles `$1 = "upgrade"` and full uninstall, removing
@@ -35,70 +37,38 @@ built by `verso-release pack --kpm dist/kindle/kpm` (invoked from
 > tuples in a repository, publish stable releases (or distinct tuples) to KPM
 > repositories.
 
-## Repository manifest (`manifest.v2.json`)
+## Repository manifest (`kpm.json`)
 
-### Standalone repository (e.g. `verso-site` / GitHub Pages)
+`kpm install` takes a package ID or a `file://` path, not an `https://` URL,
+so a download needs a repository. `verso-release pack --kpm` writes
+`kpm.json` beside the `.kpkg` for every plain version (not pre-releases): a
+KPM v2 repository with the one package `verso` and this release's `.kpkg`
+as its only artifact, under a relative URL. KPM resolves a relative URL
+against the repository's own, so the file must sit beside the `.kpkg`.
 
-KPM treats any artifact `url` containing `:` as an absolute URL and follows HTTP
-redirects, so a hosted `manifest.v2.json` can point straight at GitHub Release
-assets:
-
-```json
-{
-  "manifest_version": 2,
-  "id": "verso",
-  "name": "Verso",
-  "description": "Official KPM repository for Verso",
-  "packages": {
-    "verso": {
-      "name": "Verso",
-      "author": "Verso",
-      "description": "A fast, modern e-reader for jailbroken Kindles",
-      "artifacts": [
-        {
-          "url": "https://github.com/ShaderCompilation/Verso/releases/download/v0.1.0/verso-0.1.0.kpkg",
-          "version": [0, 1, 0],
-          "dependencies": [],
-          "supported_platforms": ["kindlehf"]
-        }
-      ]
-    }
-  }
-}
-```
-
-Users add and install from that repository with:
+`.github/workflows/updates-mirror.yml` uploads it, uncached, to
+`https://updates.verso-reader.app/kpm.json` after the archives. Users add it
+once and install by name, from kTerm or SSH (the search bar's `;kpm`
+silently drops arguments containing `.` or `:`, so it can't add the
+repository; `;kpm install verso` and `;kpm launch verso` work there):
 
 ```sh
-kpm add-repo https://<host>/manifest.v2.json
-kpm update
+kpm add-repo https://updates.verso-reader.app/kpm.json
 kpm install verso
 kpm launch verso
 ```
 
+`kpm upgrade` then moves a KPM install to the newest release. An install from
+a `file://` path belongs to no repository, so `kpm upgrade` skips it; Verso's
+own updates cover it either way.
+
 ### Submitting to `KindleModding/repo`
 
-To add a release to the official KMC repository (which stores `.kpkg` files
-under `packages/<id>/artifacts/` and uses relative URLs in `manifest.v2.json`):
+The official KMC repository is preloaded with KPM, so a package listed there
+installs with `kpm install verso` alone. It keeps `.kpkg` files under
+`packages/<id>/artifacts/` with relative URLs in `manifest.v2.json`, so each
+release would be a pull request there:
 
 ```sh
 python3 kpm-helper.py repo add /path/to/KindleModding-repo target/package/<version>/verso-<version>.kpkg
-```
-
-Or add the `verso` entry directly under `"packages"` in `manifest.v2.json`:
-
-```json
-"verso": {
-  "name": "Verso",
-  "author": "Verso",
-  "description": "A fast, modern e-reader for jailbroken Kindles",
-  "artifacts": [
-    {
-      "url": "packages/verso/artifacts/verso_0.1.0_kindlehf.kpkg",
-      "version": [0, 1, 0],
-      "dependencies": [],
-      "supported_platforms": ["kindlehf"]
-    }
-  ]
-}
 ```

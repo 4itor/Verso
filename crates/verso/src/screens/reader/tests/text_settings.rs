@@ -264,8 +264,11 @@ fn step_size(r: &mut Reader, theme: &Theme, commands: &std::sync::mpsc::Receiver
 
 #[test]
 fn text_sheet_previews_keep_the_anchor_refresh_calmly_and_save_nothing() {
+    use crate::sync::service::tests::setup_with;
+    use crate::sync::{Config, Direction};
     let theme = Theme::for_dpi(150);
     let (mut r, commands) = text_sheet_reader("text-previews", &theme);
+    let t = setup_with(Some(Direction::Automatic), Box::new(|_, _, _| Ok(None)));
     Arc::make_mut(r.shown.as_mut().unwrap()).offset = Some(7_250);
     test_cx(&theme, |cx| {
         r.receive(Reply::TextMap { generation: 1, map: Arc::new(TextMap { length: 40_000, ..Default::default() }) }, cx)
@@ -308,6 +311,35 @@ fn text_sheet_previews_keep_the_anchor_refresh_calmly_and_save_nothing() {
     r.save_pending = true;
     r.after_present();
     assert!(r.save_pending, "nothing saved from a preview");
+    // Nor is a preview page sent as a Reading push, however long since the
+    // last one: the full layout's page goes out instead (checked below,
+    // where the layout lands).
+    {
+        let now = Instant::now();
+        r.settings.progress_sync = Config { on: true, send_every: 1, ..t.config.lock().unwrap().clone() };
+        r.store = r.store.clone().with_sync(t.service.clone());
+        let saved = BookState::default();
+        r.start_sync(&t.book.path.clone(), &saved);
+        // The open's pull goes with the first presented page, preview or
+        // not; let it run. A full page then starts the Reading interval,
+        // so it has elapsed by the preview below.
+        r.sync_presented(now);
+        t.service.wait_idle();
+        assert_eq!(t.fake.requests(), ["GET a.epub"], "the open pull, no push");
+        let preview_page = r.shown.clone().expect("the preview on screen");
+        r.bars.pages_stale = false;
+        r.shown = Some(test_page(3, 4));
+        r.sync_presented(now);
+        r.bars.pages_stale = true;
+        r.shown = Some(Arc::new(Page { position: Position("page-2".into()), ..(*preview_page).clone() }));
+        r.sync_presented(now + Duration::from_secs(60));
+        t.service.wait_idle();
+        assert_eq!(t.fake.requests(), ["GET a.epub"], "no push from a preview page");
+        r.shown = Some(preview_page);
+        // Sync off again for the rest of the test, as it was.
+        r.settings.progress_sync.on = false;
+        r.sync = Default::default();
+    }
     // A preview of an older layout is dropped.
     refreshes(&theme, |cx| r.receive(Reply::Preview(test_page(2, 9)), cx));
     assert_eq!(r.shown.as_ref().unwrap().number, 3);
@@ -349,6 +381,28 @@ fn text_sheet_previews_keep_the_anchor_refresh_calmly_and_save_nothing() {
     assert_eq!(r.anchor, Position("page-5".into()));
     r.after_present();
     assert!(!r.save_pending, "the full layout's page saves");
+    // And it is sent: the Reading push the preview held back fires now.
+    {
+        let now = Instant::now();
+        r.settings.progress_sync.on = true;
+        r.settings.progress_sync.send_every = 1;
+        let saved = BookState::default();
+        r.start_sync(&t.book.path.clone(), &saved);
+        r.sync_presented(now);
+        t.service.wait_idle();
+        assert_eq!(t.fake.requests(), ["GET a.epub", "GET a.epub"], "the open pull again");
+        r.shown = Some(test_page(4, 6));
+        r.sync_presented(now + Duration::from_secs(60));
+        t.service.wait_idle();
+        assert!(
+            t.fake.requests().iter().any(|q| q.starts_with("PUT")),
+            "the full layout's page is sent: {:?}",
+            t.fake.requests()
+        );
+        r.shown = Some(test_page(4, 4));
+        r.sync = Default::default();
+        r.settings.progress_sync.on = false;
+    }
     // That layout is final: closing sends nothing.
     tap_sheet(&mut r, &theme, |s| s.close_rect());
     assert!(matches!(r.overlay, Overlay::None));

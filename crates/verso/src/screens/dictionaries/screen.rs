@@ -288,6 +288,11 @@ impl Screen for Dictionaries {
         }
     }
     fn on_quit(&mut self) -> anyhow::Result<()> {
-        self.worker.flush()
+        // The app exits next and the worker with it, so an edit still queued
+        // behind a pack install or scan keeps the app open until it's saved.
+        match self.worker.flush_within(FLUSH_WAIT)? {
+            Flushed::Saved => Ok(()),
+            Flushed::StillSaving => Err(anyhow::anyhow!(self.store.l10n().t("exit-dictionary-busy"))),
+        }
     }
 }

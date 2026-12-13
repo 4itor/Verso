@@ -1300,24 +1300,24 @@ impl PdfDocument {
         if self.gamma.is_none() && flip == 0 && !dither {
             return Ok(());
         }
-        let gamma: [u8; 256] = std::array::from_fn(|v| self.gamma.map_or(v as u8, |g| g[v]));
-        let table: [u8; 256] = std::array::from_fn(|v| gamma[v] ^ flip);
-        for row in 0..part.src.h as usize {
-            let start = offset + row * stride;
-            let line = &mut out[start..start + part.src.w as usize * n];
-            if dither {
-                // Dithered in light polarity, then flipped like the table.
-                line.iter_mut().for_each(|v| *v = gamma[*v as usize]);
+        let rows =
+            out[offset..].chunks_mut(stride).take(part.src.h as usize).map(|row| &mut row[..part.src.w as usize * n]);
+        if dither {
+            for (row, line) in rows.enumerate() {
+                if let Some(gamma) = &self.gamma {
+                    apply_table(line, 1, gamma);
+                }
+                // Dither in light polarity, then flip dark comics.
                 dither_row(line, x as usize, y as usize + row);
                 if flip != 0 {
                     line.iter_mut().for_each(|v| *v ^= flip);
                 }
-            } else if n == 4 && self.gamma.is_none() {
-                // Only the dark comic's flip: the table's result, a word at a time.
-                flip_rgb(line);
-            } else {
-                apply_table(line, n, &table);
             }
+        } else if n == 4 && self.gamma.is_none() {
+            rows.for_each(flip_rgb);
+        } else {
+            let table = std::array::from_fn(|v| self.gamma.as_ref().map_or(v as u8, |g| g[v]) ^ flip);
+            rows.for_each(|line| apply_table(line, n, &table));
         }
         Ok(())
     }
@@ -2067,12 +2067,30 @@ mod tests {
                 let shown = if comic && inside(i) { flipped } else { *k };
                 assert_eq!(*l, shown, "{name}: pixel {i}");
             }
-            // Gray parts are dithered in light polarity, then flipped the same way.
-            let (mut light, mut dark) = (vec![0u8; w * h], vec![0u8; w * h]);
-            d.draw(&mut light, w, false).unwrap();
-            d.draw(&mut dark, w, true).unwrap();
-            for (i, (&l, &k)) in light.iter().zip(&dark).enumerate() {
-                assert_eq!(l, if comic && inside(i) { 255 - k } else { k }, "{name}: gray pixel {i}");
+            // Compare against the raw image dithered at screen coordinates, including
+            // a padded stride. Only a dark comic flips after dithering.
+            let stride = w + 7;
+            let mut raw = vec![255; stride * h];
+            let offset = page.y as usize * stride + page.x as usize;
+            assert!(d.pdf.render(0, part.scale, part.src, 1, &mut raw, offset, stride).unwrap());
+            let mut actual = vec![0; stride * h];
+            for contrast in [0, 3, -3] {
+                d.set_contrast(contrast);
+                let mut expected = raw.clone();
+                for (y, line) in expected.chunks_exact_mut(stride).enumerate() {
+                    if let Some(gamma) = &d.gamma {
+                        line.iter_mut().for_each(|v| *v = gamma[*v as usize]);
+                    }
+                    dither_row(line, 0, y);
+                }
+                for dark in [false, true] {
+                    d.draw(&mut actual, stride, dark).unwrap();
+                    for (i, (&l, &k)) in expected.iter().zip(&actual).enumerate() {
+                        let on_page = page.contains(Point::new((i % stride) as i32, (i / stride) as i32));
+                        let shown = if dark && comic && on_page { 255 - k } else { k };
+                        assert_eq!(l, shown, "{name}: contrast {contrast}, dark {dark}, gray pixel {i}");
+                    }
+                }
             }
         }
     }

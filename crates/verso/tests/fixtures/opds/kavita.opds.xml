@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written from Kavita's Kavita.Services/OpdsService.cs and
+     Kavita.Models/DTOs/OPDS: navigation entries link with
+     rel="subsection", chapter entries carry an open-access
+     acquisition typed by DownloadService.GetContentTypeFromFile
+     (application/x-cbz for a .cbz), a bare-MIME content element and
+     dcterms:extent/format. This page mixes a navigation entry with
+     a chapter entry to pin both shapes; a real Kavita feed is one
+     or the other. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dcterms="http://purl.org/dc/terms/">
+<updated>2026-01-01T00:00:00Z</updated>
+<id>root</id>
+<title>Kavita</title>
+<icon>/api/opds/example-key/favicon</icon>
+<author><name>Kavita</name><uri>https://www.kavitareader.com</uri></author>
+<link rel="self" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/api/opds/example-key"/>
+<link rel="start" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/api/opds/example-key"/>
+<link rel="search" type="application/opensearchdescription+xml" href="/api/opds/example-key/search"/>
+<link rel="next" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/api/opds/example-key/libraries?pageNumber=2"/>
+<entry>
+<updated>2026-01-01T00:00:00Z</updated>
+<id>allLibraries</id>
+<title>Libraries</title>
+<content type="text">Browse libraries</content>
+<link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/api/opds/example-key/libraries"/>
+</entry>
+<entry>
+<updated>2026-01-01T00:00:00Z</updated>
+<id>42</id>
+<title>Example Series 1 - Chapter 1</title>
+<summary>File Type: x-cbz - 12 MB</summary>
+<dcterms:extent>12 MB</dcterms:extent>
+<link rel="http://opds-spec.org/image" type="image/jpeg" href="/api/image/series-cover?seriesId=7&amp;apiKey=example-key"/>
+<link rel="http://opds-spec.org/image/thumbnail" type="image/jpeg" href="/api/image/series-cover?seriesId=7&amp;apiKey=example-key"/>
+<link rel="http://opds-spec.org/acquisition/open-access" type="application/x-cbz" href="/api/opds/example-key/series/7/volume/3/chapter/42/download/chapter-1.cbz" title="chapter-1.cbz"/>
+<author><name>Example Writer</name><uri>http://opds-spec.org/author/9</uri></author>
+<content type="text">application/x-cbz</content>
+</entry>
+</feed>

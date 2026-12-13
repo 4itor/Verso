@@ -5,6 +5,19 @@ use super::pool::POOL_MAX_BUFFERS;
 use super::*;
 
 #[test]
+fn shutdown_before_start_skips_font_discovery() {
+    let mut worker = Worker::spawn(
+        || panic!("resolved device paths before startup"),
+        300,
+        ColorMode::Gray8,
+        Waker::new(|| {}),
+        None,
+    );
+    worker.send(Command::Shutdown);
+    worker.join.take().unwrap().join().unwrap();
+}
+
+#[test]
 fn prepared_highlights_preserve_cached_pixels_and_cap_patch_memory() {
     let mut source = vec![255; 400];
     source[6 * 20 + 6] = 0;

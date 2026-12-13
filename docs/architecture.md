@@ -112,6 +112,8 @@ z-order (bottom to top): active `Screen` → `TopDrawer` → queued startup
 | `verso-thumb` | `screens::books::Thumbnails` | Decodes cached cover PNGs (bounded cache: 6 MiB `Gray8`, 18 MiB `Color32`) and prefetches visible/nearby library pages and Home covers. |
 | `verso-dictionary` | `Store::dictionary_service` (`OnceLock`, lazy) | **Sole owner** of StarDict indexes/definitions, `dictionaries.json` writes, `.vwf` mmaps, Hunspell handles (`malloc_trim(0)` on release), swapping/removing downloaded packs, and deleting native dictionaries. |
 | `verso-dict-download` | `dictionary::downloads` (`Store::dictionary_downloads`) | Fetches the signed `dictionaries/catalog.json`, downloads/resumes pack archives, checks SHA-256, unpacks to `.staging/<id>`, and hands off to `verso-dictionary` to swap in. |
+| `catalogue-fetch` / `catalogue-test` | Open catalogue / Settings | Up to three fetch threads parse feeds and search descriptions or scale covers. Each mailbox drops stale replies. Settings tests the connection on a separate thread. |
+| `verso-opds-download` | `Store::catalog_downloads` (lazy) | Owns `catalog-downloads.json`. Streams one job at a time through `library::intake`. The library worker applies completed downloads even while reading. |
 | `verso-annotations` | Per open `Reader` | Checks KOReader `.sdr` mtime before hashing, computes SHA-256 book fingerprint, loads/commits immutable annotation records + manifest, KOReader highlight import and Markdown export. |
 | `verso-position` | Per open `Reader` | Single ordered FIFO writing `books/<id>.json` (`Presented`, `Status`, `Language`, `Seen`, `SyncSeen`), `reading-speed.json`, reading statistics (`stats/`) and syncing `home.json`/`opened.json`. |
 | `verso-sync` | `Store::sync()` (`OnceLock`, lazy, stripped from worker clones) | **Sole owner of `sync-state.json` and every progress-sync request** (kosync over ureq; plain HTTP only for an `http://` sync address). The UI only sends jobs (`Pull`, `Push`, `Flush`, `SyncNow`, `Check`) and takes replies; it never waits. Pushes queue in `pending`; every send GETs first and drops the push when another device read further. Network errors back off (1, 5, 15 min or `Retry-After`), and a 401 stops automatic sync until the login changes. Whether a request may go out, and whether to hold Wi-Fi for it, is the `Reach` hook's call from the trigger and the `WifiRule` setting (`service::reach`): in Automatic Wi-Fi mode open, wake and close hold Wi-Fi when the battery is at the rule's level or charging, and *Sync now* always holds; everything else needs a connection already. A login's first online *Sync now* reads `library.json` and `books/<id>.json` once (`Hooks::opened_books`) to queue every opened book; a `PUT` 404/422 drops only that book. Rules: `sync/service.rs`. |
@@ -223,7 +225,7 @@ against the previous frame in **16×16 tiles**:
 | --- | --- | --- | --- | --- | --- | --- |
 | `Fast` | Press feedback, slider drags, selection | `WFM_DU` | `WFM_DU` | `WFM_DUNM` (MTK) / `WFM_DU` (i.MX) | `WFM_DUNM` / `WFM_DU` | No |
 | `Ui` | Menus, chrome, `fast_debt` cleanup, wake strip | `WFM_GL16` (MTK) / `WFM_GC16` (i.MX) | `WFM_GL16` | `WFM_GLKW16` | `WFM_GLKW16` | No |
-| `Page` | Reading page turns | `WFM_REAGL` | `WFM_GLRC16` | `WFM_GLKW16` | `WFM_GLRCK16` | No |
+| `Page` | Reading page turns | `WFM_REAGL` | `WFM_GLRC16` | `WFM_GLKW16` | `WFM_GLRCK16` | No (i.MX light `REAGL` is a full update that doesn't flash) |
 | `Clean` | Pictures only: image pages and covers (Tiles grid paging, Home/Library, sort and view, scans, moves, selection results; List uses `Ui`) | `WFM_GC16` | `WFM_GCC16` | `WFM_GCK16` | `WFM_GCCK16` | Light; dark per `dark_pictures` |
 | `Full` | Light chapter starts, periodic flash, wake, first frame, sleep cover, dark mode switches, layout changes, drawer Refresh, drawer close (its area only) | `WFM_GC16` | `WFM_GCC16` | `WFM_GCK16` | `WFM_GCCK16` | Yes |
 
@@ -261,16 +263,14 @@ support are checked once per run).
 ```
 <data>/
   settings.json                Global Settings (field-by-field fallback on parse error)
+  catalogs.json                OPDS servers and logins (v1). Store::update_catalogs serializes edits. Passwords are stored in plain text. The catalogue API returns only has_password.
+  catalog-downloads.json       [catalogue id, entry id, book id] triples, oldest first. Keep the newest 2,000 and prune removed catalogues. The queue is session-only.
   library.json                 LibraryIndex (v1): book paths, ids, stamps, metadata, covers
   home.json, opened.json       Derived Home summary (v6, ≤64 KiB) and folder-preview ranks (≤256 KiB)
   library-navigation.json      Saved Library view (Browse by), folder or group, and pages
   reading-speed.json           Global seed reading speed (chars/sec)
-  books/<id>.json              Authoritative BookState (XPointer or `pdf:<page>[.<part>]`, page, progress,
-                               finished, status_at, rereading, did_not_finish, language, reading_speed,
-                               pdf_view, koreader_seen, sync_seen, wikipedia_language, stats: cached reading totals,
-                               hide_notes (None follows Settings), hidden_sections (left-out Contents entries,
-                               `{position, level}`); progress counts the main text only, raw_progress (written
-                               when they differ, else progress is raw) the whole book, for reopening)
+  books/<id>.json              Authoritative BookState (XPointer or `pdf:<page>[.<part>]`, page, progress, finished, status_at, rereading, did_not_finish, language, reading_speed, pdf_view, koreader_seen, sync_seen, wikipedia_language, stats)
+                               hide_notes inherits Settings when unset. hidden_sections stores {position, level}. progress counts main text only. raw_progress records whole-book progress for reopening when it differs.
   sync-state.json              Progress sync (rebuildable, written by `verso-sync` only): this device's id, cached book keys by library stamp and matching (kosync partial MD5, or a file name MD5 that holds while its file exists), pending positions with the book details (title, authors, language, file name) captured at queue time; scoped to `login`, matching included (cleared on change): pushed timestamps, `refused` (records that stopped a send), `backfilled`. A book's `pushed`/`refused` also clear when its key changes; a `sync_seen` covers only records read under its matching and key
   stats/YYYY.json              Reading sessions of one local year: the source of truth
   stats/books.json, stats/summary.json  Finished-book names/dates (kept after deletion); derived today/week time, so Home never parses a year
@@ -298,8 +298,8 @@ pictures are in `sleep/`; prepared copies and the last shown are in
 - **Hosting:** `.github/workflows/updates-mirror.yml` copies each published
   GitHub Release to a public R2 bucket, `updates.verso-reader.app`: the
   Kindle's files at its root and the Kobo's under `kobo/`, archives first and
-  manifests last, so a manifest never names a missing file. Manifests and
-  catalogs are `no-cache`, archives immutable.
+  manifests last, so a manifest never names a missing file. Manifests,
+  catalogs and the KPM repository `kpm.json` are `no-cache`, archives immutable.
   Every build keeps the address it shipped with, so it can't move. The host isn't trusted (the manifest is signed), and the app has no
   GitHub fallback. `release.sh` publishes only plain versions as latest;
   pre-releases (`--prerelease`) never reach the mirror or devices.
@@ -438,8 +438,8 @@ and Verso exits with `EXIT_RESTART` (87) for the launcher to relaunch cleanly.
   change (`Action::Language`) is applied only in `App::prepare_rebuild`,
   which rebuilds every screen, as for the interface font. Decimals reach
   Fluent as text from `format::decimal` (Fluent prints a dot).
-- **No `Store` self-cycles:** worker clones strip `dictionary_service` and
-  `library_worker` handles (`Store::dictionary_context`, `Store::library_worker`).
+- **No `Store` self-cycles:** worker clones strip handles to their own services,
+  including `catalog_downloads` in `Store::catalog_context`.
 - **Sort keys are built once** per index or sort change (`library::sort::Keys`;
   Recently read also when the opened order changes), so comparisons never fold
   text or parse numbers.
@@ -452,8 +452,10 @@ and Verso exits with `EXIT_RESTART` (87) for the launcher to relaunch cleanly.
 - **Launcher owns Kindle UI processes:** Rust never signals `awesome`,
   `JunoStatusBarDriver`, `pillow` or `volumd` directly, and Amazon's UI stays
   paused through sleep: Verso always draws its own sleep screen.
-- **One HTTPS stack:** updates and online lookup both go through `net.rs`
-  (`ureq`, bundled `webpki-roots`, bounded replies). Looked-up text comes from
+- **One HTTPS stack:** updates, lookup, sync and catalogues use `net.rs`
+  (`ureq`, bundled `webpki-roots`, bounded replies). `get_answer` and
+  `put_json` (kosync's login headers) never follow redirects: ureq strips
+  only `Authorization` on a cross-host redirect. Looked-up text comes from
   someone's book: it never goes into the log, and replies are never stored.
   Optional DeepL API keys are sent only in `Authorization: DeepL-Auth-Key`,
   never echoed by Wi-Fi transfer GETs, and redacted from problem reports.

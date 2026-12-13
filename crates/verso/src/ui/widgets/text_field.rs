@@ -19,6 +19,8 @@ pub struct TextField {
     pub focused: bool,
     /// The most characters typing can reach.
     pub limit: Option<usize>,
+    /// Shown as dots while typed: the value itself never reaches the screen.
+    pub masked: bool,
     /// Shown while empty and unfocused.
     pub placeholder: Cow<'static, str>,
 }
@@ -45,6 +47,31 @@ impl TextField {
         }
         edit(&mut self.value, &mut self.cursor, input)
     }
+    /// Where the drawn text starts (a byte offset in the value), the text
+    /// drawn, and where the caret falls in it (a byte offset). A masked
+    /// field draws one dot per grapheme: its scroll and caret are the
+    /// dots' own, mapped back to the value's graphemes.
+    pub(crate) fn shown_at(
+        &self,
+        text: &mut TextRenderer,
+        style: TextStyle,
+        budget: f32,
+    ) -> (usize, Cow<'_, str>, usize) {
+        if self.masked {
+            let before = &self.value[..self.cursor];
+            let dots_before: String = before.graphemes(true).map(|_| "•").collect();
+            let dstart = scroll_start(text, &dots_before, dots_before.len(), style, budget);
+            let upto = dstart / "•".len();
+            let start = self.value.grapheme_indices(true).nth(upto).map_or(self.cursor, |(i, _)| i);
+            let shown: String = self.value[start..].graphemes(true).map(|_| "•").collect();
+            let caret = dots_before.len() - dstart;
+            return (start, Cow::Owned(shown), caret);
+        }
+        let start = scroll_start(text, &self.value, self.cursor, style, budget);
+        let (shown, lead) = visible(&self.value, start);
+        (start, shown, self.cursor - start + lead)
+    }
+
     pub fn draw(&self, cx: &mut DrawCx) {
         let t = cx.theme;
         cx.canvas.stroke_rounded_rect(self.rect, t.radius, t.border as f32, INK);
@@ -54,11 +81,10 @@ impl TextField {
             return;
         }
         let budget = (inner.w - t.mm(2.0)).max(1) as f32;
-        let start = scroll_start(cx.text, &self.value, self.cursor, t.body, budget);
-        let (shown, lead) = visible(&self.value, start);
+        let (_, shown, caret_at) = self.shown_at(cx.text, t.body, budget);
         cx.line(&shown, t.body, inner, HAlign::Left);
         if self.focused {
-            let caret = cx.text.line_caret_x(&shown, self.cursor - start + lead, t.body, inner.w as f32);
+            let caret = cx.text.line_caret_x(&shown, caret_at, t.body, inner.w as f32);
             let x = inner.x + caret.ceil() as i32;
             cx.fill(
                 Rect::new(x.min(inner.right() - t.hairline), inner.y + t.mm(2.0), t.hairline, inner.h - t.mm(4.0)),
@@ -193,6 +219,32 @@ mod tests {
         f.edit(&TextInput::Insert("\u{301}".into()));
         f.edit(&TextInput::Backspace);
         assert!(f.value().is_empty());
+    }
+
+    /// A masked field shows one dot per grapheme, never the value: its
+    /// scroll and caret follow the dots, through grapheme clusters.
+    #[test]
+    fn a_masked_field_shows_dots_and_keeps_the_caret_among_them() {
+        let t = Theme::for_dpi(300);
+        let mut text = TextRenderer::new();
+        let mut f = TextField { masked: true, ..Default::default() };
+        f.place(Rect::new(10, 10, 220, 70));
+        f.edit(&TextInput::Insert("päss👩‍👩‍👧‍👦word".into()));
+        let (start, shown, caret) = f.shown_at(&mut text, t.body, 5000.0);
+        assert_eq!(start, 0);
+        assert_eq!(shown.as_ref(), "•••••••••", "nine graphemes (one cluster), nine dots");
+        assert_eq!(caret, shown.len(), "the caret sits at the end, among the dots");
+        f.edit(&TextInput::Home);
+        let (_, shown, caret) = f.shown_at(&mut text, t.body, 5000.0);
+        assert_eq!(caret, 0);
+        assert_eq!(shown.as_ref(), "•••••••••");
+        f.edit(&TextInput::End);
+        // Scrolled to a narrow budget, the shown dots are the tail's and
+        // the caret stays inside them.
+        let (start, shown, caret) = f.shown_at(&mut text, t.body, 30.0);
+        assert!(start > 0 && !shown.is_empty(), "scrolled to the tail: {start} {shown:?}");
+        assert!(caret <= shown.len(), "the caret falls inside the drawn dots");
+        assert!(!shown.contains('p') && !shown.contains('w'), "no value reaches the screen: {shown}");
     }
 
     #[test]

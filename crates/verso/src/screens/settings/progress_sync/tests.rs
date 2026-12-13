@@ -226,6 +226,72 @@ fn test_connection_and_sync_now_answer_on_the_page() {
     assert_eq!(page.deadline(), None, "no time shown, no tick");
 }
 
+/// A test in flight when the password is saved never lands: its
+/// answer, for the old login, neither toasts nor shows as the new
+/// login's result. A fresh test after it still lands.
+#[test]
+fn a_test_in_flight_when_the_password_is_saved_never_lands() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let gate = Arc::new(AtomicBool::new(false));
+    let sync = setup_with(
+        Some(Direction::Manual),
+        Box::new({
+            let gate = gate.clone();
+            move |_, _, _| {
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Ok(None)
+            }
+        }),
+    );
+    let store = Store::at(sync.data.clone()).with_sync(sync.service.clone());
+    store
+        .update_settings(|s| {
+            s.progress_sync = Config {
+                on: true,
+                check: Direction::Manual,
+                send: Direction::Manual,
+                preset: Preset::Other,
+                address: "https://sync.example".into(),
+                username: "reader".into(),
+                key: "5f4d".into(),
+                ..Config::default()
+            }
+        })
+        .unwrap();
+    let (t, screen, mut server) = server_page(&store);
+    let test = server.page.test.rect();
+    tap(&mut server, &t, screen, test);
+    assert_eq!(note(&server, "test").as_deref(), Some("Testing the connection…"), "the test is on its way");
+
+    // Save a new password while it is in flight.
+    let password = halves(server.control("login"), &t).1;
+    tap(&mut server, &t, screen, password);
+    type_and_save(&mut server, &t, screen, "new-password");
+    assert_ne!(store.settings().progress_sync.key, "5f4d", "the new password was saved");
+
+    // The old test's answer arrives: discarded, with no toast and no
+    // result shown for the new login.
+    gate.store(true, Ordering::SeqCst);
+    assert_eq!(settle(&mut server, &t, screen), None, "no toast for the old login's answer");
+    assert_eq!(
+        note(&server, "test").as_deref(),
+        Some("Checks the address and login without syncing."),
+        "no result for the new login"
+    );
+
+    // A fresh test is not stale: it lands as usual.
+    draw(&mut server, &t, screen);
+    let test = server.page.test.rect();
+    tap(&mut server, &t, screen, test);
+    assert_eq!(settle(&mut server, &t, screen).as_deref(), Some("Connected"));
+    assert_eq!(note(&server, "test").as_deref(), Some("Connected: the address and login work."));
+}
+
 /// A 401's note shows while either direction is Automatic: that one waits
 /// for a new login. With both Manual, nothing waits.
 #[test]

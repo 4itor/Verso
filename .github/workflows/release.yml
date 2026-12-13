@@ -16,14 +16,21 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  release:
-    name: Build, package & draft GitHub Release
+  prepare:
+    name: Verify release
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      commit: ${{ steps.verify.outputs.commit }}
+      platforms: ${{ steps.verify.outputs.platforms }}
+      released: ${{ steps.verify.outputs.released }}
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check if already published
@@ -45,6 +52,8 @@ jobs:
 
       - name: Verify tag matches Cargo.toml and release notes exist
         id: verify
+        env:
+          RELEASE_KOBO: ${{ vars.RELEASE_KOBO }}
         if: steps.check.outputs.skip != 'true'
         run: |
           VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
@@ -60,31 +69,80 @@ jobs:
             exit 1
           fi
 
-      # Read-only caches: tag-scoped saves can never be read by master or
-      # future tags, and workflow_dispatch for an old tag shouldn't pollute
-      # master's caches. ci.yml on master keeps the caches warm.
-      - name: Setup Kindle environment
-        if: steps.check.outputs.skip != 'true'
-        uses: ./.github/actions/setup-kindle
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "released=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+          if [ "$RELEASE_KOBO" = true ]; then
+            echo 'platforms=["kindle","kobo"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'platforms=["kindle"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  package:
+    name: Package ${{ matrix.platform }}
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      # Master CI warms the caches. Tags and manual rebuilds only read them.
+      - uses: ./.github/actions/setup-kindle
+        with:
+          platform: ${{ matrix.platform }}
           save-caches: 'false'
 
-      - name: Package release
-        if: steps.check.outputs.skip != 'true'
-        run: scripts/package.sh
+      - name: Build and package with the shipping profile
+        env:
+          VERSO_RELEASED: ${{ needs.prepare.outputs.released }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [ "$PLATFORM" = kobo ]; then
+            scripts/package.sh --kobo
+          else
+            scripts/package.sh
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: target/package/${{ needs.prepare.outputs.version }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
-      # No public Kobo release before a check on a real Kobo: the repository
-      # variable RELEASE_KOBO=true turns this on.
-      - name: Package Kobo release
-        if: steps.check.outputs.skip != 'true' && vars.RELEASE_KOBO == 'true'
-        run: scripts/package.sh --kobo
+  release:
+    name: Draft GitHub Release
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-kindle
+          path: target/package/${{ needs.prepare.outputs.version }}
+      # The Kobo package already lives under kobo/ inside its artifact.
+      - uses: actions/download-artifact@v8
+        if: contains(fromJSON(needs.prepare.outputs.platforms), 'kobo')
+        with:
+          name: package-kobo
+          path: target/package/${{ needs.prepare.outputs.version }}
+      - name: Check both package manifests before combining assets
+        if: contains(fromJSON(needs.prepare.outputs.platforms), 'kobo')
+        working-directory: target/package/${{ needs.prepare.outputs.version }}
+        run: test -s latest.json && test -s kobo/latest.json
 
       - name: Create or update draft GitHub Release
-        if: steps.check.outputs.skip != 'true'
         env:
-          VERSION: ${{ steps.verify.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          # Kobo files get names apart from the Kindle's in the flat asset list.
           PACKAGE="target/package/$VERSION"
           OUT=release-out
           scripts/release-assets.sh flat "$PACKAGE" "$OUT"

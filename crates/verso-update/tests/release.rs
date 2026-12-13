@@ -93,6 +93,7 @@ fn packs_a_release() {
             "app-0.3.0.tar.gz",
             "extra-0.3.0.tar.gz",
             "fonts-0.3.0.tar.gz",
+            "kpm.json",
             "latest.json",
             "launcher-0.3.0.tar.gz",
             "scriptlet-0.3.0.tar.gz",
@@ -250,6 +251,25 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
     assert_eq!(kpm_manifest["dependencies"], serde_json::json!([]));
     assert_eq!(kpm_manifest["supported_platforms"], serde_json::json!(["kindlehf"]));
 
+    // kpm.json lists the package with the .kpkg beside it as its artifact, a
+    // URL KPM resolves against the repository's own.
+    let repo: serde_json::Value = serde_json::from_slice(&fs::read(out.join("kpm.json")).unwrap()).unwrap();
+    assert_eq!(repo["manifest_version"], 2);
+    assert_eq!(repo["id"], "verso");
+    let package = &repo["packages"]["verso"];
+    for field in ["name", "author", "description"] {
+        assert_eq!(package[field], kpm_manifest[field], "{field}");
+    }
+    assert_eq!(
+        package["artifacts"],
+        serde_json::json!([{
+            "url": "verso-0.3.0.kpkg",
+            "version": kpm_manifest["version"],
+            "dependencies": [],
+            "supported_platforms": kpm_manifest["supported_platforms"],
+        }])
+    );
+
     let by_path = |name: &str| entries.iter().find(|(p, _, _)| p == name).unwrap();
     for hook in ["install.sh", "launch.sh", "uninstall.sh"] {
         assert_eq!(by_path(hook).1, MODE_EXEC, "{hook} must be executable");
@@ -308,6 +328,8 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
     })
     .unwrap();
     let pre_bytes = fs::read(pre_out.join("verso-0.1.0-beta.3.kpkg")).unwrap();
+    // A beta's KPM version would be the release's, so it has no repository.
+    assert!(!pre_out.join("kpm.json").exists());
     let mut pre_tar = tar::Archive::new(flate2::read::GzDecoder::new(pre_bytes.as_slice()));
     let mut pre_manifest = None;
     let mut pre_installed = None;

@@ -6,8 +6,8 @@
 //!
 //! - A push is queued in `pending` first (the newest position per book), then
 //!   sent when a request may go out. Every send reads the server's record
-//!   first and drops the push when [`may_push`] says another device read
-//!   further since; the next open offers that position instead. A send to
+//!   first and drops the push when [`may_push`] finds a newer position
+//!   from another device; the next open offers that position instead. A send to
 //!   a key that had no record reads the record back. Finding none is
 //!   `NotKept` (the server answered but kept nothing, as under another
 //!   login): the book stays pending, like an unreadable record. With the
@@ -522,12 +522,18 @@ fn load_state(path: &Path) -> Option<State> {
     State::load(path).map_err(|e| log::warn!("sync: {e:#}; reading it again before the next job")).ok()
 }
 
-/// An error for the log: a network error's text can name the server.
+/// An error for the log. A network error's text names no server
+/// (`FetchError::reason`), so it says why the server couldn't be reached.
 fn loggable(e: &SyncError) -> String {
     match e {
-        SyncError::Network(_) => "couldn't reach the server".into(),
+        SyncError::Network(why) => format!("couldn't reach the server: {why}"),
         other => other.to_string(),
     }
+}
+
+/// A Sync now or Test connection answer for the log.
+fn result_label(result: &Result<(), SyncError>) -> String {
+    result.as_ref().map_or_else(loggable, |()| "ok".into())
 }
 
 fn unix_now() -> u64 {
@@ -603,8 +609,10 @@ pub(crate) fn opened_books(store: &crate::store::Store) -> Option<Vec<OpenedBook
 
 /// How sending one pending book ended without stopping the flush.
 enum SendOutcome {
-    /// Pushed, refused (remote ahead), or already absent from `pending`.
+    /// Pushed or already absent from `pending`.
     Done,
+    /// Another device's position was kept.
+    Refused,
     /// Server rejected `PUT` with 404 or 422 (e.g. a local-only book).
     Rejected(SyncError),
 }
@@ -705,11 +713,23 @@ impl Worker {
             }
             return;
         }
-        if self.state.for_login(&config.login().fingerprint()) {
+        let fingerprint = config.login().fingerprint();
+        if self.state.login != fingerprint {
+            // A corrected login leaves the old address's back-off behind:
+            // the failure was never this server's.
+            self.backoff.succeed();
+        }
+        if self.state.for_login(&fingerprint) {
             self.save();
         }
         match job {
             Job::Pull { book, generation, trigger, battery } => {
+                // An open that has been replaced: its reply would be dropped
+                // by the reader anyway, and reach may wait for Wi-Fi. (The
+                // retry pull builds itself from `open`, so it still runs.)
+                if lock(&self.shared).open.as_ref().is_some_and(|(open, g)| *g != generation || open.id != book.id) {
+                    return;
+                }
                 // Each moment's own toggle; Manual checking ignores them.
                 let toggle = match trigger {
                     Trigger::Open => config.check_on_open,
@@ -791,24 +811,25 @@ impl Worker {
                 let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
                     Ok(_hold) => {
-                        log::info!("sync: sync now: {}", config.login().log_label());
+                        log::info!("sync: sync now: {}", config.login().log_label(&self.state.device_id));
                         self.backfill(&config);
-                        self.flush(&config, open.as_ref().map(|(book, _)| book)).and_then(|()| match &open {
-                            Some((book, generation)) => self.pull(&config, book, *generation).map(|_| ()),
-                            None => Ok(()),
-                        })
+                        self.sync_now(&config, open.as_ref())
                     }
                 };
+                log::info!("sync: sync now: {}", result_label(&result));
                 self.reply(Reply::Answered { id, result });
             }
             Job::Check { id } => {
                 let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
                     Ok(_hold) => {
-                        log::info!("sync: test connection: {}", config.login().log_label());
+                        log::info!("sync: test connection: {}", config.login().log_label(&self.state.device_id));
                         self.server(&config).check()
                     }
                 };
+                // Every answer is logged, success and 401 too: a report must
+                // tell a refused login from a working one.
+                log::info!("sync: check: {}", result_label(&result));
                 // The answer says whether this login works: a 401 stops
                 // automatic sync as any request's would, and a success lifts
                 // the stop and the back-off (the server is reachable again).
@@ -818,7 +839,7 @@ impl Worker {
                         self.backoff.succeed();
                     }
                     Err(SyncError::Unauthorized) => self.stopped = Some(config.login()),
-                    Err(e) => log::info!("sync: check: {}", loggable(e)),
+                    Err(_) => {}
                 }
                 lock(&self.shared).status.stopped = self.stopped.clone();
                 self.reply(Reply::Answered { id, result });
@@ -947,6 +968,21 @@ impl Worker {
         true
     }
 
+    /// A conflict still needs a pull so the reader can offer the other
+    /// position. Report it after the pull so Settings keeps the same result.
+    fn sync_now(&mut self, config: &Config, open: Option<&(Book, u64)>) -> Result<(), SyncError> {
+        let result = self.flush(config, open.map(|(book, _)| book));
+        if matches!(result, Ok(()) | Err(SyncError::Conflict))
+            && let Some((book, generation)) = open
+        {
+            self.pull(config, book, *generation)?;
+            if result == Err(SyncError::Conflict) {
+                self.outcome(config, result.clone());
+            }
+        }
+        result
+    }
+
     /// Sends every pending position (open book first, then newest `local.at`
     /// first, tie-broken by `id`), each after reading the server's record.
     /// Stops at the first error, keeping the rest pending, except a book's
@@ -968,8 +1004,11 @@ impl Worker {
         });
         let mut unsaved = 0usize;
         let mut succeeded = 0usize;
+        let mut refused = false;
+        let mut open_refused = false;
         let mut last_rejected: Option<SyncError> = None;
         let mut unreadable: Option<SyncError> = None;
+        let (mut attempted, mut not_kept) = (0usize, 0usize);
         // Read once, only when a book needs naming again.
         let mut paths: Option<HashMap<String, PathBuf>> = None;
         for id in ids {
@@ -999,18 +1038,20 @@ impl Worker {
                 Some(book) => book.seen.clone(),
                 None => (self.hooks.seen)(&id),
             };
+            attempted += 1;
             match self.send_one(config, &id, &key, seen.as_ref()) {
-                Ok(SendOutcome::Done) => {
-                    succeeded += 1;
-                    self.outcome(config, Ok(()));
-                    unsaved += 1;
-                    if unsaved >= SAVE_BATCH {
-                        self.save();
-                        unsaved = 0;
+                Ok(outcome) => {
+                    match outcome {
+                        SendOutcome::Done => {
+                            succeeded += 1;
+                            self.outcome(config, Ok(()));
+                        }
+                        SendOutcome::Refused => {
+                            refused = true;
+                            open_refused |= open_id == Some(&id);
+                        }
+                        SendOutcome::Rejected(e) => last_rejected = Some(e),
                     }
-                }
-                Ok(SendOutcome::Rejected(e)) => {
-                    last_rejected = Some(e);
                     unsaved += 1;
                     if unsaved >= SAVE_BATCH {
                         self.save();
@@ -1018,9 +1059,10 @@ impl Worker {
                     }
                 }
                 // One book's record says nothing about the others, nor
-                // about the network: no back-off.
+                // about the network: no back-off (but see below).
                 Err(e @ (SyncError::Unreadable | SyncError::NotKept)) => {
                     log::info!("sync: book {id}: {}; keeping it for later", loggable(&e));
+                    not_kept += usize::from(e == SyncError::NotKept);
                     unreadable = Some(e);
                 }
                 Err(e) => {
@@ -1034,6 +1076,18 @@ impl Worker {
         }
         if unsaved > 0 {
             self.save();
+        }
+        // A successful background book mustn't hide the open book's conflict.
+        if open_refused || (refused && succeeded == 0) {
+            self.outcome(config, Err(SyncError::Conflict));
+            return Err(SyncError::Conflict);
+        }
+        // Every book accepted and none kept: the login or address is likely
+        // another than the one the user looks at, so back off rather than
+        // send every book again at every flush.
+        if attempted > 0 && not_kept == attempted {
+            self.outcome(config, Err(SyncError::NotKept));
+            return Err(SyncError::NotKept);
         }
         if succeeded == 0
             && let Some(err) =
@@ -1064,12 +1118,13 @@ impl Worker {
         let device_id = self.state.device_id.clone();
         let pushed = self.state.pushed.get(id).copied().unwrap_or(0);
         self.in_time()?;
-        let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key));
+        let remote =
+            self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
-                log::info!("sync: book {id} was read further on another device; not sending");
+                log::info!("sync: book {id} has a newer position on another device; not sending");
                 self.state.refuse(id, remote, &config.login().fingerprint());
-                SendOutcome::Done
+                SendOutcome::Refused
             }
             _ => {
                 self.in_time()?;
@@ -1085,7 +1140,10 @@ impl Worker {
                     Ok(timestamp) => {
                         let kept = if first {
                             self.in_time()?;
-                            let kept = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key));
+                            let kept = self
+                                .server(config)
+                                .pull(key)?
+                                .map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
                             if kept.as_ref().is_none_or(Remote::is_empty) {
                                 return Err(SyncError::NotKept);
                             }
@@ -1097,14 +1155,15 @@ impl Worker {
                             Some(kept) => {
                                 log::info!("sync: book {id} was linked to a copy read further; not sent");
                                 self.state.refuse(id, kept, &config.login().fingerprint());
+                                SendOutcome::Refused
                             }
                             None => {
                                 log::info!("sync: sent book {id}");
                                 self.state.pushed.insert(id.to_owned(), timestamp);
                                 self.state.refused.remove(id);
+                                SendOutcome::Done
                             }
                         }
-                        SendOutcome::Done
                     }
                     Err(e @ SyncError::Status(404 | 422)) => {
                         log::info!("sync: book {id} was rejected by the server ({e}); dropping");
@@ -1126,7 +1185,7 @@ impl Worker {
         let result = self
             .in_time()
             .and_then(|()| self.server(config).pull(&key))
-            .map(|remote| remote.map(|r| r.read_under(config.matching, &key)));
+            .map(|remote| remote.map(|r| r.read_under(config.matching, &key, &config.login().fingerprint())));
         self.outcome(config, result.as_ref().map(|_| ()).map_err(Clone::clone));
         let remote = result?;
         if self.check_due == Some(generation) {
@@ -1173,7 +1232,7 @@ impl Worker {
     fn outcome(&mut self, config: &Config, result: Result<(), SyncError>) {
         let now = Instant::now();
         match &result {
-            Ok(()) => {
+            Ok(()) | Err(SyncError::Conflict) => {
                 self.backoff.succeed();
                 self.stopped = None;
             }

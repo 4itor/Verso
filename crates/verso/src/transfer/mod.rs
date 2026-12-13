@@ -13,6 +13,7 @@
 mod api;
 mod auth;
 mod books;
+mod catalogs;
 mod device;
 mod dictionaries;
 mod files;
@@ -37,13 +38,14 @@ use crate::store::Store;
 use api::{Api, Context};
 use auth::Auth;
 use books::Books;
+use catalogs::Catalogs;
 use dictionaries::Dictionaries;
 use files::Files;
 use progress_sync::ProgressSync;
 use screenshots::Screenshots;
 use server::{Server, Timeouts};
 use translate::Translate;
-use upload::{ActivitySink, Space};
+use upload::ActivitySink;
 
 pub use device::Device;
 #[cfg(test)]
@@ -113,6 +115,7 @@ pub enum SettingChange {
     DeepLKeySaved,
     DeepLKeyRemoved,
     TranslateProvider(crate::store::TranslateProvider),
+    Catalogs,
 }
 
 /// What the screen shows.
@@ -126,6 +129,8 @@ pub struct Snapshot {
     pub port: u16,
     /// The code to show, or `None` when none is required this session.
     pub code: Option<String>,
+    /// Too many wrong codes: no browser can sign in until a new start.
+    pub locked: bool,
     pub activity: Vec<Activity>,
 }
 
@@ -405,23 +410,20 @@ impl Session {
             }
         };
         let activity: Arc<dyn ActivitySink> = Arc::new(SessionActivity { shared: weak, waker: self.waker.clone() });
-        // One for all three tabs, so their uploads see each other's.
-        let space = Space::new(self.device.free_space.clone());
-        let books = Books::new(self.store.clone(), self.library.clone(), space.clone(), activity.clone());
-        let dictionaries =
-            Dictionaries::new(self.store.clone(), space.clone(), activity.clone(), self.dictionaries_changed.clone());
-        let screenshots = Screenshots::new(self.store.clone(), space.clone(), activity.clone());
+        let books = Books::new(self.store.clone(), self.library.clone(), activity.clone());
+        let dictionaries = Dictionaries::new(self.store.clone(), activity.clone(), self.dictionaries_changed.clone());
+        let screenshots = Screenshots::new(self.store.clone(), activity.clone());
         let files = Files::new(
             self.device.files_root.clone(),
             self.store.clone(),
-            space,
             activity.clone(),
             self.developer,
             self.library_changed.clone(),
             self.dictionaries_changed.clone(),
         );
         let translate = Translate::new(self.store.clone(), activity.clone());
-        let progress_sync = ProgressSync::new(self.store.clone(), activity);
+        let progress_sync = ProgressSync::new(self.store.clone(), activity.clone());
+        let catalogs = Catalogs::new(self.store.clone(), activity);
         Context {
             port: self.device.listen.port(),
             names: Box::new(names),
@@ -433,6 +435,7 @@ impl Session {
             screenshots: Some(screenshots),
             translate: Some(translate),
             progress_sync: Some(progress_sync),
+            catalogs: Some(catalogs),
         }
     }
 
@@ -445,6 +448,7 @@ impl Session {
             hostname: state.hostname.clone(),
             port: self.device.display_port.unwrap_or(self.device.listen.port()),
             code,
+            locked: state.api.as_ref().is_some_and(|api| api.locked()),
             activity: state.activity.iter().map(|(_, a)| a.clone()).collect(),
         }
     }

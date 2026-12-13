@@ -1,16 +1,19 @@
 //! Settings → Library: links to the library folders, text files, Home,
 //! Covers, Progress bars and the KOReader import; the Home, Covers and
 //! Progress bars pages; and the Library folders screen, the one settings page
-//! that pages, since it's a list rather than settings.
+//! that pages, since it's a list rather than settings. Home also has Reset
+//! reading stats, which asks, then resets every book's on a thread.
 use std::borrow::Cow;
 
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon};
 use crate::i18n::L10n;
 use crate::platform::Waker;
+use crate::screens::books::ConfirmDelete;
 use crate::screens::folder_choice::{FolderChoice, chosen_folders};
 use crate::screens::folders::FolderPicker;
 use crate::screens::koreader_import::{ImportSheet, Outcome};
+use crate::screens::stats::{reset_ended, start_reset};
 use crate::screens::{Action, EventCx, RelayoutState, Screen};
 use crate::store::{FolderPreview, ProgressStyle, Settings, Store};
 use crate::ui::gesture::Gesture;
@@ -56,6 +59,7 @@ pub(super) fn covers_summary(s: &Settings, l10n: L10n) -> String {
         Some(previews.into_owned()),
         s.stretch_covers.then(|| l10n.t("library-covers-stretched").into_owned()),
         s.series_badges.then(|| l10n.t("library-covers-series").into_owned()),
+        s.format_tags.then(|| l10n.t("library-covers-formats").into_owned()),
     ])
 }
 
@@ -125,6 +129,10 @@ impl Page for LibraryPage {
                 Row::link("progress_bars", PageId::ProgressBars.title(l10n))
                     .value(PageId::ProgressBars.summary(store))
                     .opens(PageId::ProgressBars),
+                Row::link("catalogs", PageId::Catalogs.title(l10n))
+                    .value(PageId::Catalogs.summary(store))
+                    .keywords(l10n.keywords("catalog-kw-open"))
+                    .opens(PageId::Catalogs),
                 Row::link("koreader", l10n.t("library-koreader-import")).keywords(l10n.keywords("library-kw-koreader")),
             ]),
         ]
@@ -147,6 +155,9 @@ impl Page for LibraryPage {
             }
             ("text_files", RowEvent::Tap) => {
                 return Action::Push(PageId::TextFiles.open(cx.theme, cx.screen, &self.env));
+            }
+            ("catalogs", RowEvent::Tap) => {
+                return Action::Push(PageId::Catalogs.open(cx.theme, cx.screen, &self.env));
             }
             ("koreader", RowEvent::Tap) => {
                 let (store, waker, open) = (store.clone(), self.env.waker.clone(), self.env.open_book.clone());
@@ -205,12 +216,16 @@ pub(super) fn home_summary(s: &Settings, l10n: L10n) -> String {
 /// Settings → Library → Home: what Home shows alongside Continue reading and
 /// the Library card. `Books` picks changes up when Settings closes.
 pub(super) struct HomePage {
-    store: Store,
+    env: Env,
+    /// "Reset all reading stats?"
+    confirm_reset: Option<ConfirmDelete<()>>,
+    /// The reset running on its thread.
+    resetting: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
 }
 
 impl HomePage {
-    pub(super) fn new(store: Store) -> Self {
-        Self { store }
+    pub(super) fn new(env: Env) -> Self {
+        Self { env, confirm_reset: None, resetting: None }
     }
 }
 
@@ -220,34 +235,90 @@ impl Page for HomePage {
     }
 
     fn sections(&self) -> Vec<Section> {
-        let s = self.store.settings();
-        let l10n = self.store.l10n();
-        vec![Section::new(vec![
-            Row::switch("home_recent_books", l10n.t("home-recent-books"), s.home_recent_books)
-                .note(l10n.t("home-recent-books-note"))
-                .keywords(l10n.keywords("home-kw-recent")),
-            Row::switch("home_reading_stats", l10n.t("home-reading-stats"), s.home_reading_stats)
-                .note(l10n.t("home-reading-stats-note"))
-                .keywords(l10n.keywords("home-kw-stats")),
-        ])]
+        let s = self.env.store.settings();
+        let l10n = self.env.store.l10n();
+        vec![
+            Section::new(vec![
+                Row::switch("home_recent_books", l10n.t("home-recent-books"), s.home_recent_books)
+                    .note(l10n.t("home-recent-books-note"))
+                    .keywords(l10n.keywords("home-kw-recent")),
+                Row::switch("home_reading_stats", l10n.t("home-reading-stats"), s.home_reading_stats)
+                    .note(l10n.t("home-reading-stats-note"))
+                    .keywords(l10n.keywords("home-kw-stats")),
+            ]),
+            Section::new(vec![
+                Row::button("reset_stats", l10n.t("library-reset-stats"), ButtonKind::Secondary)
+                    .note(l10n.t("library-reset-stats-note"))
+                    .enabled(self.resetting.is_none())
+                    .keywords(l10n.keywords("library-kw-reset-stats")),
+            ]),
+        ]
     }
 
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
+        let store = &self.env.store;
         match (id, event) {
             ("home_recent_books", RowEvent::Switch(on)) => {
-                save(&self.store, cx, "settings-what-home", |s| s.home_recent_books = on);
+                save(store, cx, "settings-what-home", |s| s.home_recent_books = on);
             }
             ("home_reading_stats", RowEvent::Switch(on)) => {
-                save(&self.store, cx, "settings-what-home", |s| s.home_reading_stats = on);
+                save(store, cx, "settings-what-home", |s| s.home_reading_stats = on);
+            }
+            ("reset_stats", RowEvent::Tap) if self.resetting.is_none() => {
+                self.confirm_reset = Some(ConfirmDelete::with_action(
+                    cx.theme,
+                    cx.screen,
+                    (),
+                    cx.l10n.t("library-reset-stats-title"),
+                    cx.l10n.t("library-reset-stats-message").into_owned(),
+                    cx.l10n.t("stats-reset"),
+                    Icon::Trash,
+                    cx.l10n,
+                ));
             }
             _ => {}
         }
         Action::None
     }
+
+    fn has_overlay(&self) -> bool {
+        self.confirm_reset.is_some()
+    }
+
+    fn draw_overlay(&mut self, cx: &mut DrawCx) {
+        if let Some(confirm) = &self.confirm_reset {
+            confirm.draw(cx);
+        }
+    }
+
+    fn overlay_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> Action {
+        if let Some(confirm) = &mut self.confirm_reset {
+            match confirm.on_gesture(g) {
+                Some(true) => {
+                    self.confirm_reset = None;
+                    self.resetting = start_reset(&self.env.store, None, &self.env.waker);
+                }
+                Some(false) => self.confirm_reset = None,
+                None => {}
+            }
+            cx.redraw();
+        }
+        Action::None
+    }
+
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if reset_ended(&mut self.resetting, cx) {
+            cx.redraw();
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.resetting.is_some()
+    }
 }
 
 /// Settings → Library → Covers: folder previews, stretching covers to fill
-/// their frame, and series number badges. `Books` picks changes up when
+/// their frame, series number badges and format tags. `Books` picks changes up when
 /// Settings closes.
 pub(super) struct CoversPage {
     store: Store,
@@ -280,6 +351,9 @@ impl Page for CoversPage {
             Row::switch("series", l10n.t("covers-series-badges"), s.series_badges)
                 .note(l10n.t("covers-series-badges-note"))
                 .keywords(l10n.keywords("covers-kw-series")),
+            Row::switch("formats", l10n.t("covers-format-tags"), s.format_tags)
+                .note(l10n.t("covers-format-tags-note"))
+                .keywords(l10n.keywords("covers-kw-formats")),
         ])]
     }
 
@@ -296,6 +370,9 @@ impl Page for CoversPage {
             }
             ("series", RowEvent::Switch(on)) => {
                 save(&self.store, cx, "settings-what-series-numbers", |s| s.series_badges = on);
+            }
+            ("formats", RowEvent::Switch(on)) => {
+                save(&self.store, cx, "settings-what-format-tags", |s| s.format_tags = on);
             }
             _ => {}
         }

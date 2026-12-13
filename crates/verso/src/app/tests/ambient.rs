@@ -19,8 +19,7 @@ fn ambient_app() -> crate::app::drawer::tests::DrawerApp {
 #[test]
 fn a_reading_becomes_a_light_request_with_warmth_unchanged() {
     let mut d = ambient_app();
-    // First reading applies at once: dim's 8 on the default 0..=24 range,
-    // stepping at most 4 from 12.
+    // First reading applies at once: dim's 8 on the default 0..=24 range.
     d.app.on_ambient(50);
     assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 8, warmth: Some(4) }));
     assert_eq!(d.app.light_request(), Some(Frontlight { brightness: 8, warmth: Some(4) }));

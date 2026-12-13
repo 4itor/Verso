@@ -36,7 +36,7 @@ use super::Activity;
 use super::books::scratch_file;
 use super::files::open_regular;
 use super::http::{Request, Response, Stop};
-use super::upload::{ActivitySink, Space, err, write_error};
+use super::upload::{ActivitySink, err, intake_error, write_error};
 use crate::store::Store;
 
 /// The longest file name the storage takes.
@@ -44,7 +44,6 @@ const NAME_MAX: usize = 255;
 
 pub struct Screenshots {
     store: Store,
-    space: Space,
     activity: Arc<dyn ActivitySink>,
 }
 
@@ -56,8 +55,8 @@ struct Shot {
 }
 
 impl Screenshots {
-    pub fn new(store: Store, space: Space, activity: Arc<dyn ActivitySink>) -> Self {
-        Self { store, space, activity }
+    pub fn new(store: Store, activity: Arc<dyn ActivitySink>) -> Self {
+        Self { store, activity }
     }
 
     /// `GET /api/screenshots`: newest first,
@@ -134,7 +133,7 @@ impl Screenshots {
         // same free space; held until finished.
         let total =
             shots.iter().fold(ARCHIVE_END, |sum, s| sum.saturating_add(s.size.saturating_add(entry_overhead(&s.name))));
-        let mut reserved = match self.space.reserve(&root, total) {
+        let mut reserved = match self.store.space().reserve(&root, total).map_err(intake_error) {
             Ok(reserved) => reserved,
             Err(response) => return response,
         };
@@ -164,7 +163,7 @@ impl Screenshots {
                 }
             };
             if len > shot.size {
-                match self.space.reserve(&root, len - shot.size) {
+                match self.store.space().reserve(&root, len - shot.size).map_err(intake_error) {
                     Ok(more) => grown.push(more),
                     Err(response) => return response,
                 }

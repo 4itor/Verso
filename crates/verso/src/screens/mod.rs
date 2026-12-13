@@ -3,6 +3,7 @@
 //! Toasts are app-wide.
 
 pub mod books;
+pub mod catalog;
 pub mod contents;
 pub mod developer;
 pub mod dictionaries;
@@ -84,6 +85,12 @@ pub enum Action {
     /// leave path, and the guide opens there. If the guide is already the
     /// open book, Settings just pops back to it.
     OpenUserGuide,
+    /// Open a downloaded book from its catalogue sheet: the app pops back
+    /// to the Books screen and it opens the `Book` there. The carried
+    /// `Book` is the one `add_book` returned (or the library index's, for
+    /// a download recorded in an earlier session), because Books under
+    /// the catalogue hasn't taken the worker's new snapshot yet.
+    OpenBook(Box<crate::library::Book>),
     /// The interface font was saved: draw the interface in it (`None`:
     /// Inter). The app saves like on exit and rebuilds its screens as they
     /// were, keeping the open book's reader.
@@ -191,6 +198,13 @@ pub trait Screen {
         false
     }
 
+    /// Opens `book` (`Action::OpenBook`): the app has popped back to this
+    /// screen, so Books opens the book the normal way. False where this
+    /// screen opens no books; the app then shows the book as gone.
+    fn open_book(&mut self, _book: &crate::library::Book, _cx: &mut EventCx) -> bool {
+        false
+    }
+
     /// Runs an action from the Top Drawer's in-book header.
     fn on_top_drawer_book(&mut self, _action: TopDrawerBookAction, _cx: &mut EventCx) -> Action {
         Action::None
@@ -216,6 +230,14 @@ pub trait Screen {
     /// screen size (an interface font change), so the book isn't opened
     /// and laid out again.
     fn take_reader(&mut self) -> Option<books::KeptReader> {
+        None
+    }
+
+    /// The library index this screen already holds, for a screen opened
+    /// over it (Settings' *Save books to*). Shared, never cloned, and
+    /// never waited on: `None` where no index is held yet, so the caller
+    /// falls back to the library folders alone.
+    fn library_snapshot(&self) -> Option<std::sync::Arc<crate::library::LibraryIndex>> {
         None
     }
 

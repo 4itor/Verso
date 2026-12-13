@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 
 use super::Activity;
 use super::http::{BUFFER, Body, Request, Response, STALL, Stop};
-use super::server;
-use super::upload::{ActivitySink, Reservation, Space, UploadGuard, create_part, err, read_json, receive, write_error};
+use super::upload::{ActivitySink, UploadGuard, err, intake_error, read_json, receive, write_error};
+use crate::library::intake::{self, Reservation};
 use crate::library::{collections, files as names};
 use crate::store::Store;
 
@@ -48,17 +48,15 @@ const KOREADER: [&[&str]; 2] = [&["koreader"], &["extensions", "koreader"]];
 /// Common jailbreak tools and their KUAL entries: shown, but read only
 /// outside developer mode, so a stray delete or upload can't break the
 /// jailbreak the user needs to run Verso at all. Lowercase.
-const JAILBREAK: [&[&str]; 6] =
-    [&["extensions", "kual"], &["extensions", "mrinstaller"], &["usbnet"], &["linkss"], &["linkfonts"], &["python3"]];
-
-/// The part file uploads write to: `.verso-upload.part`, or
-/// `.verso-upload.2.part` and so on while several go to one folder.
-pub(super) const UPLOAD_PART: &str = ".verso-upload";
-
-/// A part file older than this was left by an upload that never finished
-/// (a crash or power loss). A running upload writes at least every `STALL`.
-const STALE_PART: Duration = Duration::from_secs(10 * 60);
-const _: () = assert!(STALE_PART.as_secs() > 4 * STALL.as_secs());
+const JAILBREAK: [&[&str]; 7] = [
+    &["extensions", "kual"],
+    &["extensions", "mrinstaller"],
+    &["kmc"],
+    &["usbnet"],
+    &["linkss"],
+    &["linkfonts"],
+    &["python3"],
+];
 
 /// Stop counting a folder's contents for the delete question after this many
 /// entries.
@@ -232,6 +230,17 @@ fn classify_verso(rel: &[String]) -> Class {
     Class::App
 }
 
+/// Verso's files that hold credentials in plain text: catalogue passwords
+/// (`catalogs.json`), the DeepL key and the sync key (`settings.json`).
+/// Their own APIs never hand them back, so Files doesn't either.
+const SECRETS: [&[&str]; 2] = [&["verso", "data", "catalogs.json"], &["verso", "data", "settings.json"]];
+
+/// Whether `rel` is one of `SECRETS`, compared ignoring ASCII case.
+fn is_secret(layout: Layout, rel: &[String]) -> bool {
+    let rel = lower(rel);
+    layout.in_verso(&rel).is_some_and(|verso| SECRETS.iter().any(|s| is(verso, s)))
+}
+
 /// Whether `rel` is, or holds, a path that must stay: Verso's folder, its
 /// launcher entries (the KUAL extension and `documents`, which holds
 /// `Verso.sh`, on the Kindle; NickelMenu's and KFMon's on the Kobo), the
@@ -280,21 +289,19 @@ fn spelling_checked(layout: Layout, rel: &[String]) -> usize {
 
 /// Whether `name` in `dir` reaches an entry that `dir` (as `list` reads
 /// it) doesn't list under that spelling, ASCII case aside: a FAT short name
-/// or a name with trailing dots. See `Files::alias`.
+/// or a name with trailing dots. See `Files::alias`. (In `library::intake`,
+/// shared with book destinations.)
 pub(super) fn unlisted_alias(list: fn(&Path) -> io::Result<Vec<String>>, dir: &Path, name: &str) -> io::Result<bool> {
-    if list(dir)?.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-        return Ok(false);
-    }
-    match fs::symlink_metadata(dir.join(name)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        _ => Ok(true),
-    }
+    intake::unlisted_alias(list, dir, name)
 }
 
 /// The names a folder lists.
 pub(super) fn list_names(dir: &Path) -> io::Result<Vec<String>> {
-    fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect()
+    intake::list_names(dir)
 }
+
+/// The part file uploads write to, in `library::intake`.
+pub(super) use crate::library::intake::UPLOAD_PART;
 
 /// The shared name rules (`library::files::check_name`), plus no `.`, `..`,
 /// or reserved internal upload-part names.
@@ -303,7 +310,7 @@ fn check_name(name: &str) -> Result<&str, Response> {
     if name.is_empty() {
         return Err(err(400, "Enter a name."));
     }
-    if name == "." || name == ".." || is_upload_part(name) {
+    if name == "." || name == ".." || intake::is_upload_part(name) {
         return Err(err(400, "That name isn't allowed."));
     }
     names::check_name(name).map_err(|e| err(400, &format!("{e:#}.")))?;
@@ -365,7 +372,6 @@ impl Target {
 pub struct Files {
     root: PathBuf,
     store: Store,
-    space: Space,
     activity: Arc<dyn ActivitySink>,
     developer: bool,
     /// Which path table classifies the storage.
@@ -382,24 +388,13 @@ impl Files {
     pub fn new(
         root: PathBuf,
         store: Store,
-        space: Space,
         activity: Arc<dyn ActivitySink>,
         developer: bool,
         library_changed: Arc<AtomicBool>,
         dictionaries_changed: Arc<AtomicBool>,
     ) -> Self {
         let layout = Layout::current();
-        Self {
-            root,
-            store,
-            space,
-            activity,
-            developer,
-            layout,
-            library_changed,
-            dictionaries_changed,
-            list: list_names,
-        }
+        Self { root, store, activity, developer, layout, library_changed, dictionaries_changed, list: list_names }
     }
     /// Lists folders with `list` instead of reading them.
     #[cfg(test)]
@@ -677,14 +672,14 @@ impl Files {
                 log::info!("web app: skipping a name that isn't UTF-8 in {}", folder.path.display());
                 continue;
             };
-            if name.starts_with('.') && !hidden && !is_upload_part(&name) {
+            if name.starts_with('.') && !hidden && !intake::is_upload_part(&name) {
                 continue;
             }
             // Not followed: a link's own date, and everything else needs.
             let Ok(meta) = entry.metadata() else { continue };
-            if is_upload_part(&name) {
+            if intake::is_upload_part(&name) {
                 if folder.class.writable(self.developer) && meta.is_file() {
-                    remove_stale_part(&folder.canon.join(&name), &meta);
+                    remove_stale_part_file(&folder.canon.join(&name), &meta);
                 }
                 continue;
             }
@@ -788,6 +783,10 @@ impl Files {
         if target.dir {
             return err(400, "Folders can't be downloaded.");
         }
+        // Checked on the resolved path too, so a link to one is refused.
+        if is_secret(self.layout, &target.rel) || is_secret(self.layout, &target.canon_rel) {
+            return err(403, "This file holds passwords and can't be downloaded.");
+        }
         match open_regular(&target.canon, true) {
             // The length of the file that was opened, even if it was replaced since.
             Ok(Some((file, len))) => Response::file(file, len, target.name()),
@@ -871,7 +870,7 @@ impl Files {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(write_error("Couldn't check the name", e)),
         }
-        let reserved = self.space.reserve(&folder.canon, size)?;
+        let reserved = self.store.space().reserve(&folder.canon, size).map_err(intake_error)?;
         Ok((folder, name, target, reserved))
     }
 
@@ -901,7 +900,7 @@ impl Files {
         let guard = UploadGuard::start(&*self.activity, name.clone());
         // A hidden part name: it never shows up in a listing, and a 255-byte
         // name still fits. One left by a crash is removed by a later listing.
-        let mut part = match create_part(&folder.canon, UPLOAD_PART) {
+        let mut part = match intake::create_part(&folder.canon, UPLOAD_PART) {
             Ok(part) => part,
             Err(e) => return write_error("Couldn't start saving the file", e),
         };
@@ -1038,7 +1037,7 @@ impl Files {
         let from = parent.canon.join(source.name());
         let to = parent.canon.join(&name);
         if name.to_lowercase() != source.name().to_lowercase() {
-            return self.finish_move(&from, &to, &parent.rel, &name, [source.class, class], server::rename_noreplace);
+            return self.finish_move(&from, &to, &parent.rel, &name, [source.class, class], intake::rename_noreplace);
         }
         // Only the letter case changes: refused only if storage that tells
         // case apart has both names.
@@ -1092,7 +1091,7 @@ impl Files {
         }
         let from = parent.canon.join(&name);
         let to = destination.canon.join(&name);
-        self.finish_move(&from, &to, &destination.rel, &name, [source.class, class], server::rename_noreplace)
+        self.finish_move(&from, &to, &destination.rel, &name, [source.class, class], intake::rename_noreplace)
     }
 
     /// Renames `from` to `to` with `rename`; `classes` are the source's
@@ -1208,12 +1207,12 @@ fn remove_tree(root: &Path, stop: &Stop) -> io::Result<()> {
 /// Storage that doesn't tell case apart (the Kindle's) finds `to` taken by
 /// `from` itself, so the name changes through a temporary one.
 fn recase(from: &Path, to: &Path) -> io::Result<()> {
-    match server::rename_noreplace(from, to) {
+    match intake::rename_noreplace(from, to) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         done => return done,
     }
     let step = from.with_file_name(".verso-rename");
-    server::rename_noreplace(from, &step)?;
+    intake::rename_noreplace(from, &step)?;
     fs::rename(&step, to).inspect_err(|_| {
         let _ = fs::rename(&step, from);
     })
@@ -1223,22 +1222,6 @@ fn recase(from: &Path, to: &Path) -> io::Result<()> {
 struct Affects {
     library: bool,
     dictionaries: bool,
-}
-
-/// Removes the stale part files (see `STALE_PART`) a crashed upload left in `dir`.
-pub(super) fn sweep_stale_parts(dir: &Path) {
-    let Ok(read) = fs::read_dir(dir) else { return };
-    for entry in read.flatten() {
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if !is_upload_part(&name) {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata()
-            && meta.is_file()
-        {
-            remove_stale_part(&entry.path(), &meta);
-        }
-    }
 }
 
 /// Opens `path` without blocking on FIFOs or other special files, and verifies
@@ -1255,30 +1238,25 @@ pub(super) fn open_regular(path: &Path, follow_links: bool) -> io::Result<Option
     Ok(Some((file, meta.len())))
 }
 
-/// An upload's part file: `.verso-upload.part` or `.verso-upload.<n>.part`.
-fn is_upload_part(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower
-        .strip_prefix(UPLOAD_PART)
-        .and_then(|rest| rest.strip_suffix(".part"))
-        .is_some_and(|n| n.is_empty() || n.strip_prefix('.').is_some_and(|n| n.parse::<u32>().is_ok()))
-}
-
-/// Removes a part file that no upload has written to for `STALE_PART`: it was
-/// left by a crash or power loss, and it's hidden, so nobody would see it
-/// taking space. One this process is writing stays, whatever its date.
-fn remove_stale_part(path: &Path, meta: &fs::Metadata) {
+/// Removes a part file that no upload has written to for a long time,
+/// logging it; one this process is writing stays, whatever its date.
+fn remove_stale_part_file(path: &Path, meta: &fs::Metadata) {
     let age = meta.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok());
-    if age.is_none_or(|age| age < STALE_PART) {
+    if age.is_none_or(|age| age < STALE_PART_AGE) {
         return;
     }
-    match server::remove_stale_part(path) {
+    match intake::remove_stale_part(path) {
         Ok(true) => log::info!("web app: removed an unfinished upload, {}", path.display()),
         Ok(false) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => log::warn!("web app: removing {}: {e}", path.display()),
     }
 }
+
+/// How long a part file may go unwritten before a listing removes it. A
+/// running upload writes at least every `STALL`.
+const STALE_PART_AGE: Duration = Duration::from_secs(10 * 60);
+const _: () = assert!(STALE_PART_AGE.as_secs() > 4 * STALL.as_secs());
 
 /// A file of that name is there: the page offers to replace it.
 fn conflict(message: &str) -> Response {

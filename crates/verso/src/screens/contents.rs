@@ -389,7 +389,7 @@ impl Contents {
                     return Some(ContentsEvent::LeaveOut(section, hide));
                 }
                 Some(MenuEvent::Dismissed) => self.popup = None,
-                Some(MenuEvent::Switched(_)) | None => {}
+                Some(MenuEvent::Switched(_) | MenuEvent::Paged) | None => {}
             }
             return None;
         }
