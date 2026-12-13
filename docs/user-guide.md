@@ -1378,10 +1378,9 @@ Two pages are worth a note:
   pack, Verso uses Inter and the row says so. It uses your font again when the
   file comes back. Thin fonts can be hard to read at small sizes on e-ink.
 - **Language** (in Display → Interface) sets the language of Verso's menus,
-  buttons and messages: English, Russian, Catalan, Brazilian Portuguese or
-  European Portuguese. The
-  change applies at once, with
-  one full refresh. Text that isn't translated yet shows in English. Choosing a
+  buttons and messages: English, Russian, Catalan, Brazilian Portuguese,
+  European Portuguese or Bulgarian. The change applies at once, with one full
+  refresh. Text that isn't translated yet shows in English. Choosing a
   language also adds its keyboard layout, when Verso has one.
 - **Advanced → Background prelayout** lets Verso prepare books you’re likely
   to read next so they open faster. Verso starts after five seconds of
