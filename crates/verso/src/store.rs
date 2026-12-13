@@ -623,9 +623,11 @@ impl Store {
         edit(&mut settings);
         self.write_settings_locked(&settings)
     }
+    /// Writes the normalized settings, the same ones it caches.
     fn write_settings_locked(&self, s: &Settings) -> Result<(u64, u64)> {
-        atomic(&self.root.join("settings.json"), s)?;
-        *self.settings_cache.lock_unpoisoned() = Some(normalize_settings(s.clone()));
+        let s = normalize_settings(s.clone());
+        atomic(&self.root.join("settings.json"), &s)?;
+        *self.settings_cache.lock_unpoisoned() = Some(s);
         let before = self.settings_saves.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok((before, before + 1))
     }
@@ -1688,6 +1690,10 @@ mod tests {
         let read_back = clone.settings();
         assert_eq!(read_back.page_flash, 4);
         assert_eq!(read_back.hostname, verso_mdns::DEFAULT_LABEL);
+        // The file holds the normalized settings the cache does.
+        store.update_settings(|s| s.text_files_min_kb = 100_001)?;
+        let on_disk: Settings = serde_json::from_slice(&std::fs::read(dir.path().join("settings.json"))?)?;
+        assert_eq!((on_disk.hostname.as_str(), on_disk.text_files_min_kb), (verso_mdns::DEFAULT_LABEL, 50));
         // A failed save leaves the cached settings untouched.
         std::fs::remove_file(dir.path().join("settings.json"))?;
         std::fs::create_dir_all(dir.path().join("settings.json"))?;
