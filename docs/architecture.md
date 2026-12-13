@@ -438,7 +438,9 @@ and Verso exits with `EXIT_RESTART` (87) for the launcher to relaunch cleanly.
   `JunoStatusBarDriver`, `pillow` or `volumd` directly, and Amazon's UI stays
   paused through sleep: Verso always draws its own sleep screen.
 - **One HTTPS stack:** updates, lookup, sync and catalogues use `net.rs`
-  (`ureq`, bundled `webpki-roots`, bounded replies). Looked-up text comes from
+  (`ureq`, bundled `webpki-roots`, bounded replies). `get_answer` and
+  `put_json` (kosync's login headers) never follow redirects: ureq strips
+  only `Authorization` on a cross-host redirect. Looked-up text comes from
   someone's book: it never goes into the log, and replies are never stored.
   Optional DeepL API keys are sent only in `Authorization: DeepL-Auth-Key`,
   never echoed by Wi-Fi transfer GETs, and redacted from problem reports.

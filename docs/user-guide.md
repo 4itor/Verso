@@ -359,12 +359,14 @@ From a section or search results, **Back** returns you to the page you left.
 Automatic Wi-Fi keeps the connection on while the catalogue is open.
 
 Tap a book for its details. Choose **Download** or tap the format you want.
-**Sample** downloads only a preview. Verso can download freely available
-files. It cannot buy or borrow books for you.
+**Sample** downloads only a preview. The sample goes into your library,
+but the book's details still offer the full book's formats. Verso can
+download freely available files. It cannot buy or borrow books for you.
 
 Downloads run one at a time. You can leave the catalogue and read while
 they finish. A cancelled or failed download starts from the beginning
-when you try again. Once the book is in your library, tap **Open** on its
+when you try again. A text or Markdown download that turns out to be a web
+page, such as the server's login page, is refused. Once the book is in your library, tap **Open** on its
 details sheet to read it.
 
 By default, Verso saves downloads in the library folder with the most
@@ -959,6 +961,10 @@ dictionaries straight from Verso or add your own **StarDict** files.
   KOReader's folder or another folder you added can only be turned off in
   Verso.
 
+If you exit Verso while a pack is still installing or being removed, Verso
+may stay open and show *"Still saving dictionary settings. Try again in a
+moment."* Wait a moment, then exit again.
+
 ### Sets, languages and word forms
 
 Open **Settings → Dictionaries & translation → Dictionaries**, or **Manage
@@ -1035,6 +1041,11 @@ don't want to type the code each time, turn **Require code** off in
 open the page without a code, so only do that on a network you trust. The
 change applies the next time you open Wi-Fi transfer.
 
+After 50 wrong codes in one transfer session, from any device, sign-in
+locks. The Kindle then shows **Sign-in locked** instead of the code. To get a
+new code, tap **Done** and open Wi-Fi transfer again. Browsers that are
+already signed in keep working.
+
 The page uses the same language as Verso's interface.
 
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
@@ -1065,7 +1076,9 @@ when you exit to connect over USB, or after 10 minutes without activity.
   System folders are hidden. Verso's own app and live data, and common
   jailbreak tools (KUAL, MRInstaller, usbnet and others), are read-only
   unless developer mode is on. Deleting a library folder or a KOReader folder
-  asks you to confirm twice.
+  asks you to confirm twice. `settings.json` and `catalogs.json` in
+  `/mnt/us/verso/data/` hold your passwords and keys, so they can't be
+  downloaded.
 - **Settings:** under **Translation**, pick the translation service, and paste
   or remove a DeepL key. The page isn't encrypted, so only do this on a
   network you trust. Under **Sync**, paste the address, username and password
@@ -1122,7 +1135,9 @@ book can't be read, that book is skipped and tried again next time, and the
 others are still sent. The same happens when the server accepts a book's first
 position but then has no record of it. This usually means the address or
 username isn't the account you look at elsewhere, and the line under **Sync
-now** says so. The line under it shows the last result. Turning sync Off keeps your
+now** says so. If the server keeps none of the books Verso sends, automatic
+sync waits longer between tries, and the last result reads *"The server
+didn't keep the position"*. The line under it shows the last result. Turning sync Off keeps your
 choices for when you turn it on again.
 
 On the **Server** page:
@@ -1137,6 +1152,11 @@ On the **Server** page:
   CrossPoint Sync app or website); Verso never creates one. The password is saved only as a hash, never itself. **Test
   connection** checks the address and login without syncing. If the server
   says the login is wrong, automatic sync waits until you change it.
+  Enter the address the server finally answers at. If the server sends Verso
+  on to another address, for example from `http://` to `https://` or to the
+  same address with a slash at the end, **Test connection** and **Sync now**
+  show *"The server answered 301"* (or another number starting with 3). In
+  that case, enter the address it sends you to.
 - **Send book details** is available only for *CrossPoint* and *Other*.
   It defaults to on for *CrossPoint* and off for *Other*.
   If you set up CrossPoint Sync's hosted server under *Other* before the
@@ -1210,7 +1230,9 @@ you've opened before, the most recently opened first. Verso skips books
 with a newer position on another device and shows the card when you next
 open them. Later taps send the open book's position and any other pending
 positions. After you switch to another server or account, the first
-**Sync now** sends all your books again.
+**Sync now** sends all your books again. If another device read further in a
+book on the new account, Verso offers that position instead of sending over
+it.
 
 With *File contents*, the server compares the first few kilobytes of the
 file, so only byte-identical copies of the same book sync with each other. Use
