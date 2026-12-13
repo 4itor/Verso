@@ -308,7 +308,7 @@ fn search_starts_where_it_was_opened_and_names_the_place() -> anyhow::Result<()>
             let search = books.search.as_ref().unwrap();
             assert_eq!((search.current.label.as_str(), search.current.enabled), (label, enabled), "{place}");
             assert_eq!(search.scope == Scope::All, !enabled, "{place}: starts in here when there is one");
-            let mut shown: Vec<_> = books.books.iter().map(|b| b.id.clone()).collect();
+            let mut shown: Vec<_> = books.shown_books().map(|b| b.id.clone()).collect();
             shown.sort_by_key(|id| id.parse::<usize>().unwrap());
             assert_eq!(shown, ids, "{place}");
             books.toggle_search(cx);

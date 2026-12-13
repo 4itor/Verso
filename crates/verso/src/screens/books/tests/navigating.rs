@@ -32,7 +32,7 @@ fn top_drawer_opens_from_the_battery_only_in_normal_home_and_library_states() ->
     assert!(!opens(&mut books));
     with_cx(&t, screen, |cx| books.toggle_search(cx));
     assert!(books.allows_top_drawer());
-    let id = books.books[0].id.clone();
+    let id = books.shown_book(0).unwrap().id.clone();
     books.open_menu(id.clone(), Point::new(600, 800), &t);
     assert!(!books.allows_top_drawer(), "a menu is open");
     books.overlay = None;
@@ -121,7 +121,7 @@ fn page_jump_moves_browsing_and_search_pages_and_defers_updates() -> anyhow::Res
         assert!(books.jump().is_some());
         books.on_key(KeyAction::PageNext, cx);
         assert_eq!(books.pager.page, 0);
-        assert_eq!(books.page_start(1), books.books[12].metadata.title);
+        assert_eq!(books.page_start(1), books.shown_book(12).unwrap().metadata.title);
         books.pending = Some(Snapshot { index: books.index.clone(), ..Default::default() });
         books.apply_pending(cx);
         assert!(books.pending.is_some(), "library updates wait for the sheet");
@@ -505,7 +505,7 @@ fn collections_share_state_and_restore_folder_pages_after_reader_and_restart() -
         let p = books.grid.cells()[0].1.center();
         tap(&mut books, p, cx);
         assert_eq!(books.folders, [PathBuf::from("/books/Fiction")]);
-        assert_eq!(books.books[0].id, "20", "loose root book stays directly in the root");
+        assert_eq!(books.shown_book(0).unwrap().id, "20", "loose root book stays directly in the root");
         let p = books.grid.cells()[0].1.center();
         tap(&mut books, p, cx);
         let p = books.grid.cells()[0].1.center();
@@ -671,7 +671,7 @@ fn browse_by_groups_navigate_like_folders_without_folder_actions() -> anyhow::Re
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
     let names = |b: &Books| b.tiles.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-    let ids = |b: &Books| b.books.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+    let ids = |b: &Books| b.shown_books().map(|b| b.id.clone()).collect::<Vec<_>>();
     with_cx(&t, screen, |cx| {
         let p = books.browse_rect.center();
         tap(&mut books, p, cx);
@@ -776,10 +776,10 @@ fn all_books_lists_every_library_book_in_sort_order_and_is_remembered() -> anyho
         books.set_browse(Browse::Books, cx);
         assert!(books.is_top_level() && books.tiles.is_empty() && books.folders.is_empty());
         assert_eq!((books.breadcrumb(), books.library_subtitle()), (vec!["All books".into()], "16 books".into()));
-        ids = books.books.iter().map(|b| b.id.clone()).collect();
+        ids = books.shown_books().map(|b| b.id.clone()).collect();
         assert_eq!(ids, all.iter().rev().cloned().collect::<Vec<_>>(), "by Title");
         books.set_sort(Sort::Author, cx);
-        ids = books.books.iter().map(|b| b.id.clone()).collect();
+        ids = books.shown_books().map(|b| b.id.clone()).collect();
         assert_eq!(ids, all, "by Author");
         assert!(books.show_sort() && !books.show_new_folder());
         assert_eq!(books.pager.pages, 2);
@@ -929,6 +929,50 @@ fn shared_folder_names_follow_the_folders_and_navigation() -> anyhow::Result<()>
     books.rebuild_collections();
     books.refresh(&t);
     assert!(books.shared_names.is_empty(), "one root left with that name");
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn library_change_on_shown_page_updates_indexed_books() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("change-on-shown-page")?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    with_cx(&t, screen, |cx| {
+        books.navigate(Some("/books/Fiction/Nested".into()), cx);
+        books.pager.page = 1;
+        books.refresh(&t);
+        let before: Vec<String> = books.shown_books().map(|b| b.id.clone()).collect();
+        assert_eq!(before.len(), 20);
+        // Remove the first book (shifting every later index in `self.index.books`)
+        // and add a new one sorting onto the shown page.
+        let removed_path = books.shown_book(0).unwrap().path.clone();
+        let removed_id = books.shown_book(0).unwrap().id.clone();
+        let mut added = book(99);
+        added.path = "/books/Fiction/Nested/99.epub".into();
+        books.apply_changes(vec![(1, PathChange::Remove(removed_path)), (2, PathChange::Add(Box::new(added)))], cx);
+        assert_eq!(books.pager.page, 1);
+        let mut expected = before;
+        expected.retain(|id| id != &removed_id);
+        expected.push("99".into());
+        let visible = books.visible_book_ids();
+        assert_eq!(visible, expected[12..]);
+        for (i, _) in books.grid.cells() {
+            let shown = books.grid_book(i).unwrap();
+            let in_index = books.index.books.iter().find(|b| b.id == shown.id).unwrap();
+            assert!(std::ptr::eq(shown, in_index), "grid borrows from self.index without cloning");
+        }
+        // A snapshot replacing `self.index` with reversed entries keeps page 1 accurate too.
+        let mut next = (*books.index).clone();
+        next.books.reverse();
+        next.books.retain(|b| b.id != expected[12]);
+        expected.remove(12);
+        books.pending = Some(Snapshot { index: Arc::new(next), revision: 3, ..Default::default() });
+        books.apply_pending(cx);
+        assert_eq!(books.visible_book_ids(), expected[12..]);
+    });
+    drop(books);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

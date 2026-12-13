@@ -338,6 +338,7 @@ impl Books {
             cx.redraw();
             self.sort_keys.index_changed(&self.index.books, &snapshot.index.books);
             self.index = snapshot.index;
+            self.books.clear_indexed();
             self.index_revision = snapshot.revision;
             self.prune_changes();
             self.use_collections(snapshot.collections.take(), snapshot.groups.take(), replayed);

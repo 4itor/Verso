@@ -392,7 +392,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
         b.set_sort(Sort::RecentlyRead, cx);
     });
     assert_eq!(books.pager.pages, 2);
-    let page2_first = books.books[12].id.clone();
+    let page2_first = books.shown_book(12).unwrap().id.clone();
     assert!(!books.visible_book_ids().contains(&page2_first));
 
     // Background opened_changed moving a page-2 book to the top reorders with a grid-only Clean flash.
@@ -403,7 +403,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
     assert_eq!(updates, vec![crate::platform::Update { rect: books.grid.rect(), mode: RefreshMode::Clean }]);
 
     // When the visible page's book IDs are unchanged (editing page-1 order while viewing page 2), skip the flash.
-    let page1_second = books.books[1].id.clone();
+    let page1_second = books.shown_book(1).unwrap().id.clone();
     run_cx(&mut books, &|b, cx| b.go_to_page(1, cx));
     let page2_before = books.visible_book_ids();
     mark_opened(&books, &page1_second, 200)?;
@@ -411,11 +411,11 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
     let updates = run_cx(&mut books, &|b, cx| b.on_background(cx));
     assert_eq!(books.visible_book_ids(), page2_before);
     assert!(updates.is_empty(), "unchanged visible page skips the Clean flash: {updates:?}");
-    assert_eq!(books.books[0].id, page1_second, "off-screen page 1 still reordered");
+    assert_eq!(books.shown_book(0).unwrap().id, page1_second, "off-screen page 1 still reordered");
 
     // Defer while touching or while an overlay is open, then apply once both end.
     run_cx(&mut books, &|b, cx| b.go_to_page(0, cx));
-    let deferred_id = books.books[15].id.clone();
+    let deferred_id = books.shown_book(15).unwrap().id.clone();
     mark_opened(&books, &deferred_id, 300)?;
     books.library.post_opened_changed();
     let updates = run_cx(&mut books, &|b, cx| {
@@ -456,7 +456,7 @@ fn opened_changed_reorders_recently_read_with_grid_flash_and_defers_for_touch_an
         b.toggle_search(cx);
         b.search.as_mut().unwrap().keyboard.visible = false;
     });
-    let search_target = books.books.last().unwrap().id.clone();
+    let search_target = books.shown_books().next_back().unwrap().id.clone();
     assert_ne!(books.visible_book_ids()[0], search_target);
     mark_opened(&books, &search_target, 400)?;
     books.library.post_opened_changed();
@@ -1061,7 +1061,7 @@ fn finding_notices_animate_dots_after_five_seconds_and_stop_when_done() -> anyho
     // Also stops when books appear on Home even if scanning is still running.
     books.scanning = true;
     books.home_active = true;
-    books.books.push(book(1));
+    books.books = ShownBooks::Home(vec![book(1)]);
     with_cx(&t, screen, |cx| books.sync_scanning_dots(cx.now));
     assert!(!books.showing_finding_notice());
     assert_eq!(books.deadline(), None);

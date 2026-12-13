@@ -221,7 +221,7 @@ impl Books {
             // Continue reading alone: vertical showcase in portrait (title
             // above, large centered cover, progress below) and a taller
             // side-by-side card in landscape, with the full-width notice below.
-            self.books.clear();
+            self.books = ShownBooks::Home(Vec::new());
             self.grid = Grid::new(0, 1, 1);
             self.header = Rect::default();
             self.home_view.notice_rect = Rect::new(t.margin, notice_y, width, notice_h);
@@ -273,7 +273,7 @@ impl Books {
             let gap_x = t.mm(if right_w < t.mm(60.0) { 2.4 } else { 3.0 });
             let cell_w = (right_w - gap_x * (cols as i32 - 1)).max(1) / cols as i32;
             let ideal_grid_h = cell_w * 3 / 2 + recent_labels_h;
-            self.books = self.home_grid_books(cols, cols);
+            self.books = ShownBooks::Home(self.home_grid_books(cols, cols));
             self.grid = Grid::new(self.books.len(), cols, 1);
             let grid_y = self.header.bottom() + header_gap;
             let grid_h = (content_bottom - grid_y).min(ideal_grid_h).max(t.target);
@@ -292,7 +292,7 @@ impl Books {
                 && self.home.recents(1).is_empty()
                 && (alone_h - gap_y) / 2 >= ideal_grid_h * 85 / 100;
             let rows = if two_rows { 2 } else { 1 };
-            self.books = self.home_grid_books(cols, cols * rows);
+            self.books = ShownBooks::Home(self.home_grid_books(cols, cols * rows));
             self.grid = Grid::new(self.books.len(), cols, rows);
             let ideal_grid_h = if two_rows { 2 * ideal_grid_h + gap_y } else { ideal_grid_h };
 

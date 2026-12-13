@@ -126,7 +126,7 @@ impl Books {
             .filter(|p| !self.folder_protected(p))
             .cloned()
             .map(Target::Folder)
-            .chain(self.books.iter().map(|b| Target::Book(b.id.clone())))
+            .chain(self.shown_books().map(|b| Target::Book(b.id.clone())))
             .collect()
     }
     pub(super) fn retain_selection(&mut self) {

@@ -639,6 +639,7 @@ impl Books {
         // while the snapshot Settings took (or another holder) is still
         // alive, never once per change.
         if self.browsing_ready {
+            self.books.clear_indexed();
             let index = Arc::make_mut(&mut self.index);
             for (_, change) in &changes {
                 change.apply(index);

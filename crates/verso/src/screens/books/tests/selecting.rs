@@ -11,8 +11,8 @@ fn selection_across_pages_and_ending_rules() -> anyhow::Result<()> {
     let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
     with_cx(&t, screen, |cx| {
         books.navigate(Some("/books/Fiction/Nested".into()), cx);
-        let first = Target::Book(books.books[0].id.clone());
-        books.open_menu(books.books[0].id.clone(), Point::new(190, 650), &t);
+        let first = Target::Book(books.shown_book(0).unwrap().id.clone());
+        books.open_menu(books.shown_book(0).unwrap().id.clone(), Point::new(190, 650), &t);
         let menu = &books.menu().unwrap();
         let row = menu.items.iter().position(|(_, label)| label == "Select").unwrap();
         let p = Point::new(menu.rect().center().x, menu.rect().y + t.mm(1.0) + row as i32 * t.row + t.row / 2);
@@ -147,7 +147,7 @@ fn selection_ticks_refresh_in_grayscale_without_covering_the_cover() -> anyhow::
         (mode(cover0.center()), mode(badge0.center()))
     };
     assert_eq!(draw(&mut books).0, Some(RefreshMode::Ui));
-    with_cx(&t, screen, |cx| books.start_selection(Target::Book(books.books[0].id.clone()), cx));
+    with_cx(&t, screen, |cx| books.start_selection(Target::Book(books.shown_book(0).unwrap().id.clone()), cx));
     // Neither a cover that loads while selecting nor the badge hints a mode:
     // a Fast badge would stay black and white for the whole selection.
     assert_eq!(draw(&mut books), (None, None));
@@ -181,7 +181,7 @@ fn multi_select_hides_new_folder_and_keeps_header_and_pager() -> anyhow::Result<
         let home_pt = books.home_action.rect().center();
 
         // Entering multi-select hides New folder and expands the folder title slot.
-        books.start_selection(Target::Book(books.books[0].id.clone()), cx);
+        books.start_selection(Target::Book(books.shown_book(0).unwrap().id.clone()), cx);
         assert!(!books.show_new_folder());
         assert!(books.path_rect.w > normal_path.w, "hiding New folder expands title width");
         assert!(books.path_rect.right() <= books.pager.rect().x);
@@ -221,11 +221,11 @@ fn batch_lookup_prefers_listing_then_home_then_optional_index() -> anyhow::Resul
     let (store, root) = collection_fixture("batch-lookup")?;
     let t = Theme::for_dpi(300);
     let mut books = browsing_books(&t, Rect::new(0, 0, 1272, 1696), Rc::new(Worker::stub()), store);
-    books.books = vec![book(0), book(0)];
+    books.books = ShownBooks::Home(vec![book(0), book(0)]);
     books.home.books = [0, 1].map(|id| library::home::Entry::new(&book(id), &BookState::default())).into();
     for count in [1, 3] {
         let lookup = books.batch_books(count, &books.index.books);
-        assert!(std::ptr::eq(lookup("0").unwrap(), &books.books[0]));
+        assert!(std::ptr::eq(lookup("0").unwrap(), books.shown_book(0).unwrap()));
         assert!(std::ptr::eq(lookup("1").unwrap(), &books.home.books[1].book));
         assert!(std::ptr::eq(lookup("2").unwrap(), &books.index.books[2]));
         assert!(books.batch_books(count, &[])("2").is_none());
@@ -287,7 +287,7 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         books.start_selection(Target::Folder(folder.clone()), cx);
         let all = books.selection.as_ref().unwrap().all.rect().center();
         tap(&mut books, all, cx);
-        let extra = books.folders.len() + books.books.iter().position(|b| b.id == "3").unwrap();
+        let extra = books.folders.len() + books.shown_books().position(|b| b.id == "3").unwrap();
         books.toggle_selection(extra);
         let delete = books.selection.as_ref().unwrap().delete.rect().center();
         tap(&mut books, delete, cx);
@@ -305,12 +305,13 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
         tap(&mut books, cancel, cx);
         assert!(folder.exists() && books.selection.is_some());
         books.toggle_selection(extra);
-        books.books.iter_mut().find(|b| b.id == "3").unwrap().path = library.join("old.epub");
+        Arc::make_mut(&mut books.index).books.iter_mut().find(|b| b.id == "3").unwrap().path = library.join("old.epub");
         tap(&mut books, delete, cx);
         books.run_pending_work(cx);
         wait_deleting(&mut books, cx);
         // Confirmation resolves paths again after the count.
-        books.books.iter_mut().find(|b| b.id == "3").unwrap().path = library.join("another.epub");
+        Arc::make_mut(&mut books.index).books.iter_mut().find(|b| b.id == "3").unwrap().path =
+            library.join("another.epub");
         let delete = books.confirm().unwrap().delete.rect().center();
         tap(&mut books, delete, cx);
         // The sheet shows progress first; deleting waits for that frame.

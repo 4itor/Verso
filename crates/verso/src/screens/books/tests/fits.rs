@@ -82,8 +82,8 @@ fn number_badges_follow_the_setting_and_multiselect_and_search_header_expands() 
     };
 
     assert_eq!(draw_px(&mut books), INK_FILL, "number badge draws in Title sort");
-    let first_id = books.books[0].id.clone();
-    let second_id = books.books[1].id.clone();
+    let first_id = books.shown_book(0).unwrap().id.clone();
+    let second_id = books.shown_book(1).unwrap().id.clone();
     with_cx(&t, screen, |cx| books.start_selection(Target::Book(first_id), cx));
     assert_eq!(draw_px(&mut books), 0xcc, "number badge hides during multi-select");
     // Carrying hides the selection tick and shows the number badge again.
@@ -119,7 +119,7 @@ fn number_badges_follow_the_setting_and_multiselect_and_search_header_expands() 
         let normal_right = books.header.right();
         assert_eq!(normal_right, books.sort_button.rect().x - t.mm(1.5));
 
-        let id = books.books[0].id.clone();
+        let id = books.shown_book(0).unwrap().id.clone();
         books.start_selection(Target::Book(id.clone()), cx);
         assert!(!books.show_sort());
         assert_eq!(books.header.right(), books.pager.rect().x - t.mm(3.0));
@@ -128,7 +128,7 @@ fn number_badges_follow_the_setting_and_multiselect_and_search_header_expands() 
         assert_eq!(books.header.right(), normal_right);
 
         // Narrow to a single-page search (pager hidden): header reaches the right margin.
-        let unique_title = books.books[0].metadata.title.clone();
+        let unique_title = books.shown_book(0).unwrap().metadata.title.clone();
         books.search.as_mut().unwrap().field.edit(&TextInput::Insert(unique_title));
         books.apply_search(cx);
         assert!(!books.pager.visible(), "single-page search");
@@ -187,7 +187,7 @@ fn list_view_keeps_the_first_item_sizes_rows_by_content_and_loads_no_covers() ->
         assert!(books.thumbnails.images.is_empty() && books.thumbnails.requests.is_empty(), "{folder:?}");
         assert!(books.neighbour_covers(&t).is_empty(), "{folder:?}");
     }
-    let book = &books.books[0];
+    let book = books.shown_book(0).unwrap();
     let warm = WarmResult {
         seq: books.warm_seq,
         page: 0,
@@ -359,7 +359,7 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
                 assert!(books.header.bottom() <= keyboard, "{w}x{h}: results header above the keyboard");
                 assert!(cover.center().y <= keyboard, "{w}x{h}: cover {cover:?} half above the keyboard ({keyboard})");
             }
-            let titles: Vec<_> = books.books.iter().map(|b| sort::Natural::new(&b.metadata.title)).collect();
+            let titles: Vec<_> = books.shown_books().map(|b| sort::Natural::new(&b.metadata.title)).collect();
             assert!(titles.is_sorted(), "{w}x{h}: fixed Title order");
         });
         books.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut Vec::new()));
@@ -485,9 +485,9 @@ fn library_book_tiles_dimensions_outlines_and_progress_bars() -> anyhow::Result<
     assert!(books.home_view.continue_id.is_none(), "a resumable book stays on Home only");
     assert_eq!(books.home_view.continue_rect, Rect::default());
     // Set book 0 in progress (50%), book 1 finished, book 2 unread.
-    let id0 = books.books[0].id.clone();
-    let id1 = books.books[1].id.clone();
-    let id2 = books.books[2].id.clone();
+    let id0 = books.shown_book(0).unwrap().id.clone();
+    let id1 = books.shown_book(1).unwrap().id.clone();
+    let id2 = books.shown_book(2).unwrap().id.clone();
     books.set_book_state(
         id0,
         BookState { position: crate::document::Position("p".into()), progress: 5000, ..Default::default() },
@@ -497,7 +497,7 @@ fn library_book_tiles_dimensions_outlines_and_progress_bars() -> anyhow::Result<
         BookState { position: crate::document::Position("done".into()), finished: true, ..Default::default() },
     );
     books.remove_book_state(&id2);
-    let id3 = books.books[3].id.clone();
+    let id3 = books.shown_book(3).unwrap().id.clone();
     books.set_book_state(
         id3,
         BookState {
@@ -526,7 +526,7 @@ fn library_book_tiles_dimensions_outlines_and_progress_bars() -> anyhow::Result<
     assert_eq!(px(c0.x + 5, c0.y + 5), 0xcc);
     assert_eq!(px(c0.x + 10, c0.bottom() + 2), INK, "in-progress filled portion");
     assert_eq!(px(c0.right() - 10, c0.bottom() + 2), crate::ui::theme::INK3, "in-progress remaining track");
-    assert!(books.states.get(&books.books[0].id).is_some_and(|s| !s.finished));
+    assert!(books.states.get(&books.shown_book(0).unwrap().id).is_some_and(|s| !s.finished));
     let badge = |c: Rect| {
         let size = t.mm(4.0);
         let (cx, cy) = (c.right() - t.mm(1.0) - size / 2, c.bottom() - t.mm(1.0) - size / 2);

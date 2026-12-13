@@ -217,6 +217,48 @@ enum Overlay {
     Crash(CrashSheet),
 }
 
+/// The books currently shown in the grid: Home holds its summary's copies,
+/// while Library and Search index `Books::index.books` without cloning.
+///
+/// Any write to `Books::index` clears `Indexed` via [`ShownBooks::clear_indexed`]
+/// so stale positions are never read before `refresh()` rebuilds them.
+enum ShownBooks {
+    Home(Vec<Book>),
+    Indexed(Vec<usize>),
+}
+
+impl Default for ShownBooks {
+    fn default() -> Self {
+        Self::Home(Vec::new())
+    }
+}
+
+impl ShownBooks {
+    fn len(&self) -> usize {
+        match self {
+            Self::Home(books) => books.len(),
+            Self::Indexed(indices) => indices.len(),
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn clear_indexed(&mut self) {
+        if let Self::Indexed(indices) = self {
+            indices.clear();
+        }
+    }
+    fn get<'a>(&'a self, index: &'a [Book], i: usize) -> Option<&'a Book> {
+        match self {
+            Self::Home(books) => books.get(i),
+            Self::Indexed(indices) => indices.get(i).and_then(|&idx| index.get(idx)),
+        }
+    }
+    fn iter<'a>(&'a self, index: &'a [Book]) -> impl DoubleEndedIterator<Item = &'a Book> + 'a {
+        (0..self.len()).filter_map(move |i| self.get(index, i))
+    }
+}
+
 pub struct Books {
     screen: Rect,
     worker: Rc<Worker>,
@@ -234,7 +276,7 @@ pub struct Books {
     home: Summary,
     pending_home: Option<Summary>,
     pending_home_revision: u64,
-    books: Vec<Book>,
+    books: ShownBooks,
     /// Shared with the library worker, which builds it (see `use_collections`).
     collections: Arc<Collections>,
     /// Preview picks for folder tiles shown so far.
@@ -557,7 +599,7 @@ impl Books {
             home,
             pending_home: None,
             pending_home_revision: 0,
-            books: Vec::new(),
+            books: ShownBooks::default(),
             collections: Arc::default(),
             previews: Previews::default(),
             folder_preview: settings.folder_preview,

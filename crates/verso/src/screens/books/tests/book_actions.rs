@@ -167,7 +167,7 @@ fn delete_asks_first_then_removes_file_state_index_and_cover() -> anyhow::Result
         )
     };
     with_cx(&t, screen, |cx| {
-        assert!(books.books.iter().any(|b| b.id == "0"));
+        assert!(books.shown_books().any(|b| b.id == "0"));
         // Cancel keeps everything.
         books.open_menu("0".into(), Point::new(600, 600), &t);
         let p = item(&books);
@@ -185,12 +185,12 @@ fn delete_asks_first_then_removes_file_state_index_and_cover() -> anyhow::Result
         assert!(books.confirm().is_none());
         assert!(!file.exists());
         assert_eq!(store.book("0").progress, 0);
-        assert!(!books.books.iter().any(|b| b.id == "0"));
+        assert!(!books.shown_books().any(|b| b.id == "0"));
         assert!(!books.index.books.iter().any(|b| b.id == "0"));
         // An index published before the worker dropped the book doesn't bring it back.
         books.pending = Some(Snapshot { index: Arc::new(index.clone()), ..Default::default() });
         books.apply_pending(cx);
-        assert!(!books.books.iter().any(|b| b.id == "0"));
+        assert!(!books.shown_books().any(|b| b.id == "0"));
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while store.library().books.iter().any(|b| b.path == file)
@@ -608,7 +608,7 @@ fn status_waits_for_states_then_follows_marking_finished() -> anyhow::Result<()>
 
     with_cx(&t, screen, |cx| {
         books.open_group(Some("reading".into()), None, cx);
-        assert_eq!(books.books.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["0"]);
+        assert_eq!(books.shown_books().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["0"]);
         // Marked finished off-thread, the book moves and its emptied group goes.
         books.mark_books("Reading", &["0".into()], true);
         wait_marking(&mut books, cx);
@@ -619,7 +619,7 @@ fn status_waits_for_states_then_follows_marking_finished() -> anyhow::Result<()>
     with_cx(&t, screen, |cx| books.open_home(cx));
     assert!(books.is_home() && books.tiles.is_empty() && books.tile(0).is_none());
     assert!(!books.books.is_empty());
-    assert_eq!(books.grid_book(0).map(|b| b.id.as_str()), Some(books.books[0].id.as_str()));
+    assert_eq!(books.grid_book(0).map(|b| b.id.as_str()), Some(books.shown_book(0).unwrap().id.as_str()));
     drop(books);
     std::fs::remove_dir_all(root)?;
     Ok(())
