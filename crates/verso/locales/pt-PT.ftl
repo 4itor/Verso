@@ -234,16 +234,16 @@ sort-series = Série
 sort-recently-read = Leituras recentes
 sort-recently-added = Adicionados recentemente
 bar-item-chapter-title = Título do capítulo
-bar-item-chapter-pages-left = Capítulo e páginas restantes
+bar-item-chapter-pages-left = Capítulo: páginas a ler
 bar-item-book-title = Título do livro
 bar-item-author = Autor
-bar-item-pages-left = Páginas restantes no capítulo
+bar-item-pages-left = Páginas por ler do cap.
 bar-item-page-in-chapter = Página no capítulo
-bar-item-time-left-chapter = Tempo até ao fim do capítulo
+bar-item-time-left-chapter = Tempo por ler no cap.
 bar-item-percent = Percentagem
 bar-item-page-total = Página / total
 bar-item-book-page = Página do livro
-bar-item-time-left-book = Tempo até ao fim do livro
+bar-item-time-left-book = Tempo restante (livro)
 bar-item-clock-24 = Relógio (24 h)
 bar-item-clock-12 = Relógio (12 h)
 bar-item-battery = Bateria
@@ -365,6 +365,7 @@ sync-err-too-many-requests = O servidor está ocupado
 sync-err-status = O servidor respondeu com o código { $code }
 sync-err-network = Não foi possível contactar o servidor: { $error }
 sync-err-unreadable = Não foi possível ler a resposta do servidor
+sync-err-conflict = Outro dispositivo tem uma posição mais recente
 sync-err-not-kept = O servidor não guardou a posição de leitura. Verifique o endereço e o nome de utilizador
 sync-err-off = A sincronização do progresso de leitura está desativada
 sync-err-no-login = Os dados de acesso ao servidor não estão configurados
@@ -395,6 +396,7 @@ exit-ssh-message = O SSH continuará ativo depois de fechar o Verso. Pare o SSH 
 exit-ssh-stopping = A parar o SSH…
 exit-stop-and-exit = Parar e sair
 exit-stop-ssh-failed = Não foi possível parar o SSH. Tente novamente ou escolha Sair.
+exit-dictionary-busy = Ainda está a guardar as definições dos dicionários. Tente novamente dentro de instantes.
 usb-title = USB ligado
 usb-message =
     { $device ->
@@ -546,7 +548,7 @@ folder-picker-title = Adicionar pasta
 folder-open-error = Não foi possível abrir esta pasta.
 folder-up-to = Subir para { $folder }
 folder-no-subfolders = Sem subpastas
-folder-choice-no-books = Ainda não há livros em { $device }. O Verso abre ficheiros EPUB, PDF, FB2, TXT, banda desenhada e Markdown, mas não abre livros da Amazon nos formatos AZW3, KFX ou MOBI. Envie livros por Wi-Fi a partir de um computador ou telemóvel.
+folder-choice-no-books = Ainda não há livros em { $device }. O Verso lê EPUB, PDF, FB2, TXT, banda desenhada e Markdown, mas não AZW3, KFX ou MOBI da Amazon. Envie por Wi-Fi do computador ou telemóvel.
 folder-choice-loose-cap = Há pelo menos 1000 livros na raiz do armazenamento de { $device }, fora das pastas. O Verso não procura livros aí. Mova-os para uma pasta por USB ou em Transferência por Wi-Fi → Ficheiros.
 folder-choice-loose =
     { $count ->
@@ -645,8 +647,8 @@ ko-import-empty = Não foi encontrado progresso de leitura nem realces do KORead
 ko-import-empty-note = O KOReader guarda o progresso de leitura e os realces de cada livro numa pasta .sdr junto ao ficheiro do livro.
 ko-import-found-progress =
     { $count ->
-        [one] Foi encontrado progresso de leitura do KOReader para { $count } livro:
-       *[other] Foi encontrado progresso de leitura do KOReader para { $count } livros:
+        [one] Progresso do KOReader para { $count } livro:
+       *[other] Progresso do KOReader para { $count } livros:
     }
 ko-import-not-started =
     { $count ->
@@ -655,13 +657,13 @@ ko-import-not-started =
     }
 ko-import-newer-ko =
     { $count ->
-        [one] { "    " }{ $count } com progresso mais recente no KOReader
-       *[other] { "    " }{ $count } com progresso mais recente no KOReader
+        [one] { "    " }{ $count } mais recente no KOReader
+       *[other] { "    " }{ $count } mais recentes no KOReader
     }
 ko-import-newer-verso =
     { $count ->
-        [one] { "    " }{ $count } com progresso mais recente no Verso (mantido)
-       *[other] { "    " }{ $count } com progresso mais recente no Verso (mantido)
+        [one] { "    " }{ $count } mais recente no Verso (mantido)
+       *[other] { "    " }{ $count } mais recentes no Verso (mantidos)
     }
 ko-import-up-to-date =
     { $count ->
@@ -683,7 +685,7 @@ ko-import-dnf-only =
         [one] { "    " }{ $count } marcado como abandonado
        *[other] { "    " }{ $count } marcados como abandonados
     }
-ko-import-finished-and-dnf = { "    " }{ $finished } com leitura concluída, { $dnf } com leitura abandonada
+ko-import-finished-and-dnf = { "    " }{ $finished } lidos, { $dnf } abandonados
 ko-import-hl-count =
     { $count ->
         [one] { $count } realce
@@ -711,11 +713,11 @@ ko-import-unreadable =
     }
 ko-import-unreadable-more =
     { $count ->
-        [one] Não foi possível ler { $count } livro: { $names } e mais { $more }
-       *[other] Não foi possível ler { $count } livros: { $names } e mais { $more }
+        [one] Erro ao ler { $count } livro: { $names } e mais { $more }
+       *[other] Erro ao ler { $count } livros: { $names } e mais { $more }
     }
 ko-import-note-up-to-date = Não há nada a importar: o Verso já tem todos os dados.
-ko-import-note-one-way = A importação só é feita do KOReader para o Verso. Os ficheiros do KOReader não são alterados.
+ko-import-note-one-way = Só num sentido: os ficheiros do KOReader não mudam.
 
 ## Atualizações, reposição da versão anterior e novidades
 
@@ -764,8 +766,8 @@ rollback-module-requested = A alteração às descargas foi revertida a seu pedi
 rollback-module-failed = O Verso não arrancou após a alteração às descargas, pelo que a alteração foi revertida. Continua instalado: { $version }.
 rollback-title-previous = Versão anterior reposta
 rollback-title-version = Verso { $version } reposto
-rollback-summary-requested = O Verso voltou à versão { $version }, conforme solicitado.
-rollback-summary-failed = A versão { $from } não arrancou, pelo que o Verso voltou à versão { $to }.
+rollback-summary-requested = O Verso repôs { $version }, conforme solicitado.
+rollback-summary-failed = { $from } não arrancou, pelo que o Verso repôs { $to }.
 rollback-wont-offer-again = A versão { $version } não voltará a ser proposta.
 whats-new-from = A partir do Verso { $version }
 whats-new-updated-title = Atualizado para o Verso { $version }
@@ -813,6 +815,10 @@ settings-page-progress-sync = Sincronização do progresso de leitura
 settings-page-sync-server = Servidor
 settings-page-sync-options = Opções de sincronização
 settings-page-refresh = Atualização completa do ecrã
+settings-page-catalogs = Catálogos
+settings-page-catalog-one = Catálogo
+settings-page-catalog-folder = Guardar livros em
+settings-page-catalog-preset = Predefinição do catálogo
 settings-short-lookup = Dicionários
 settings-short-updates = Atualizações
 settings-short-about = Acerca de
@@ -847,6 +853,10 @@ settings-kw-progress-sync = sincronização, bookorbit, koreader, crosspoint, se
 settings-kw-sync-server = sincronização, bookorbit, koreader, crosspoint, kosync, endereço, sessão, palavra-passe, dados, título, metadados
 settings-kw-sync-options = sincronização, abrir, despertar, intervalo, wi-fi, bateria, correspondência
 settings-kw-refresh = imagem residual, piscar, atualização, e-ink
+settings-kw-catalogs = opds, calibre, descarregar livros
+settings-kw-catalog-one = catálogo opds
+settings-kw-catalog-folder = descargas, destino dos livros
+settings-kw-catalog-preset = predefinição, calibre, kavita, komga
 settings-kw-about = dispositivo, sistema, modelo, memória, ram, armazenamento, cpu, firmware, tempo de funcionamento, monitor, versão
 settings-what-auto-rotate = rotação automática
 settings-what-auto-wifi = Wi-Fi automático
@@ -872,7 +882,7 @@ settings-what-page-animation = animação ao virar a página
 settings-what-page-buttons = botões de página
 settings-what-double-tap = toque duplo
 settings-what-page-layout = disposição da página
-settings-what-page-chars = carateres por página
+settings-what-page-chars = caracteres por página
 settings-what-page-numbers = números de página
 settings-what-page-refresh = atualização ao virar a página
 settings-what-screen-refresh = atualização do ecrã nos menus
@@ -881,6 +891,7 @@ settings-what-progress-sync = sincronização do progresso de leitura
 settings-what-provider = serviço de tradução
 settings-what-rtl-turns = mudança de página da direita para a esquerda
 settings-what-series-numbers = numeração das séries
+settings-what-format-tags = etiquetas de formato
 settings-what-settings = definições
 settings-what-skip-hidden = omissão de secções ocultas
 settings-what-sleep-screen = ecrã de suspensão
@@ -895,7 +906,7 @@ settings-what-transfer-code = código de transferência
 settings-what-text = definições de texto
 settings-what-text-files = ficheiros de texto
 settings-what-prelayout = pré-paginação em segundo plano
-settings-what-text-shaping = composição de carateres
+settings-what-text-shaping = composição de texto
 settings-what-update-checks = verificações de atualizações
 
 ## Informações do dispositivo e recursos do sistema
@@ -1069,7 +1080,7 @@ help-open-guide = Manual do utilizador
 help-open-guide-note = Manual desta versão do Verso, em inglês: instalação, leitura, biblioteca, dicionários e definições.
 help-kw-guide = manual, guia, instruções
 help-run-setup = Repetir a configuração inicial
-help-run-setup-note = Volte às páginas da configuração inicial: pastas da biblioteca, mudança de página, posição de leitura e KOReader.
+help-run-setup-note = Volte às páginas da configuração inicial: pastas da biblioteca, mudança de página, a sua página e KOReader.
 help-create-report-note = Ficheiro de texto com a versão, as definições e o registo recente, para comunicar um erro. Não inclui os títulos dos livros.
 help-kw-setup = primeira utilização, boas-vindas
 help-kw-report = erro, registo, comentários, apoio
@@ -1098,12 +1109,105 @@ library-summary-latest = capas dos últimos livros lidos
 library-summary-icons = ícones de pasta
 library-covers-stretched = capas esticadas
 library-covers-series = numeração das séries
+library-covers-formats = formatos
 library-koreader-import = Importação do KOReader
 library-kw-folders = livros, localização, adicionar pasta
 library-kw-text-files = txt, texto simples
 library-kw-home = recentes, estatísticas, estatísticas de leitura
 library-kw-covers = miniaturas, distintivos, esticar, proporções, margens
 library-kw-koreader = progresso, posições, koreader
+library-reset-stats = Repor estatísticas de leitura
+library-reset-stats-note = Apaga o tempo de leitura, as páginas e as sessões de todos os livros. As datas de conclusão mantêm-se.
+library-reset-stats-title = Repor todas as estatísticas de leitura?
+library-reset-stats-message = O tempo de leitura, as páginas e as sessões de todos os livros serão apagados, juntamente com os dias consecutivos e o calendário. As datas de conclusão e a meta diária mantêm-se. Esta ação não pode ser desfeita.
+library-kw-reset-stats = estatísticas, tempo de leitura, dias consecutivos, apagar, eliminar, começar de novo
+catalog-none = Nenhum
+catalog-count-one = 1 catálogo
+catalog-count =
+    { $count ->
+        [one] { $count } catálogo
+       *[other] { $count } catálogos
+    }
+catalog-add = Adicionar catálogo
+catalog-empty-note = Adicione um catálogo para descarregar livros dele neste dispositivo, por Wi-Fi.
+catalog-save-to = Guardar livros em
+catalog-folder-default = Pasta com mais livros
+catalog-folder-default-row = Pasta com mais livros
+catalog-folder-auto = Predefinição integrada
+catalog-preset = Predefinição
+catalog-preset-other = Outro
+catalog-name = Nome
+catalog-address = Endereço
+catalog-username = Nome de utilizador
+catalog-password = Palavra-passe
+catalog-login = Dados de acesso
+catalog-test-connection = Testar ligação
+catalog-test-idle = Verifica o endereço e os dados de acesso sem descarregar.
+catalog-testing = A testar a ligação…
+catalog-test-ok = Ligação estabelecida: o endereço e os dados de acesso funcionam.
+catalog-test-error = { $error }.
+catalog-test-login = Nome de utilizador ou palavra-passe incorretos
+catalog-test-forbidden = O servidor recusou este catálogo
+catalog-test-not-a-catalog = Este endereço não é um catálogo OPDS
+catalog-connected-toast = Ligação estabelecida: o endereço e os dados de acesso funcionam.
+catalog-enter-password = Introduza uma palavra-passe
+catalog-not-set = Por configurar
+catalog-remove = Remover
+catalog-remove-title = Remover o catálogo?
+catalog-remove-message = Remover «{ $name }»? Os livros descarregados ficam na biblioteca. Esta ação não pode ser desfeita.
+catalog-removed-elsewhere = Este catálogo foi removido noutro local.
+catalog-save-failed = Não foi possível guardar o catálogo
+catalog-http-warning = Este catálogo não é cifrado: os dados de acesso podem ser lidos na rede.
+catalog-kw-open = opds, calibre, livros online, descarregar livros
+catalog-kw-add = novo catálogo, opds
+catalog-kw-save-to = pasta de descargas, destino dos livros
+catalog-kw-preset = calibre, calibre-web, cops, kavita, komga, gutenberg, standard ebooks
+catalog-kw-name = nome do catálogo
+catalog-kw-address = url opds, endereço do servidor
+catalog-kw-login = nome de utilizador, palavra-passe
+catalog-kw-test = verificar ligação
+catalog-kw-remove = apagar catálogo
+catalog-kw-folder = pasta de descargas
+catalog-kw-folder-default = pasta automática
+settings-what-catalog-folder = destino dos livros descarregados
+catalog-prev = Anterior
+catalog-next = Seguinte
+catalog-loading = A carregar…
+catalog-truncated = A mostrar as primeiras { $limit } entradas; esta lista continua no servidor
+catalog-search-failed = Não foi possível obter a pesquisa deste catálogo
+catalog-search-placeholder = Pesquisar neste catálogo
+catalog-download = Descarregar
+catalog-download-format = Descarregar { $format }
+catalog-sample = Amostra
+catalog-not-available = Indisponível no Verso
+catalog-in-library = Na biblioteca
+catalog-book-gone = Este livro já não está na biblioteca
+catalog-state-waiting = Em espera
+catalog-state-preparing = A preparar…
+catalog-state-downloading = A descarregar: { $percent }%
+catalog-state-finishing = A concluir…
+catalog-state-downloaded = Descarregado
+catalog-sheet-error = { $error }
+catalog-err-login = Nome de utilizador ou palavra-passe incorretos
+catalog-err-wifi-off = Ligue o Wi-Fi para descarregar este livro
+catalog-err-not-connected = A ligar ao Wi-Fi…
+catalog-err-no-connection = Não foi possível ligar ao Wi-Fi
+catalog-err-unreachable = Não foi possível contactar o catálogo
+catalog-err-timeout = O catálogo demorou demasiado tempo a responder
+catalog-err-busy = O catálogo está ocupado. Tente novamente mais tarde
+catalog-err-status = O servidor respondeu com o código { $code }
+catalog-err-forbidden = O servidor recusou esta descarga
+catalog-err-not-found = Este livro já não está no catálogo
+catalog-err-too-large = Este livro é demasiado grande para descarregar
+catalog-err-space = Espaço insuficiente em { $device }
+catalog-err-unreadable = Não foi possível ler o livro descarregado
+catalog-err-live-edited = Os dados ao vivo foram alterados. Tente descarregar novamente
+catalog-err-unsupported = O Verso não consegue ler este formato
+catalog-err-unknown-catalog = Este catálogo já não está guardado
+catalog-err-disk = Não foi possível guardar o livro
+catalog-web-invalid = Verifique o nome, o endereço e os dados de acesso e tente novamente.
+catalog-web-not-found = Este catálogo já não está guardado
+catalog-web-save-failed = Não foi possível guardar o catálogo.
 home-recent-books-summary = livros recentes
 home-reading-stats-summary = estatísticas de leitura
 home-continue-only = Só continuar a ler
@@ -1121,6 +1225,9 @@ covers-series-badges-note = Usa os metadados da série de cada livro.
 covers-kw-previews = miniaturas
 covers-kw-stretch = proporções, margens, contornos, ajuste
 covers-kw-series = distintivos
+covers-format-tags = Formatos nos livros
+covers-format-tags-note = Mostra PDF, CBZ, FB2 e outros formatos nas capas e na vista Lista. EPUB, o mais comum, não é mostrado.
+covers-kw-formats = pdf, epub, cbz, fb2, tipo de ficheiro, extensão, distintivos
 progress-style-solid = Contínua
 progress-style-dotted = Pontilhada
 progress-by-length = por extensão do livro
@@ -1133,7 +1240,7 @@ progress-kw-length = tamanho, páginas
 folders-add = Adicionar pasta
 lookup-dictionaries = Dicionários
 lookup-page-sub = Dicionários, Obter dicionários e Traduzir
-lookup-dictionaries-sub = Dicionários StarDict, ordem e pastas
+lookup-dictionaries-sub = Conjuntos StarDict, ordem e pastas
 lookup-get-dictionaries = Obter dicionários
 lookup-get-dictionaries-sub = Dicionários gratuitos para descarregar
 lookup-kw-dictionaries = stardict, consulta, definições, palavras, idiomas
@@ -1267,7 +1374,10 @@ sleep-pictures-note-skipped =
         [0] Não há imagens disponíveis: será mostrada a capa do livro
         [one] { $ready } imagem disponível
        *[other] { $ready } imagens disponíveis
-    }, { $skipped } ignoradas. { $folder }
+    }, { $skipped ->
+        [one] { $skipped } ignorada
+       *[other] { $skipped } ignoradas
+    }. { $folder }
 sleep-kw-show = proteção de ecrã, papel de parede, capa, imagens
 sleep-kw-cover-fill = proteção de ecrã, recortar, ampliar, escala, faixas, ajustar
 sleep-kw-cover-background = proteção de ecrã, branco, preto, faixas
@@ -1595,7 +1705,7 @@ lookup-base-forms-of =
     }
 lookup-char-count =
     { $count ->
-        [one] { $count } caráter
+        [one] { $count } carácter
        *[other] { $count } caracteres
     }
 lookup-choice-chosen = Selecionado
@@ -1773,6 +1883,8 @@ transfer-open-prompt = No telemóvel ou no computador, abra
 transfer-or-ip = ou { $ip }
 transfer-code-label = Código
 transfer-code-note = Só funciona na mesma rede Wi-Fi. O código QR já inclui o código de acesso.
+transfer-locked-label = Acesso bloqueado
+transfer-locked-note = Demasiadas tentativas com código incorreto. Toque em Concluir e volte a abrir a Transferência por Wi-Fi para obter um novo código.
 transfer-no-code-label = Não é necessário código
 transfer-no-code-note = Qualquer pessoa nesta rede Wi-Fi pode abrir a página de transferência. Volte a exigir um código em Definições → Wi-Fi e transferência.
 transfer-received-label = Recebidos
@@ -1780,6 +1892,7 @@ transfer-received-empty = Os livros e dicionários que enviar aparecem aqui.
 transfer-activity-receiving = a receber…
 transfer-activity-deleted = Apagado: { $name }
 transfer-activity-dictionary = Dicionário: { $name }
+transfer-setting-catalogs-saved = Catálogos guardados a partir da página Web
 transfer-setting-sync-saved = Dados de acesso da sincronização guardados
 transfer-setting-translate = Traduzir: { $provider }
 
@@ -1801,7 +1914,7 @@ downloads-update-first-note = As descargas são disponibilizadas para a versão 
 
 module-remove-title = Remover { $name }?
 module-remove-message = O Verso reinicia e volta ao ecrã inicial para remover este componente. Os seus ficheiros ({ $size }) serão apagados na próxima atualização ou descarga.
-module-install-message = { $about }Descarga de { $download }; ocupa { $unpacked } depois de instalado. O Verso reinicia e volta ao ecrã inicial para instalar este componente.
+module-install-message = { $about }Descarga de { $download }; { $unpacked } depois de instalado. O Verso reinicia no Início para o instalar.
 module-fonts-reopen-note = O Verso precisa de voltar a paginar os livros. Da primeira vez, podem demorar mais tempo a abrir.
 module-blocked-remove = Inicie o Verso normalmente para remover componentes descarregados.
 module-blocked-install = Inicie o Verso normalmente para instalar componentes descarregados.
@@ -1837,8 +1950,8 @@ get-dicts-empty = Não há dicionários para mostrar
 
 pack-sheet-installed = Instalado: { $unpacked }.
 pack-sheet-removing = A remover { $unpacked } de ficheiros instalados.
-pack-sheet-large = Descarga de grande dimensão: { $download }. Depois de instalado, o pacote ocupa { $unpacked }. Ligue primeiro o carregador.
-pack-sheet-update = Atualização: descarga de { $download }; ocupa { $unpacked } depois de instalada.
+pack-sheet-large = Descarga grande: { $download }, { $unpacked } depois de instalar. Ligue primeiro o carregador.
+pack-sheet-update = Atualização: descarga de { $download }, { $unpacked } depois de instalar.
 pack-sheet-available = Descarga de { $download }; ocupa { $unpacked } depois de instalado.
 pack-sheet-needs-newer = Requer o Verso { $version } ou uma versão mais recente. Atualize o Verso em Definições → Atualizações e descargas.
 
@@ -1877,18 +1990,18 @@ stats-calendar-landscape-note = { $duration } · { $days } d
 stats-calendar-tap-hint = Toque num dia para ver as sessões
 stats-cell-hours-min = { $hours } h { $minutes }
 stats-chart-daily = Leitura diária
-stats-chart-days-read = { $days } com leitura
-stats-chart-days-read-goal = { $days } com leitura · { $goal } com meta atingida
+stats-chart-days-read = { $days } de leitura
+stats-chart-days-read-goal = { $days } de leitura · meta de { $goal }
 stats-chart-monthly = Leitura mensal
 stats-chart-weekly = Leitura semanal
 stats-chart-yearly = Leitura anual
-stats-chart-pages-goal = { $days } com leitura · { $goal } com meta de páginas atingida
+stats-chart-pages-goal = { $days } de leitura · meta de { $goal } págs.
 stats-compact-min = { $minutes } min
-stats-compact-pages = { $pages } pág.
+stats-compact-pages = { $pages }p
 stats-daily-goal-heading = Meta diária de leitura
 stats-daily-goal-label = Meta diária
 stats-day-empty = Não há registos de leitura neste dia.
-stats-day-summary = { $duration } · { $pages } · { $sessions }
+stats-day-summary = { $duration }, { $pages }, { $sessions }
 stats-day-title = { $weekday }, { $date }
 stats-days =
     { $count ->
@@ -1919,19 +2032,19 @@ stats-goal-pages-left =
     }
 stats-goal-pages-pill =
     { $count ->
-        [one] Meta: { $goal } página
-       *[other] Meta: { $goal } páginas
+        [one] Meta: { $goal } pág.
+       *[other] Meta: { $goal } págs.
     }
 stats-goal-pages-today-progress =
     { $count ->
-        [one] Hoje: { $done } / { $goal } página
-       *[other] Hoje: { $done } / { $goal } páginas
+        [one] Hoje: { $done }/{ $goal } página
+       *[other] Hoje: { $done }/{ $goal } páginas
     }
 stats-goal-pill = Meta: { $goal }
-stats-goal-today-progress = Hoje: { $done } / { $goal }
+stats-goal-today-progress = Hoje: { $done }/{ $goal }
 stats-group-by-book = Agrupar por livro
-stats-kpi-avg-day = Média por dia de leitura
-stats-kpi-books-finished = Livros terminados
+stats-kpi-avg-day = Média por dia
+stats-kpi-books-finished = Livros lidos
 stats-kpi-days-read = Dias com leitura
 stats-kpi-pages-read = Páginas lidas
 stats-kpi-reading-pace = Ritmo de leitura
@@ -1941,6 +2054,7 @@ stats-legend-more = Mais
 stats-longest-label = Mais longa
 stats-month-finished =
     { $count ->
+        [one] { $count } terminado
        *[other] { $count } terminados
     }
 stats-no-sessions = Sem sessões
@@ -1957,6 +2071,12 @@ stats-period-week = { $d1 } { $m1 } – { $d2 } { $m2 } { $year }
 stats-reading-sessions = Sessões de leitura ({ $count })
 stats-removed-from-library = Removido da biblioteca
 stats-removed-tag = Removido
+stats-reset = Repor
+stats-reset-book = Repor
+stats-reset-book-title = Repor as estatísticas de leitura?
+stats-reset-book-message = O tempo de leitura, as páginas e as sessões de «{ $title }» serão apagados. As datas de conclusão mantêm-se. Esta ação não pode ser desfeita.
+stats-reset-done = Estatísticas de leitura repostas
+stats-reset-error = Não foi possível repor as estatísticas de leitura
 stats-save-goal-error = Não foi possível guardar a meta
 stats-save-setting-error = Não foi possível guardar a definição
 stats-sessions-count =
@@ -1981,8 +2101,8 @@ stats-tab-overview = Visão geral
 stats-thousands-sep = { " " }
 stats-title = Estatísticas de leitura
 stats-under-min-short = < 1 min
-stats-untimed-finished = Marcado como terminado. Não há tempo de leitura registado no Verso (o livro foi importado ou terminado anteriormente).
-stats-untimed-finished-on = Marcado como terminado em { $date }. Não há tempo de leitura registado no Verso (o livro foi importado ou terminado anteriormente).
+stats-untimed-finished = Marcado como terminado. Sem tempo de leitura no Verso (importado ou terminado antes).
+stats-untimed-finished-on = Marcado como terminado em { $date }. Sem tempo de leitura no Verso (importado ou terminado antes).
 stats-untitled = Sem título
 stats-zero-mins = 0 min
 
@@ -2008,6 +2128,25 @@ web-books-group-root-loose = { $root } (fora das pastas)
 web-books-readonly = Alterou dados do Verso no separador Ficheiros. Até reiniciar o Verso, só pode consultar os livros. Em { $device }, toque em Concluir e depois em Reiniciar.
 web-books-search-empty = Nenhum livro corresponde a «{ $query }».
 web-cancel = Cancelar
+web-catalog-add = Adicionar catálogo
+web-catalog-address = Endereço
+web-catalog-confirm-delete = Isto remove o catálogo do Verso. Os livros descarregados ficam na biblioteca.
+web-catalog-delete-failed = Não foi possível remover o catálogo.
+web-catalog-edit = Editar { $name }
+web-catalog-empty = Ainda não há catálogos. Adicione um para descarregar livros dele neste dispositivo ({ $device }), por Wi-Fi.
+web-catalog-http-hint = Este catálogo não é cifrado: os dados de acesso podem ser lidos na rede.
+web-catalog-name = Nome
+web-catalog-password = Palavra-passe
+web-catalog-password-hint = A palavra-passe nunca volta a ser mostrada: deixe o campo em branco para manter a guardada. Esta ligação não é cifrada, pelo que outras pessoas na rede podem ler os dados de acesso. Introduza-os apenas numa rede de confiança.
+web-catalog-password-placeholder = Guardada (deixe em branco para a manter)
+web-catalog-preset = Predefinição
+web-catalog-readonly = Alterou dados do Verso no separador Ficheiros. Os catálogos ficam em modo só de leitura até reiniciar o Verso. Em { $device }, toque em Concluir e depois em Reiniciar.
+web-catalog-remove = Remover
+web-catalog-save = Adicionar catálogo
+web-catalog-save-edited = Catálogo guardado.
+web-catalog-save-failed = Não foi possível guardar o catálogo.
+web-catalog-saved = Adicionado «{ $name }».
+web-catalog-username = Nome de utilizador
 web-choose-dest-first = Escolha primeiro uma pasta de destino.
 web-choose-files = Escolher ficheiros
 web-close = Fechar
@@ -2145,6 +2284,7 @@ web-hl-style-underline = Sublinhado
 
 web-kept-existing = Foi mantido o ficheiro existente: { $name }.
 web-login-busy = Aguarde um momento e tente novamente.
+web-login-locked = Demasiadas tentativas com código incorreto. O acesso está bloqueado: em { $device }, toque em Concluir e volte a abrir a Transferência por Wi-Fi para obter um novo código.
 web-login-new-code = Demasiadas tentativas. Já está disponível um novo código em { $device }.
 web-login-wrong = O código não foi aceite. Verifique o código apresentado em { $device }.
 web-more-queued =
@@ -2184,6 +2324,7 @@ web-save-to = Guardar em:
 web-search-books-label = Pesquisar livros
 web-search-books-placeholder = Pesquisar livros…
 web-search-highlighted-label = Pesquisar livros com realces
+web-settings-catalogs = Catálogos
 web-settings-sync = Sincronização
 web-settings-translation = Tradução
 web-shot-close = Fechar pré-visualização
@@ -2286,7 +2427,7 @@ font-more-size = Descarga de { $size }
 reader-menu-contents = Índice
 reader-menu-notes = Notas
 reader-menu-view = Vista
-reader-menu-layout = Disposição
+reader-menu-layout = Página
 layout-title = Disposição da página
 layout-bar-top = Barra superior
 layout-bar-bottom = Barra inferior
@@ -2312,7 +2453,7 @@ reader-book-fallback = Livro
 reader-save-place-error = Não foi possível guardar a posição de leitura
 reader-save-text-error = Não foi possível guardar as definições de texto
 reader-open-picture-error = Não foi possível abrir esta imagem
-reader-no-panels-found = Não foram encontrados painéis nesta página
+reader-no-panels-found = Não foram encontradas vinhetas nesta página
 reader-select-text-error = Não foi possível selecionar o texto
 reader-highlight-style-error = Não foi possível guardar o estilo de realce
 reader-save-dict-set-error = Não foi possível guardar o conjunto de dicionários deste livro
@@ -2354,7 +2495,7 @@ search-submit = Pesquisar
 search-return = Voltar
 search-return-page = Voltar à página { $page }
 search-result-page = { $chapter } · página { $page }
-search-results = Resultados
+search-results = Lista
 search-show-bar = Mostrar barra
 search-counter = { $current } de { $total }
 search-prompt = Escreva uma palavra ou expressão
@@ -2435,7 +2576,13 @@ notes-import-summary =
     }, { $bookmarks ->
         [one] { $bookmarks } marcador
        *[other] { $bookmarks } marcadores
-    } · { $duplicates } já importados · { $unresolved } por localizar · { $unsupported } não suportados
+    } · { $duplicates ->
+        [one] { $duplicates } já importado
+       *[other] { $duplicates } já importados
+    } · { $unresolved } por localizar · { $unsupported ->
+        [one] { $unsupported } não suportado
+       *[other] { $unsupported } não suportados
+    }
 notes-import-unresolved-highlights = Os realces por localizar são importados sem indicação de página.
 notes-import-unresolved-bookmarks = Os marcadores por localizar não são importados.
 notes-import-one-way = A importação é unidirecional. Os ficheiros do KOReader não são alterados.
@@ -2451,6 +2598,7 @@ common-delete = Apagar
 book-author-unknown = Autor desconhecido
 book-details-author = Autor: { $author }
 book-details-file = Ficheiro: { $path }
+book-details-format = Formato: { $format }
 book-details-language = Idioma: { $language }
 book-details-metadata-error = Erro nos metadados: { $error }
 book-details-series = Série: { $series }
@@ -2464,7 +2612,7 @@ book-stats-heading = Estatísticas de leitura
 book-stats-pace = Ritmo de leitura: { $pace } palavras/min
 book-stats-pages-read = Páginas lidas: { $pages }
 book-stats-time-read = Tempo de leitura: { $duration }
-book-status-did-not-finish = Não concluído
+book-status-did-not-finish = Abandonado
 book-status-finished = Concluído
 book-status-new = Novo
 book-status-rereading = Em releitura: { $percent }%
@@ -2486,8 +2634,8 @@ home-open-library-prompt = Abra um livro na Biblioteca para começar a ler
 home-recent-heading = Livros recentes
 home-send-books = Enviar livros por Wi-Fi
 home-start-reading = Começar a ler
-home-stats-goal-met = Objetivo atingido · { $amount } hoje
-home-stats-goal-met-short = Objetivo atingido hoje
+home-stats-goal-met = Meta atingida · { $amount } hoje
+home-stats-goal-met-short = Meta atingida hoje
 home-stats-goal-min = { $done } / { $goal } hoje
 home-stats-goal-min-short = { $done }/{ $goal }
 
@@ -2682,7 +2830,7 @@ library-paste-or-cancel-first = Cole ou cancele primeiro
 library-pin-limit = Pode afixar até { $max } livros. Desafixe um primeiro.
 library-pinned = Afixado no Início
 library-removed-from-home = Removido do Início
-library-rename-button = Mudar o nome
+library-rename-button = Guardar
 library-rename-folder-title = Mudar o nome da pasta
 library-row-dnf = Abandonado
 library-save-choices-error = Não foi possível guardar a ordenação e a vista: { $error }
