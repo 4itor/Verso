@@ -1605,7 +1605,7 @@ dicts-warn-folder-settings = Error al leer carpetas de diccionarios; solo se bus
 dicts-warn-folder-absent = { $folder } no está disponible.
 dicts-warn-folder-limit = { $folder } tiene demasiados archivos; pueden faltar diccionarios.
 dicts-warn-sets-not-added = No se pudieron añadir diccionarios nuevos a conjuntos. { $error }
-dicts-warn-prefs-unreadable = Preferencias ilegibles; todo activado en orden hallado. Al cambiar se sobrescriben. { $error }
+dicts-warn-prefs-unreadable = Preferencias ilegibles; todos activados en el orden encontrado. Al cambiar se sobrescriben. { $error }
 dicts-err-forget-present = Solo se puede olvidar un diccionario ausente. Reexplora primero.
 dicts-err-delete-failed = No se pudo eliminar el diccionario. { $error }
 dicts-err-delete-missing = Este diccionario ya no está instalado.
@@ -1755,7 +1755,7 @@ lookup-match-base-form = { $headwords } (forma base)
 lookup-match-current = Actual
 lookup-match-parts = { $headwords } (partes)
 lookup-msg-disabled = Diccionarios desactivados. Ábrelos para activar uno.
-lookup-msg-incomplete = Búsqueda incompleta; faltaron diccionarios legibles.
+lookup-msg-incomplete = Búsqueda incompleta; faltaban diccionarios legibles.
 lookup-msg-missing = Sin diccionarios. Pon StarDict en dictionaries/ y toca Volver a explorar.
 lookup-msg-no-result = Sin definición. Cambia la palabra o el conjunto.
 lookup-msg-no-result-long = Sin definición. Prueba otro conjunto.
@@ -2063,6 +2063,7 @@ stats-legend-more = Más
 stats-longest-label = Más larga
 stats-month-finished =
     { $count ->
+        [one] { $count } terminado
        *[other] { $count } terminados
     }
 stats-no-sessions = Sin sesiones
@@ -2224,7 +2225,7 @@ web-files-folders-count =
         [one] { $count } carpeta
        *[other] { $count } carpetas
     }
-web-files-live-note = Aplica al reiniciar Verso: toca Listo en { $device } y luego Reiniciar. Libros queda solo lectura.
+web-files-live-note = Aplica al reiniciar Verso: toca Listo en { $device } y luego Reiniciar. La biblioteca queda en solo lectura.
 web-restart-first = Reinicia Verso para aplicar cambios: toca Listo en { $device }.
 web-files-show-hidden = Mostrar archivos ocultos
 web-files-shortcut-books = Libros
@@ -2293,6 +2294,7 @@ web-login-new-code = Demasiados intentos. Nuevo código en { $device }.
 web-login-wrong = Código incorrecto. Revísalo en { $device }.
 web-more-queued =
     { $count ->
+        [one] { $count } más en cola
        *[other] { $count } más en cola
     }
 web-move = Mover
