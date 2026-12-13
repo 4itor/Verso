@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use super::Activity;
-use super::http::{BUFFER, Body, Request, Response, ScratchPath};
+use super::http::{BUFFER, Body, Request, Response, ScratchPath, Stop};
 use super::upload::{
     ActivitySink, UploadGuard, err, intake_error, read_error, read_json, receive, restart_first, write_error,
 };
@@ -361,7 +361,8 @@ impl Books {
 
     /// `GET /api/highlights.zip`: a zip of every library book's highlights as
     /// Markdown, in saved order. Highlights of deleted books are omitted.
-    pub fn highlights_zip(&self) -> Response {
+    /// Checks `stop` per book, so Done doesn't wait for a large library.
+    pub fn highlights_zip(&self, stop: &Stop) -> Response {
         let index = self.library.current();
         let books = title_order(&index.books);
 
@@ -385,6 +386,9 @@ impl Books {
         let mut count = 0usize;
 
         for book in books {
+            if stop.check().is_err() {
+                return err(503, "Wi-Fi transfer is stopping.");
+            }
             let ann_id = annotation_id_of(book);
             let collection = match Collection::load(&self.store, ann_id) {
                 Ok(c) => c,

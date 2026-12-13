@@ -158,7 +158,9 @@ impl Api {
                 let id = book_id_segment(p).unwrap();
                 self.books().map_or_else(not_found, |b| b.delete(id))
             }
-            (Method::Get, "/api/highlights.zip") => self.books().map_or_else(not_found, |b| b.highlights_zip()),
+            (Method::Get, "/api/highlights.zip") => {
+                self.books().map_or_else(not_found, |b| b.highlights_zip(&body.stop()))
+            }
             (Method::Get, p) if highlight_id_segment(p).is_some() => {
                 let id = highlight_id_segment(p).unwrap();
                 self.books().map_or_else(not_found, |b| b.highlights(id))
