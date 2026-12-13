@@ -389,10 +389,14 @@ impl Client {
     }
 
     /// GETs `url` with extra request headers and returns the answer
-    /// whatever its status. Bodies longer than `limit` are refused.
+    /// whatever its status. Redirects are not followed: a 3xx comes back as
+    /// an answer, because ureq strips only `Authorization` on a redirect
+    /// to another host and would send any other credential header along.
+    /// Bodies longer than `limit` are refused.
     pub fn get_answer(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
         let response = call_get_with_retry(|| {
             let mut request = self.configure(self.agent.get(url), false);
+            request = request.config().max_redirects(0).build();
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
@@ -401,9 +405,10 @@ impl Client {
         answer(response, limit)
     }
 
-    /// PUTs `json` to `url`, otherwise like `get_answer`.
+    /// PUTs `json` to `url`, otherwise like `get_answer` (no redirects).
     pub fn put_json(&self, url: &str, headers: &[(&str, &str)], json: &[u8], limit: u64) -> Result<Answer, FetchError> {
         let mut request = self.configure(self.agent.put(url), false);
+        request = request.config().max_redirects(0).build();
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
