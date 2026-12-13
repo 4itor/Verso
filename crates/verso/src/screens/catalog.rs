@@ -1228,10 +1228,8 @@ impl Catalog {
             Rect::new(self.top.rect().right() - t.margin - t.target, self.top.rect().y, t.target, self.top.rect().h);
         self.search_button.place(search_rect);
         self.search_button.enabled = show_search;
-        // The rows fill what's left under the top bar, down to the local
-        // pager and the server footer at the bottom. The pager is measured
-        // from the rows as they stand, so it is placed after them and the
-        // list re-placed into the height it leaves.
+        // Lay out the footer from the bottom up: server controls, local
+        // pager, then any notices. Only the remaining space holds entries.
         let below = self.screen.split_top(t.top_bar).1;
         let content = below.inset_xy(t.margin, 0);
         let footer_visible = matches!(self.showing, Showing::Feed(_)) && self.searching.is_none();
@@ -1256,29 +1254,28 @@ impl Catalog {
         } else {
             (below.y, below.bottom() - t.margin - footer_h)
         };
+        let gap = t.mm(2.0);
+        let truncated_h = if matches!(&self.showing, Showing::Feed(feed) if feed.truncated) { t.row + gap } else { 0 };
+        let retry_h = if self.search_failed.is_some() { t.button_h + gap } else { 0 };
+        let mut rows_bottom = list_bottom - truncated_h - retry_h;
+        let pager_h = t.mm(11.0);
         // Whether the entries paginate locally decides if the pager row
         // is reserved — but that is counted from the rows' height, which
         // the reservation itself shrinks. Measure once with the space
         // reserved, so the page count is final the first time and the
         // wanted page is never clamped by a preliminary taller height.
         let pager_reserved = footer_visible && {
-            let per_page = ((list_bottom - t.mm(2.0) - t.mm(11.0) - below.y).max(0) / t.row2.max(1)).max(1) as usize;
+            let per_page = ((rows_bottom - gap - pager_h - list_top).max(0) / t.row2.max(1)).max(1) as usize;
             self.entry_count() > per_page
         };
         if pager_reserved {
-            let pager_h = t.mm(11.0);
-            self.pager.place(Rect::new(content.x, footer_y - t.mm(2.0) - pager_h, content.w, pager_h), t);
+            self.pager.place(Rect::new(content.x, list_bottom - pager_h, content.w, pager_h), t);
+            rows_bottom -= pager_h + gap;
         }
-        self.list_rect = Rect::new(
-            below.x,
-            list_top,
-            below.w,
-            ((if pager_reserved { self.pager.rect().y - t.mm(2.0) } else { list_bottom }) - list_top).max(0),
-        );
+        self.list_rect = Rect::new(below.x, list_top, below.w, (rows_bottom - list_top).max(0));
         self.reload_rows(t);
-        if let Some(fail) = &self.search_failed {
-            let _ = fail;
-            let note_y = self.list_rect.bottom() + t.mm(2.0);
+        if self.search_failed.is_some() {
+            let note_y = self.list_rect.bottom() + gap + truncated_h;
             let btn_w = t.mm(40.0).min(content.w);
             self.search_retry_button.place(Rect::new(content.x, note_y, btn_w, t.button_h), t);
         }
@@ -1773,17 +1770,13 @@ impl Catalog {
             return;
         }
         let Showing::Feed(feed) = &self.showing else { return };
-        let Some(Search::Description(url)) = &feed.search else { return };
-        self.search_failed = None;
+        let Some(Search::Description(url)) = feed.search.clone() else { return };
+        if self.search_failed.take().is_some() {
+            self.place(t);
+        }
         self.search_asked = true;
-        self.pending_description = Some(self.descriptions.request(Ask::Description(url.clone())));
+        self.pending_description = Some(self.descriptions.request(Ask::Description(url)));
         cx.redraw();
-    }
-
-    /// Retries a failed description fetch (the *Try again* under the rows).
-    fn retry_description(&mut self, t: &Theme, cx: &mut EventCx) {
-        self.search_failed = None;
-        self.ask_search(t, cx);
     }
 
     fn open_search(&mut self, t: &Theme) {
@@ -2084,7 +2077,7 @@ impl Screen for Catalog {
             return Action::None;
         }
         if self.search_failed.is_some() && self.search_retry_button.on_gesture(&g) {
-            self.retry_description(t, cx);
+            self.ask_search(t, cx);
             return Action::None;
         }
         if matches!(self.showing, Showing::Failed(_)) && self.retry_button.on_gesture(&g) {
@@ -2257,11 +2250,7 @@ impl Catalog {
             && feed.truncated
         {
             let note = cx.l10n.fmt("catalog-truncated", &[("limit", ENTRY_LIMIT.into())]);
-            let y = if self.pager.visible() {
-                self.pager.rect().y - t.mm(2.0) - t.row
-            } else {
-                self.list_rect.bottom() + t.mm(2.0)
-            };
+            let y = self.list_rect.bottom() + t.mm(2.0);
             let rect = Rect::new(self.screen.x + t.margin, y, self.screen.w - 2 * t.margin, t.row);
             cx.line(&note, t.small.gray(INK2), rect, HAlign::Left);
         }

@@ -1052,6 +1052,14 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
     if let Some(pending) = walker.pending_link.take() {
         walker.apply_link(pending.link)?;
     }
+    // Gutenberg advertises a missing OpenSearch document (HTTP 404).
+    // Keep any direct template the feed supplies in preference to this workaround.
+    if final_url.starts_with("https://www.gutenberg.org/")
+        && matches!(&walker.feed.search, Some(Search::Description(url)) if url == "https://www.gutenberg.org/catalog/osd-books.xml")
+    {
+        walker.feed.search =
+            Some(Search::Template(Template::new("https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}")));
+    }
     Ok(walker.feed)
 }
 
@@ -1447,7 +1455,10 @@ mod tests {
         assert!(feed.title.starts_with("Frankenstein"), "{}", feed.title);
         assert_eq!(feed.entries.len(), 2);
         match &feed.search {
-            Some(Search::Description(url)) => assert_eq!(url, "https://www.gutenberg.org/catalog/osd-books.xml"),
+            Some(Search::Template(template)) => assert_eq!(
+                template.search_url("Jane Austen").as_deref(),
+                Some("https://www.gutenberg.org/ebooks/search.opds/?query=Jane%20Austen")
+            ),
             other => panic!("search: {other:?}"),
         }
         let book = only_book(&feed);

@@ -1610,11 +1610,8 @@ fn a_failed_description_fetch_shows_a_retry() {
                 Http::Status(500)
             }
             _ => {
-                let mut xml = String::from_utf8(feed_xml(&base, "Desc", None, None, false)).unwrap();
-                xml = xml.replace(
-                    "</feed>",
-                    &format!("<link rel=\"search\" type=\"application/opensearchdescription+xml\" href=\"{base}/osd\"/></feed>"),
-                );
+                let xml = include_str!("../../../tests/fixtures/opds/gutenberg-search.opds.xml")
+                    .replace("https://www.gutenberg.org/catalog/osd-books.xml", &format!("{base}/osd"));
                 Http::Ok(xml.into_bytes())
             }
         }
@@ -1631,7 +1628,10 @@ fn a_failed_description_fetch_shows_a_retry() {
     assert!(page.search_failed.is_some(), "the failure is kept for the note");
     assert!(page.searchable(), "🔍 stays while the note offers retry");
     let retry = page.search_retry_button.rect();
-    assert!(retry.w > 0, "the retry button is placed");
+    assert!(page.pager.visible());
+    assert!(page.list_rect.bottom() <= retry.y);
+    assert!(retry.bottom() <= page.pager.rect().y);
+    assert!(page.pager.rect().bottom() <= page.next_button.rect().y);
     tap(&mut page, &t, retry);
     settle(&mut page, &t);
     assert!(osd_hits.load(Ordering::SeqCst) >= 2, "retry asks for the description again");
