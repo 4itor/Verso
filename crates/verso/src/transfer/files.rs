@@ -48,8 +48,15 @@ const KOREADER: [&[&str]; 2] = [&["koreader"], &["extensions", "koreader"]];
 /// Common jailbreak tools and their KUAL entries: shown, but read only
 /// outside developer mode, so a stray delete or upload can't break the
 /// jailbreak the user needs to run Verso at all. Lowercase.
-const JAILBREAK: [&[&str]; 6] =
-    [&["extensions", "kual"], &["extensions", "mrinstaller"], &["usbnet"], &["linkss"], &["linkfonts"], &["python3"]];
+const JAILBREAK: [&[&str]; 7] = [
+    &["extensions", "kual"],
+    &["extensions", "mrinstaller"],
+    &["kmc"],
+    &["usbnet"],
+    &["linkss"],
+    &["linkfonts"],
+    &["python3"],
+];
 
 /// Stop counting a folder's contents for the delete question after this many
 /// entries.

@@ -14,8 +14,10 @@ built by `verso-release pack --kpm dist/kindle/kpm` (invoked from
 - `install.sh` — installs `payload/` into `/mnt/us` (each file staged as a
   `.<name>.kpm-tmp` dotfile, then renamed), writes `verso/update/hand-install`
   and, after a `sync`, `verso/installed.json` last, and preserves
-  pre-existing user files under `verso/data/` and `verso/ssh/`. Refuses while
-  `verso` is running.
+  pre-existing user files under `verso/data/` and `verso/ssh/`. Then it deletes
+  `payload/`, since KPM keeps the unpacked package in
+  `/mnt/us/kmc/kpm/packages/verso/` for the hooks. Refuses while `verso` is
+  running.
 - `launch.sh` — invokes `/mnt/us/verso/verso.sh` in a detached session
   (waiting for `SH_Integration` to unload if launched through it).
 - `uninstall.sh` — handles `$1 = "upgrade"` and full uninstall, removing

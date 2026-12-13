@@ -719,7 +719,8 @@ books reopen instantly.
       the chosen weight is drawn thicker or thinner.
     - **Line spacing:** 90 to 200%.
     - **Contrast:** makes the letters darker or lighter, without laying the
-      book out again.
+      book out again. It goes from `−5` to `+34`. Above `+16`, each tap changes
+      it by 6.
     - **Hyphenation**
     - **Book styles:** turn this off to ignore the book's own CSS.
   - **Format tab:** **Word spacing** (50 to 200%), **Alignment** (the book's

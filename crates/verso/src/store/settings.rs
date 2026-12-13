@@ -1338,12 +1338,12 @@ mod tests {
         let mut restored: Settings = serde_json::from_str(&serde_json::to_string(&migrated)?)?;
         restored.normalize();
         assert_eq!(restored.page_layout, migrated.page_layout);
-        // Out-of-range margins and sizes are clamped.
-        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0}}"#;
+        // Out-of-range margins, sizes and contrast are clamped.
+        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0,"contrast":40}}"#;
         let mut wild: Settings = serde_json::from_str(wild)?;
         wild.normalize();
         assert_eq!((wild.page_layout.margins.sides, wild.page_layout.margins.top), (2, 20));
-        assert_eq!(wild.typography.size_pt, 48.0);
+        assert_eq!((wild.typography.size_pt, wild.typography.contrast), (48.0, 34));
         Ok(())
     }
     #[test]
