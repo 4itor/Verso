@@ -553,6 +553,12 @@ pub fn default_folder(index: &LibraryIndex, roots: &[PathBuf]) -> Option<PathBuf
     best.map(|(_, root)| root).or_else(|| roots.first().cloned())
 }
 
+/// [`sniff`]'s refusal of a text file, also given to a catalogue
+/// download that turns out to be an HTML page.
+pub const NOT_TEXT: &str = "This file isn't a text file. Use the Files tab for other files.";
+/// [`sniff`]'s refusal of a Markdown file (see [`NOT_TEXT`]).
+pub const NOT_MARKDOWN: &str = "This file isn't valid UTF-8 Markdown. Use the Files tab for other files.";
+
 /// Refuses a book whose first bytes show it isn't one: an EPUB starts with
 /// a zip header; Markdown is UTF-8 without NUL bytes.
 pub fn sniff(format: BookFormat, name: &str, first: &[u8]) -> Result<(), Error> {
@@ -594,13 +600,13 @@ pub fn sniff(format: BookFormat, name: &str, first: &[u8]) -> Result<(), Error> 
             // UTF-16 holds NUL bytes; anything else with one isn't text.
             let utf16 = first.starts_with(&[0xFF, 0xFE]) || first.starts_with(&[0xFE, 0xFF]);
             if !utf16 && first.contains(&0) {
-                return Err(Error::Invalid("This file isn't a text file. Use the Files tab for other files."));
+                return Err(Error::Invalid(NOT_TEXT));
             }
         }
         BookFormat::Markdown => {
             let invalid_utf8 = std::str::from_utf8(first).err().is_some_and(|e| e.error_len().is_some());
             if first.contains(&0) || invalid_utf8 {
-                return Err(Error::Invalid("This file isn't valid UTF-8 Markdown. Use the Files tab for other files."));
+                return Err(Error::Invalid(NOT_MARKDOWN));
             }
         }
     }

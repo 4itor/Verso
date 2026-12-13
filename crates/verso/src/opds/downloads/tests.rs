@@ -207,6 +207,30 @@ fn failures_delete_the_part() {
     assert!(b.parts().is_empty(), "sniff failure deletes the part");
     assert!(b.library_books().is_empty());
 
+    // An HTML page answering a text or Markdown download (a captive
+    // portal, an expired login) is refused by its type or its first
+    // bytes, though any bytes would pass as text.
+    for (path, format, reply) in [
+        (
+            "/portal.txt",
+            BookFormat::Text,
+            Serve::Answer(200, "Content-Type: text/html\r\n".into(), vec![b'x'; 60 * 1024]),
+        ),
+        ("/portal.md", BookFormat::Markdown, Serve::Ok(b"\n<!DOCTYPE html><html>Sign in</html>".to_vec())),
+    ] {
+        b.serve_book(path, reply);
+        let job = Download {
+            catalog: "cat1".into(),
+            entry: path.into(),
+            title: "Portal".into(),
+            authors: vec![],
+            acquisition: acquisition(&b.server.url(path), Some(format)),
+        };
+        assert!(matches!(b.run(&job), Err(DownloadError::Invalid(_))), "{path}: {:?}", b.run(&job));
+        assert!(b.parts().is_empty(), "{path}: an HTML page deletes the part");
+    }
+    assert!(b.library_books().is_empty());
+
     // A format cap mid-stream, for real: Markdown's cap, hit while
     // streaming a chunked body with no stated length (there is no
     // Content-Length to stop on early).

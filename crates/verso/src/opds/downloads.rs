@@ -872,6 +872,15 @@ impl Downloads {
         // metadata reader — the same checks an upload gets. A failure
         // here drops the part with the handler's scope.
         let first = read_head(part.path())?;
+        // Any bytes pass as text, so an HTML page answering 200 (a
+        // captive portal, an expired session's login) would be saved as
+        // a book: refused by its type or its first bytes instead.
+        let html = || super::atom::looks_like_html(answer.content_type.as_deref().unwrap_or(""), &first);
+        match format {
+            BookFormat::Text if html() => return Err(DownloadError::Invalid(intake::NOT_TEXT.to_owned())),
+            BookFormat::Markdown if html() => return Err(DownloadError::Invalid(intake::NOT_MARKDOWN.to_owned())),
+            _ => {}
+        }
         intake::sniff(format, &name, &first).map_err(from_intake)?;
         let metadata = intake::read_book_metadata(part.path(), format).map_err(from_intake)?;
         if self.cancel.load(Ordering::Relaxed) || !part.cancelled_before_rename() {
