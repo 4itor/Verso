@@ -1292,22 +1292,28 @@ fn a_running_download_records_then_the_queued_prune_drops_it() {
     }
     b.store.update_catalogs(|catalogs| catalogs.retain(|c| c.id != "cat1")).unwrap();
     gate.open();
+    // The prune wakes the page (status) before it saves the file, so
+    // "off disk" is its own condition to wait for, not implied by status.
+    let on_disk = || -> Vec<(String, String, String)> {
+        serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap()
+    };
     let started = std::time::Instant::now();
     loop {
         let status = downloads.status();
-        if status.working.is_none() && status.queued.is_empty() && status.book("cat1", "runner").is_none() {
+        if status.working.is_none()
+            && status.queued.is_empty()
+            && status.book("cat1", "runner").is_none()
+            && !on_disk().iter().any(|r| r.0 == "cat1")
+        {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(10), "the prune never landed: {status:?}");
+        assert!(started.elapsed() < Duration::from_secs(10), "the prune never landed: {status:?} {:?}", on_disk());
         std::thread::sleep(Duration::from_millis(5));
     }
     let status = downloads.status();
     assert_eq!(status.book("cat1", "runner"), None, "the queued prune dropped the record it just made");
     assert!(status.failed.iter().find(|(f, _)| f.catalog == "cat1" && f.entry == "runner").is_none());
     assert!(b.book_path("Runner.epub").exists(), "the book itself stays (a scan's business)");
-    let on_disk: Vec<(String, String, String)> =
-        serde_json::from_slice(&std::fs::read(b.store.root().join(FILE)).unwrap()).unwrap();
-    assert!(!on_disk.iter().any(|r| r.0 == "cat1"), "and off disk: {on_disk:?}");
     // The catalogue's remembered login went with the removal: asking
     // for it afterwards rebuilds it, a different login than the cached
     // one from before. (Cat1 went above; save it again so this removal
