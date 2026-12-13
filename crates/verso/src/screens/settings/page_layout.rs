@@ -15,7 +15,7 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 
-use super::{PageId, SettingsScreen, save};
+use super::{PageId, PendingSave, SettingsScreen};
 
 /// Current bar configuration, for Reading's link row and Settings search.
 pub(super) fn summary(s: &Settings, l10n: L10n) -> String {
@@ -34,34 +34,31 @@ pub(super) struct PageLayoutScreen {
     store: Store,
     view: LayoutView,
     sample_toc: Vec<TocEntry>,
-    settings_seen: u64,
-    save_pending: bool,
+    pending: PendingSave,
 }
 
 impl PageLayoutScreen {
     pub(super) fn new(t: &Theme, screen: Rect, store: Store) -> Self {
         let settings = store.settings();
-        let settings_seen = store.settings_saves();
+        let pending = PendingSave::new(&store);
         let view = LayoutView::new(t, screen, &settings.page_layout, &settings.typography, store.l10n()).with_battery();
-        Self { store, view, sample_toc: sample_toc(), settings_seen, save_pending: false }
+        Self { store, view, sample_toc: sample_toc(), pending }
     }
 
-    fn flush_save(&mut self, cx: Option<&mut EventCx>) {
-        let layout = self.view.layout.clone();
-        match cx {
-            Some(cx) => {
-                if !save(&self.store, cx, "settings-what-page-layout", |s| s.page_layout = layout) {
-                    self.view.reset(&self.store.settings().page_layout);
-                }
-            }
-            None => {
-                if let Err(e) = self.store.update_settings(|s| s.page_layout = layout) {
-                    log::warn!("saving page layout: {e:#}");
-                }
-            }
+    fn save_layout(&mut self, cx: &mut EventCx) {
+        if !self.pending.save_now(&self.store, cx, "settings-what-page-layout", |s| {
+            s.page_layout = self.view.layout.clone();
+        }) {
+            self.view.reset(&self.store.settings().page_layout);
         }
-        self.save_pending = false;
-        self.settings_seen = self.store.settings_saves();
+    }
+
+    fn flush_save(&mut self, cx: &mut EventCx) {
+        if !self.pending.flush(&self.store, cx, "settings-what-page-layout", |(), s| {
+            s.page_layout = self.view.layout.clone();
+        }) {
+            self.view.reset(&self.store.settings().page_layout);
+        }
     }
 }
 
@@ -75,7 +72,7 @@ impl Screen for PageLayoutScreen {
     }
 
     fn can_auto_turn(&self) -> bool {
-        !self.save_pending && !self.view.picker_open()
+        !self.pending.is_pending() && !self.view.picker_open()
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -97,17 +94,15 @@ impl Screen for PageLayoutScreen {
         }
         if self.view.layout != before_layout {
             if self.view.deadline().is_some() {
-                self.save_pending = true;
+                self.pending.mark(());
             } else {
-                self.flush_save(Some(cx));
+                self.save_layout(cx);
             }
-        } else if self.save_pending && self.view.deadline().is_none() {
-            self.flush_save(Some(cx));
+        } else if self.view.deadline().is_none() {
+            self.flush_save(cx);
         }
         if matches!(event, Some(LayoutEvent::Close)) {
-            if self.save_pending {
-                self.flush_save(Some(cx));
-            }
+            self.flush_save(cx);
             return Action::Pop;
         }
         Action::None
@@ -115,34 +110,25 @@ impl Screen for PageLayoutScreen {
 
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
         if self.view.on_tick(cx.now) {
-            self.save_pending = true;
+            self.pending.mark(());
             cx.redraw();
         }
         Action::None
     }
 
     fn on_background(&mut self, cx: &mut EventCx) {
-        if !self.save_pending && self.store.settings_saves() != self.settings_seen {
-            self.settings_seen = self.store.settings_saves();
+        if self.pending.changed_elsewhere(&self.store) {
             self.view.reset(&self.store.settings().page_layout);
             cx.redraw();
         }
     }
 
     fn on_sleep(&mut self) {
-        if self.save_pending {
-            self.flush_save(None);
-        }
+        self.pending.flush_on_sleep(&self.store, "page layout", |(), s| s.page_layout = self.view.layout.clone());
     }
 
     fn on_quit(&mut self) -> anyhow::Result<()> {
-        if self.save_pending {
-            let layout = self.view.layout.clone();
-            self.store.update_settings(|s| s.page_layout = layout)?;
-            self.save_pending = false;
-            self.settings_seen = self.store.settings_saves();
-        }
-        Ok(())
+        self.pending.flush_on_quit(&self.store, |(), s| s.page_layout = self.view.layout.clone())
     }
 }
 
@@ -193,7 +179,7 @@ mod tests {
             s.on_gesture(Gesture::Down(p), cx);
             s.on_gesture(Gesture::LongPress(p), cx);
         });
-        assert!(s.save_pending);
+        assert!(s.pending.is_pending());
         assert_eq!(store.settings_saves(), saves_before);
         let due = s.deadline().expect("repeat deadline");
         with_cx(&t, PW, &mut redraw, |cx| {
@@ -203,7 +189,7 @@ mod tests {
         with_cx(&t, PW, &mut redraw, |cx| {
             s.on_gesture(Gesture::End(p), cx);
         });
-        assert!(!s.save_pending);
+        assert!(!s.pending.is_pending());
         assert_eq!(store.settings_saves(), saves_before + 1);
         assert_eq!(store.settings().page_layout.margins.sides, default_sides + 3);
 

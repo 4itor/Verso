@@ -147,6 +147,7 @@ impl<P: Page> SettingsPage<P> {
     /// whether it reached the page (a row event, or a custom row's action).
     fn route(&mut self, g: &Gesture, cx: &mut EventCx) -> (Action, bool) {
         if self.top.on_gesture(g) {
+            let _ = self.page.flush(Some(cx));
             return (Action::Pop, false);
         }
         for i in 0..self.placed.len() {
@@ -437,6 +438,10 @@ impl<P: Page> Screen for SettingsPage<P> {
     fn on_sleep(&mut self) {
         self.stale = true;
         self.page.on_sleep();
+    }
+
+    fn on_quit(&mut self) -> anyhow::Result<()> {
+        self.page.flush(None)
     }
 
     fn after_present(&mut self) {

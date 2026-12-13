@@ -325,6 +325,9 @@ fn summaries_follow_the_settings() {
     assert!(needs_redraw, "the list sees the change");
     draw(&mut list, &t, screen);
     assert_eq!(list.summary(0), "Literata 10 pt · Halves tap zones · corner tap to bookmark off · KOReader check");
+    // Redrawing with unchanged inputs reuses the cached summaries.
+    draw(&mut list, &t, screen);
+    assert_eq!(list.summary(0), "Literata 10 pt · Halves tap zones · corner tap to bookmark off · KOReader check");
     assert_eq!(PageId::TapZones.summary(&store), "Halves · corner tap to bookmark off");
     let mark = zones.control("reading_mark");
     tap(&mut zones, &t, screen, mark);
@@ -350,6 +353,9 @@ fn summaries_follow_the_settings() {
         })
         .unwrap();
     assert_eq!(PageId::Text.summary(&store), "Bookerly · 12 pt");
+    // A draw after a setting changes invalidates the cached summaries.
+    draw(&mut list, &t, screen);
+    assert!(list.summary(0).starts_with("Bookerly 12 pt"), "{}", list.summary(0));
     assert_eq!(PageId::PageLayout.summary(&store), "Bottom bar");
     store.update_settings(|s| s.page_layout.top.on = true).unwrap();
     assert_eq!(PageId::PageLayout.summary(&store), "Top & bottom bars");
