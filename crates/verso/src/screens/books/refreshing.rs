@@ -436,7 +436,7 @@ impl Books {
     }
     /// Shown as a toast at the next tick.
     pub(super) fn navigation_failed(&mut self, e: anyhow::Error) {
-        self.navigation_error = Some(format!("{e:#}"));
+        self.navigation_error = Some((std::time::Instant::now(), format!("{e:#}")));
     }
     /// Flashes only the browsing grid (covering its previous and current bounds)
     /// so the top bar, tabs and other chrome stay steady. Rows of text in List

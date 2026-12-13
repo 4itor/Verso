@@ -604,8 +604,8 @@ impl Screen for Books {
     }
     fn deadline(&self) -> Option<std::time::Instant> {
         // A failed navigation write is reported at the next tick.
-        if self.navigation_error.is_some() {
-            return Some(std::time::Instant::now());
+        if let Some((at, _)) = &self.navigation_error {
+            return Some(*at);
         }
         if let Some(reader) = &self.reader {
             return reader.deadline();
@@ -623,7 +623,7 @@ impl Screen for Books {
         self.reader.as_mut().is_some_and(|r| r.on_idle(text))
     }
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        if let Some(error) = self.navigation_error.take() {
+        if let Some((_, error)) = self.navigation_error.take() {
             cx.toast(error, None);
         }
         if let Some(reader) = &mut self.reader {

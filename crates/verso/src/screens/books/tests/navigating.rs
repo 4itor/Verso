@@ -261,8 +261,10 @@ fn sort_save_avoids_prelayout_flushes_for_settings_and_toasts_on_error() -> anyh
             std::thread::yield_now();
             books.on_background(cx);
         }
-        assert!(books.deadline().is_some());
+        cx.now = std::time::Instant::now();
+        assert!(books.deadline().is_some_and(|at| at <= cx.now));
         books.on_tick(cx);
+        assert!(books.navigation_error.is_none());
         assert!(cx.toast.as_ref().unwrap().text.starts_with("Couldn't save the sort"));
         std::fs::remove_dir(&tmp).unwrap();
         books.flush_navigation();

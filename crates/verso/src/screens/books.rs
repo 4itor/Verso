@@ -286,7 +286,7 @@ pub struct Books {
     /// Sort or view changed since they were last sent to the writer; see `persist_navigation`.
     choices_unsaved: bool,
     navigation_writer: NavigationWriter,
-    navigation_error: Option<String>,
+    navigation_error: Option<(std::time::Instant, String)>,
     home_action: IconButton,
     back: IconButton,
     new_folder: IconButton,
