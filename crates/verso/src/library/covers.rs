@@ -655,14 +655,38 @@ fn raster(bytes: &[u8], width: u32, height: u32, frame: Frame) -> Result<RgbaIma
         Frame::Fill => {
             let (iw, ih) = (image.width(), image.height());
             let (cw, ch) = fill_crop(iw, ih, tw, th);
-            let cropped =
-                if (cw, ch) != (iw, ih) { image.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch) } else { image };
             let (fw, fh) = fill_size(cw, ch, tw, th);
-            cropped.thumbnail_exact(fw, fh)
+            thumbnail_part(&image, ((iw - cw) / 2, (ih - ch) / 2, cw, ch), (fw, fh))
         }
     };
     image.apply_orientation(orientation);
     Ok(image.to_rgba8())
+}
+/// `thumbnail_exact` of the `(x, y, w, h)` part of `image`, read in place
+/// instead of from a cropped copy of a full-size photo.
+fn thumbnail_part(image: &DynamicImage, (x, y, w, h): (u32, u32, u32, u32), (tw, th): (u32, u32)) -> DynamicImage {
+    use DynamicImage as D;
+    use image::GenericImageView;
+    macro_rules! in_place {
+        ($($variant:ident),*) => {
+            match image {
+                $(D::$variant(img) => D::$variant(image::imageops::thumbnail(&*img.view(x, y, w, h), tw, th)),)*
+                other => other.crop_imm(x, y, w, h).thumbnail_exact(tw, th),
+            }
+        };
+    }
+    in_place!(
+        ImageLuma8,
+        ImageLumaA8,
+        ImageRgb8,
+        ImageRgba8,
+        ImageLuma16,
+        ImageLumaA16,
+        ImageRgb16,
+        ImageRgba16,
+        ImageRgb32F,
+        ImageRgba32F
+    )
 }
 fn svg(bytes: &[u8], width: u32, height: u32, frame: Frame) -> Result<RgbaImage> {
     ensure!(bytes.len() as u64 <= epub::XML_LIMIT, "SVG cover too large");
@@ -1920,6 +1944,34 @@ mod tests {
         let remaining: Vec<_> = (0..9).filter(|&i| paths[i].exists()).collect();
         assert_eq!(remaining.len(), 8, "eight covers survive: {remaining:?}");
         assert!(paths[8].exists(), "the just-prepared cover is kept");
+        Ok(())
+    }
+
+    #[test]
+    fn raster_fill_equals_scaling_a_cropped_copy() -> Result<()> {
+        let rgba = RgbaImage::from_fn(97, 41, |x, y| image::Rgba([(x * 2) as u8, (y * 6) as u8, (x ^ y) as u8, 200]));
+        let wide = DynamicImage::ImageRgba8(rgba);
+        let tall = wide.rotate90();
+        for source in [&wide, &tall] {
+            for image in [
+                DynamicImage::ImageLuma8(source.to_luma8()),
+                DynamicImage::ImageLumaA8(source.to_luma_alpha8()),
+                DynamicImage::ImageRgb8(source.to_rgb8()),
+                source.clone(),
+                DynamicImage::ImageRgb16(source.to_rgb16()),
+            ] {
+                let mut png = Vec::new();
+                image.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)?;
+                for (w, h) in [(30, 40), (40, 30), (97, 41)] {
+                    let (iw, ih) = (image.width(), image.height());
+                    let (cw, ch) = fill_crop(iw, ih, w, h);
+                    let (fw, fh) = fill_size(cw, ch, w, h);
+                    let copy = image.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch).thumbnail_exact(fw, fh);
+                    let fill = raster(&png, w, h, Frame::Fill)?;
+                    assert!(fill == copy.to_rgba8(), "{:?} {iw}x{ih} into {w}x{h}", image.color());
+                }
+            }
+        }
         Ok(())
     }
 }

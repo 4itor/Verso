@@ -399,23 +399,23 @@ impl Background {
         }
     }
 
-    /// Prepares new sleep pictures and publishes the ready list, also before
-    /// each decode: an open book pauses this pass, and sleep while reading
-    /// needs the pictures already cached. Without `prepare` it only
-    /// publishes the cached ones, as at startup.
+    /// Prepares new sleep pictures and publishes the ready list, also during
+    /// the pass and when it is interrupted: an open book pauses this pass,
+    /// and sleep while reading needs the pictures already cached. Without
+    /// `prepare` it only publishes the cached ones, as at startup.
     fn sleep_pictures(&mut self, prepare: bool) {
         let (started, waited, prepared) = (Instant::now(), self.channel.waited.get(), self.sleep.prepared);
         let channel = &self.channel;
-        let cached = std::cell::Cell::new(0);
-        let interrupted = |ready: &sleep::Pictures| {
-            cached.set(ready.ready.len());
-            channel.sleep_pictures(ready.clone());
-            !prepare || channel.interrupted()
+        let mut cached = 0;
+        let interrupted = || !prepare || channel.interrupted();
+        let mut publish = |ready: sleep::Pictures| {
+            cached = ready.ready.len();
+            channel.sleep_pictures(ready);
         };
-        match self.sleep.pass(&self.store, &interrupted) {
+        match self.sleep.pass(&self.store, &interrupted, &mut publish) {
             sleep::Outcome::Off => {}
             sleep::Outcome::Interrupted if !prepare => {
-                log::info!("sleep pictures: {} cached at startup", cached.get());
+                log::info!("sleep pictures: {cached} cached at startup");
                 self.sleep_needed = true;
             }
             sleep::Outcome::Interrupted => self.sleep_needed = !self.channel.stopped(),
