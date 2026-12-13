@@ -2,7 +2,8 @@
 //! `text`, `page_view`, `saved_pdf_view`, `pdf_changed`, `leave_layout`,
 //! `apply_layout`; saving and applying text settings: `save_text_settings`,
 //! `changed`, `text_changed`, `contrast_changed`, `apply_contrast`,
-//! `send_contrast`, `contrast`, `relayout`, `flush_text_settings`, `sync_settings`.
+//! `send_contrast`, `draw_pages_again`, `contrast`, `hinting`, `relayout`,
+//! `flush_text_settings`, `sync_settings`.
 use super::*;
 
 impl Reader {
@@ -229,11 +230,6 @@ impl Reader {
         self.worker.send(Command::Contrast(self.contrast()));
         self.draw_pages_again();
     }
-    /// Pages are drawn in the saved hinting from now on, the one shown again.
-    fn send_hinting(&mut self) {
-        self.worker.send(Command::Hinting(self.settings.font_hinting));
-        self.draw_pages_again();
-    }
     fn draw_pages_again(&mut self) {
         // Every page cached or on its way has the old contrast or hinting.
         self.cache.reset(self.cache.generation);
@@ -365,6 +361,14 @@ impl Reader {
         if saved.progress_sync != self.settings.progress_sync {
             self.sync_config_changed(&saved.progress_sync);
         }
+        // The reader never edits hinting, so a pending text save doesn't hold
+        // it back. Sent before any layout or contrast below, so the page they
+        // ask for is drawn once, in the new mode.
+        let mut hinting_redraw = saved.font_hinting != self.settings.font_hinting && self.pdf.is_none();
+        self.settings.font_hinting = saved.font_hinting;
+        if hinting_redraw {
+            self.worker.send(Command::Hinting(self.settings.font_hinting));
+        }
         if !self.settings_save_pending {
             let mut needs_relayout = false;
             let mut contrast_only = false;
@@ -395,16 +399,15 @@ impl Reader {
                     needs_relayout = true;
                 }
             }
-            let hinting_changed = saved.font_hinting != self.settings.font_hinting;
-            self.settings.font_hinting = saved.font_hinting;
             if needs_relayout {
                 self.relayout();
             } else if contrast_only {
                 self.apply_contrast();
+                hinting_redraw = false;
             }
-            if hinting_changed && self.pdf.is_none() {
-                self.send_hinting();
-            }
+        }
+        if hinting_redraw {
+            self.draw_pages_again();
         }
         if self.settings.page_flash != saved.page_flash {
             self.settings.page_flash = saved.page_flash;

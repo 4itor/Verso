@@ -1397,25 +1397,19 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn text_shaping_defaults_to_light_and_round_trips() -> Result<()> {
+    fn text_shaping_and_font_hinting_default_and_round_trip() -> Result<()> {
         let mut settings: Settings = serde_json::from_str(r#"{"footer":true}"#)?;
         assert_eq!(settings.text_shaping, TextShaping::Light, "existing settings switch to light");
-        settings.text_shaping = TextShaping::FreeType;
-        let json = serde_json::to_string(&settings)?;
-        assert!(json.contains(r#""text_shaping":"freetype""#), "{json}");
-        assert_eq!(serde_json::from_str::<Settings>(&json)?.text_shaping, TextShaping::FreeType);
-        let full: Settings = serde_json::from_str(r#"{"text_shaping":"full"}"#)?;
-        assert_eq!(full.text_shaping, TextShaping::Full);
-        Ok(())
-    }
-    #[test]
-    fn font_hinting_defaults_to_automatic_and_round_trips() -> Result<()> {
-        let mut settings: Settings = serde_json::from_str(r#"{"text_shaping":"full"}"#)?;
         assert_eq!(settings.font_hinting, FontHinting::Automatic, "settings saved before it read as automatic");
+        settings.text_shaping = TextShaping::FreeType;
         settings.font_hinting = FontHinting::FontsOwn;
         let json = serde_json::to_string(&settings)?;
+        assert!(json.contains(r#""text_shaping":"freetype""#), "{json}");
         assert!(json.contains(r#""font_hinting":"fonts_own""#), "{json}");
-        assert_eq!(serde_json::from_str::<Settings>(&json)?.font_hinting, FontHinting::FontsOwn);
+        let back = serde_json::from_str::<Settings>(&json)?;
+        assert_eq!((back.text_shaping, back.font_hinting), (TextShaping::FreeType, FontHinting::FontsOwn));
+        let full: Settings = serde_json::from_str(r#"{"text_shaping":"full"}"#)?;
+        assert_eq!(full.text_shaping, TextShaping::Full);
         Ok(())
     }
     #[test]

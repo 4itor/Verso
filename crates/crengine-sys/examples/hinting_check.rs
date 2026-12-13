@@ -205,7 +205,7 @@ fn main() {
                 let bigger = Screen { px: s.px + 2, ..*s };
                 verso_cre_typography(doc, &typography(face, 400, &bigger));
                 let control = verso_cre_laid_out(doc);
-                let ok = laid_out == 0 && control == 1 && before == after && stayed;
+                let ok = laid_out == 0 && control == 1 && before == after && stayed && changed;
                 runs += 1;
                 failed += !ok as i32;
                 println!(

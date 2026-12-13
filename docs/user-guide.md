@@ -487,7 +487,7 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   letters use the hints the font carries, as its designer drew them, which
   some readers find sharper. Off, Verso adjusts letters to the pixel grid
   itself. It takes effect at once and never changes where lines and pages
-  break.
+  break. PDFs and comics are drawn as they are and don't change.
 - **Bookmark corner:** tapping the top-right corner adds or removes a bookmark
   on the page. You can turn this off in **Settings → Reading → Tap zones**.
 - **Reading mark:** long-press the left or right page margin beside a line to

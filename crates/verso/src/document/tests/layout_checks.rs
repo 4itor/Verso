@@ -309,7 +309,8 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     assert_eq!(full(until(&is_page)).0.2, contents);
 
     // Hinting draws the page again in the same layout, and holds for the next
-    // book (the engine's mode outlives a view).
+    // book (the engine's mode outlives a view; crengine-sys tests that a new
+    // view doesn't reset it).
     let turn = |generation| {
         worker.send(Command::Page { generation, number: 1, part: 0, dark: false, prefetch: false });
         match until(&is_page).as_slice() {
@@ -324,17 +325,14 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     let own = turn(11);
     assert!(own.pixels != automatic.pixels, "the font's own hinting draws differently");
     assert_eq!(own.position, automatic.position);
-    open(12, &book, &base, Position::default());
-    until(&is_page);
-    assert!(turn(12).pixels == own.pixels, "the next book opens in the chosen hinting");
     worker.send(Command::Hinting(FontHinting::Automatic));
-    assert!(turn(12).pixels == automatic.pixels, "and back");
+    assert!(turn(11).pixels == automatic.pixels, "and back");
     // Sent with no book open, it applies to the next one.
     worker.send(Command::Close);
     worker.send(Command::Hinting(FontHinting::FontsOwn));
-    open(13, &book, &base, Position::default());
+    open(12, &book, &base, Position::default());
     until(&is_page);
-    assert!(turn(13).pixels == own.pixels, "a mode sent between books applies to the next");
+    assert!(turn(12).pixels == own.pixels, "a mode sent between books applies to the next");
     worker.send(Command::Hinting(FontHinting::Automatic)); // the engine's mode is the process's
 }
 

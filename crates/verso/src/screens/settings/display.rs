@@ -1,6 +1,6 @@
 //! Settings → Display: orientation (the rotation picker, and Auto-rotate's
 //! four modes on Kindles with a motion sensor), the link to Full refresh, Page turn animation
-//! (on Kindles whose display can), and the Interface
+//! (on Kindles whose display can), Font's own hinting, and the Interface
 //! (font, Dark mode, Top Drawer) and Sleep screen pages.
 use crate::document::FontHinting;
 use crate::geom::{Point, Rect};

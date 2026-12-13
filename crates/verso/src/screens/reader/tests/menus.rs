@@ -358,14 +358,18 @@ fn hinting_saved_over_the_book_draws_the_page_again_without_a_layout() -> anyhow
     let mut settings = r.settings.clone();
     r.store.save_settings(&settings)?;
     while commands.try_recv().is_ok() {}
+    // Saved with a contrast change: both apply before the one page drawn.
     settings.font_hinting = crate::document::FontHinting::FontsOwn;
+    settings.typography.contrast += 1;
     r.store.save_settings(&settings)?;
     test_cx(&theme, |cx| r.on_background(cx));
     assert_eq!(r.settings.font_hinting, crate::document::FontHinting::FontsOwn);
     assert!(r.layout.due().is_none() && !r.layout.running(), "no layout");
     let sent: Vec<_> = commands.try_iter().collect();
-    assert!(sent.iter().any(|c| matches!(c, Command::Hinting(crate::document::FontHinting::FontsOwn))));
-    assert!(sent.iter().any(|c| matches!(c, Command::Page { .. })));
+    let hinting = sent.iter().position(|c| matches!(c, Command::Hinting(crate::document::FontHinting::FontsOwn)));
+    let pages: Vec<_> = sent.iter().enumerate().filter(|(_, c)| matches!(c, Command::Page { .. })).collect();
+    assert_eq!(pages.len(), 1, "one page drawn, in the new hinting and contrast");
+    assert!(hinting.is_some_and(|h| h < pages[0].0), "hinting is sent before the page");
     // The page shown was drawn in the old hinting: the one drawn again
     // replaces it and the screen redraws, though nothing else about it differs.
     let own = crate::document::FontHinting::FontsOwn;
@@ -373,6 +377,7 @@ fn hinting_saved_over_the_book_draws_the_page_again_without_a_layout() -> anyhow
     r.shown = Some(test_page(1, 3));
     let mut old = (*test_page(1, 4)).clone();
     old.generation = 1;
+    old.contrast = r.contrast();
     let (mut redraw, mut forced, mut toast) = (false, vec![], None);
     let mut receive = |r: &mut Reader, page: Arc<Page>, redraw: &mut bool| {
         let mut cx = EventCx {
@@ -395,9 +400,17 @@ fn hinting_saved_over_the_book_draws_the_page_again_without_a_layout() -> anyhow
     assert_eq!(r.shown.as_ref().unwrap().hinting, Default::default());
     let mut page = (*test_page(1, 3)).clone();
     page.hinting = own;
+    page.contrast = r.contrast();
     receive(&mut r, Arc::new(page), &mut redraw);
     assert_eq!(r.shown.as_ref().unwrap().hinting, own);
     assert!(redraw, "the page on screen is drawn again");
+    // The reader never edits hinting, so its pending text save doesn't hold it back.
+    r.settings_save_pending = true;
+    settings.font_hinting = crate::document::FontHinting::Automatic;
+    r.store.save_settings(&settings)?;
+    test_cx(&theme, |cx| r.on_background(cx));
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Hinting(crate::document::FontHinting::Automatic))));
+    r.settings_save_pending = false;
     let _ = std::fs::remove_dir_all(settings_path(&r).parent().unwrap());
     Ok(())
 }

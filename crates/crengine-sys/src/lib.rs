@@ -988,13 +988,17 @@ mod tests {
         }
     }
 
-    /// Puts the engine's shared hinting mode back, even when a test fails.
+    /// Puts the engine's shared hinting mode back, even when a test fails
+    /// (without asserting: it may run while a panic unwinds).
     struct AutohintAgain;
     impl Drop for AutohintAgain {
         fn drop(&mut self) {
             unsafe {
-                let doc = hinting_doc(Some(2));
-                verso_cre_free(doc);
+                let doc = verso_cre_new(758, 1024, 212);
+                if !doc.is_null() {
+                    verso_cre_set_hinting(doc, 2);
+                    verso_cre_free(doc);
+                }
             }
         }
     }
