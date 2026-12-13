@@ -573,6 +573,7 @@ impl Screen for Books {
             self.working
                 || !self.pending_marks.is_empty()
                 || !self.pending_deletes.is_empty()
+                || self.stats_reset.is_some()
                 || self.updates.checking()
                 || self.search.as_ref().is_some_and(|s| s.debounce_at.is_some()),
             Screen::busy,
@@ -680,6 +681,7 @@ impl Screen for Books {
         while let Some(result) = self.library.take_mark_finished() {
             self.apply_mark_finished(result, cx);
         }
+        self.apply_stats_reset(cx);
         while let Some(result) = self.library.take_delete() {
             self.apply_delete(result, cx);
         }
@@ -729,6 +731,7 @@ impl Screen for Books {
         while let Some(result) = self.library.take_mark_finished() {
             self.apply_mark_finished(result, cx);
         }
+        self.apply_stats_reset(cx);
         while let Some(result) = self.library.take_delete() {
             self.apply_delete(result, cx);
         }

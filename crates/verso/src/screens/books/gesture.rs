@@ -440,7 +440,12 @@ impl Books {
                 // A selection, a folder tree or a folder's books can be large:
                 // show progress first, then act in `run_pending_work` once
                 // that frame is on screen.
-                Some(true) if !matches!(confirm.target, ConfirmRequest::Item(Target::Book(_))) => {
+                Some(true)
+                    if !matches!(
+                        confirm.target,
+                        ConfirmRequest::Item(Target::Book(_)) | ConfirmRequest::ResetStats(_)
+                    ) =>
+                {
                     confirm.start_working()
                 }
                 Some(true) => {
@@ -463,7 +468,10 @@ impl Books {
             }
         } else if let Some(Overlay::Details(details)) = &mut self.overlay {
             let before = (details.sheet.is_pressed(), details.pager.visual_state());
-            if details.on_gesture(&g, cx) {
+            if let Some(id) = details.reset_tapped(&g) {
+                self.ask_reset_stats(id, cx);
+                cx.redraw();
+            } else if details.on_gesture(&g, cx) {
                 self.overlay = None;
                 cx.redraw();
             } else if (details.sheet.is_pressed(), details.pager.visual_state()) != before {

@@ -397,6 +397,9 @@ pub struct Books {
     /// Replies arrive in this order; stale or duplicate ones are ignored.
     mark_seq: u64,
     pending_marks: VecDeque<u64>,
+    /// A book's reading stats reset running on its thread, and the book.
+    stats_reset: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
+    stats_reset_book: String,
     /// Sequence for recursive counts and deletes, and the requests awaiting replies.
     delete_seq: u64,
     pending_deletes: VecDeque<u64>,
@@ -644,6 +647,8 @@ impl Books {
             warm_seq: 0,
             mark_seq: 0,
             pending_marks: VecDeque::new(),
+            stats_reset: None,
+            stats_reset_book: String::new(),
             delete_seq: 0,
             pending_deletes: VecDeque::new(),
             warm_touched: HashSet::new(),

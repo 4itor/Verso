@@ -84,6 +84,53 @@ fn book_actions_hide_inapplicable_removal_and_keep_delete_routing() -> anyhow::R
 }
 
 #[test]
+fn details_reset_asks_then_clears_the_books_stats_off_the_ui_thread() -> anyhow::Result<()> {
+    use crate::stats::store::{ReadingSession, Year};
+    let (store, _root) = collection_fixture("reset-stats")?;
+    let stats = crate::stats::BookStats { read_secs: 600, sessions: 1, ..Default::default() };
+    store.save_book("0", &BookState { finished: true, stats: Some(stats), ..Default::default() })?;
+    let year = crate::stats::store::dir(&store.root()).join("2026.json");
+    std::fs::create_dir_all(year.parent().unwrap())?;
+    let session = |id: u64, book: &str| ReadingSession {
+        id,
+        book_id: book.into(),
+        date: "2026-12-01".into(),
+        secs: 600,
+        ..Default::default()
+    };
+    let sessions = vec![session(1, "0"), session(2, "1")];
+    crate::store::atomic(&year, &Year { sessions, ..Default::default() })?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store.clone());
+    books.navigation.folder = Some("/books/Fiction/Nested".into());
+    books.refresh(&t);
+    with_cx(&t, screen, |cx| {
+        books.book_menu_chosen("0".into(), BookAction::Details, cx);
+        let reset = books.details().unwrap().reset.as_ref().unwrap().1.rect().center();
+        tap(&mut books, reset, cx);
+        let cancel = books.confirm().expect("asks first").cancel.rect().center();
+        tap(&mut books, cancel, cx);
+        assert!(books.confirm().is_none() && books.stats_reset.is_none(), "Cancel keeps everything");
+        books.book_menu_chosen("0".into(), BookAction::Details, cx);
+        tap(&mut books, reset, cx);
+        let accept = books.confirm().unwrap().delete.rect().center();
+        tap(&mut books, accept, cx);
+        assert!(books.overlay.is_none() && books.stats_reset.is_some(), "resets on a thread of its own");
+    });
+    let toasts = wait_while(&mut books, &t, screen, |b| b.stats_reset.is_some());
+    assert_eq!(toasts, ["Reading stats reset"]);
+    assert_eq!((store.book("0").stats, store.book("0").finished), (None, true));
+    assert_eq!(books.states["0"].stats, None, "the screen's cached state is read again");
+    let left: Year = serde_json::from_slice(&std::fs::read(&year)?)?;
+    assert_eq!(left.sessions.iter().map(|s| s.book_id.as_str()).collect::<Vec<_>>(), ["1"]);
+    // Without time recorded, Details has no Reset.
+    with_cx(&t, screen, |cx| books.book_menu_chosen("0".into(), BookAction::Details, cx));
+    assert!(books.details().unwrap().reset.is_none());
+    Ok(())
+}
+
+#[test]
 fn delete_asks_first_then_removes_file_state_index_and_cover() -> anyhow::Result<()> {
     let (store, root) = collection_fixture("delete")?;
     // The book lives in a library folder with its real stamp and a ready
