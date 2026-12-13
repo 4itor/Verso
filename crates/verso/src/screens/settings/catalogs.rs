@@ -1254,10 +1254,6 @@ impl Screen for CatalogPresetScreen {
         "Catalogue preset"
     }
 
-    fn fills_canvas(&self) -> bool {
-        true
-    }
-
     fn relayout_state(&self, state: &mut RelayoutState) {
         state.settings.push(SettingsScreen::CatalogPreset(self.id.clone()));
     }
@@ -1456,10 +1452,6 @@ impl CatalogFolderScreen {
 impl Screen for CatalogFolderScreen {
     fn name(&self) -> &'static str {
         PageId::CatalogFolder.log_name()
-    }
-
-    fn fills_canvas(&self) -> bool {
-        true
     }
 
     fn relayout_state(&self, state: &mut RelayoutState) {

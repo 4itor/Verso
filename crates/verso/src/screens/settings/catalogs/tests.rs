@@ -551,6 +551,9 @@ fn the_list_links_to_each_catalogue_and_adds_one() {
     let save_to = page.control("save_to");
     let (Action::Push(mut choice), _) = tap(&mut page, &t, SCREEN, save_to) else { panic!("Save books to") };
     assert_eq!(choice.name(), "Save books to");
+    // Both pickers draw only their controls over the app's cleared background.
+    let presets = CatalogPresetScreen::new(&t, SCREEN, env(&store), "home".into());
+    assert!(!choice.fills_canvas() && !presets.fills_canvas());
     draw(choice.as_mut(), &t, SCREEN);
     assert!(matches!(tap(choice.as_mut(), &t, SCREEN, back(&t)).0, Action::Pop));
 }
