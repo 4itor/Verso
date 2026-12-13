@@ -87,6 +87,7 @@ pub(super) fn render(
         }
     };
     let contrast = d.doc().contrast();
+    let hinting = d.cre().map_or_else(FontHinting::default, |c| c.hinting());
     let (geometry, painted) = match d.cre().filter(|_| !annotations.records().is_empty()) {
         None => (Vec::new(), Vec::new()),
         Some(d) => {
@@ -147,6 +148,7 @@ pub(super) fn render(
         part_at,
         annotation_revision: revision,
         contrast,
+        hinting,
         dark,
         painted,
         annotations: geometry,

@@ -1,8 +1,9 @@
 //! Staging an update or a module change: unpacking verified component
-//! archives into `update/staged/`, and `staged.json`, the record the launcher
-//! installs from. A module install or removal keeps the installed version, and
-//! a removal's plan only removes files. Everything here writes only inside the
-//! folders it is given; the installed files are never touched.
+//! archives, or files from a release zip, into `update/staged/`, and
+//! `staged.json`, the record the launcher installs from. A module install or
+//! removal keeps the installed version, and a removal's plan only removes
+//! files. Everything here writes only inside the folders it is given; the
+//! installed files are never touched.
 use crate::{Component, FORMAT, Installed, InstalledComponent, MODE_EXEC, MODE_FILE, Manifest, Version, is_safe_path};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -257,6 +258,16 @@ impl fmt::Display for StageError {
 
 impl std::error::Error for StageError {}
 
+impl StageError {
+    /// Prefixes a damage report with the component's id.
+    fn in_component(self, id: &str) -> Self {
+        match self {
+            StageError::Damaged(why) => StageError::Damaged(format!("{id}: {why}")),
+            other => other,
+        }
+    }
+}
+
 /// Unpacks `component`'s `.tar.gz` (already checked against the manifest's
 /// archive hash) into `dest`, which must not exist yet. Only regular files
 /// listed in the manifest are accepted, each exactly once with the listed
@@ -301,41 +312,113 @@ pub fn unpack(
             return Err(damaged(format!("{path:?} appears twice")));
         }
         let size = entry.header().entry_size().map_err(corrupt)?;
-        if size != file.size {
-            return Err(damaged(format!("{path:?} is {size} bytes, not {}", file.size)));
-        }
-        let target = dest.join(&file.path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(StageError::Io)?;
-            dirs.extend(parent.ancestors().take_while(|d| d.starts_with(dest)).map(Path::to_path_buf));
-        }
-        let mut out = OpenOptions::new().write(true).create_new(true).open(&target).map_err(StageError::Io)?;
-        let mut hasher = Sha256::new();
-        let mut copied = 0u64;
-        loop {
-            let n = entry.read(&mut buf).map_err(corrupt)?;
-            if n == 0 {
-                break;
-            }
-            if cancelled() {
-                return Err(StageError::Cancelled);
-            }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(StageError::Io)?;
-            copied += n as u64;
-        }
-        if copied != file.size {
-            return Err(damaged(format!("{path:?} is truncated")));
-        }
-        if crate::manifest::hex(&hasher.finalize()) != file.sha256 {
-            return Err(damaged(format!("{path:?} doesn't match its hash")));
-        }
-        let mode = if file.mode == MODE_EXEC { MODE_EXEC } else { MODE_FILE };
-        out.set_permissions(fs::Permissions::from_mode(mode)).map_err(StageError::Io)?;
-        out.sync_all().map_err(StageError::Io)?;
+        write_file(&mut entry, size, file, dest, &mut dirs, &mut buf, cancelled)
+            .map_err(|e| e.in_component(&component.id))?;
     }
     if let Some(missing) = component.files.iter().find(|f| !seen.contains(&f.path)) {
         return Err(damaged(format!("{:?} is missing", missing.path)));
+    }
+    for dir in &dirs {
+        sync_dir(dir).map_err(StageError::Io)?;
+    }
+    Ok(())
+}
+
+/// Writes one manifest file into `dest` from `entry`, which declares `size`
+/// bytes: the declared and the real size, the hash and the mode must match
+/// the listing. Reads at most one byte past the listing. Makes the file's
+/// folders (recorded in `dirs` to sync later) and syncs the file.
+fn write_file(
+    entry: &mut dyn Read,
+    size: u64,
+    file: &crate::FileEntry,
+    dest: &Path,
+    dirs: &mut BTreeSet<std::path::PathBuf>,
+    buf: &mut [u8],
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), StageError> {
+    let path = &file.path;
+    let bad = |why: String| StageError::Damaged(why);
+    if size != file.size {
+        return Err(bad(format!("{path:?} is {size} bytes, not {}", file.size)));
+    }
+    let target = dest.join(path);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(StageError::Io)?;
+        dirs.extend(parent.ancestors().take_while(|d| d.starts_with(dest)).map(Path::to_path_buf));
+    }
+    let mut out = OpenOptions::new().write(true).create_new(true).open(&target).map_err(StageError::Io)?;
+    let mut hasher = Sha256::new();
+    let mut copied = 0u64;
+    let mut entry = entry.take(file.size + 1);
+    loop {
+        let n = entry.read(buf).map_err(|e| bad(format!("{path:?} can't be read ({e})")))?;
+        if n == 0 {
+            break;
+        }
+        if cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(StageError::Io)?;
+        copied += n as u64;
+    }
+    if copied > file.size {
+        return Err(bad(format!("{path:?} is longer than its {} bytes", file.size)));
+    }
+    if copied != file.size {
+        return Err(bad(format!("{path:?} is truncated")));
+    }
+    if crate::manifest::hex(&hasher.finalize()) != file.sha256 {
+        return Err(bad(format!("{path:?} doesn't match its hash")));
+    }
+    let mode = if file.mode == MODE_EXEC { MODE_EXEC } else { MODE_FILE };
+    out.set_permissions(fs::Permissions::from_mode(mode)).map_err(StageError::Io)?;
+    out.sync_all().map_err(StageError::Io)
+}
+
+/// Unpacks `component` from a zip of the storage root (the first-install or
+/// offline update zip) into `dest`, which must not exist yet. Each manifest
+/// file is read from `<prefix><install>/<path>` (`prefix` is `""` on the
+/// Kindle and `".adds/"` on the Kobo) and follows the rules of [`unpack`]:
+/// listed size and hash, mode, sync, cancel. A listed file missing from the
+/// zip fails; other entries are ignored. `component` must come from a
+/// manifest checked with `verify_manifest`: the zip is untrusted and only its
+/// per-file sizes and hashes are checked. On an error `dest` may hold some
+/// files; the caller removes it.
+pub fn unpack_zip<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    prefix: &str,
+    component: &Component,
+    dest: &Path,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<(), StageError> {
+    let damaged = |why: String| StageError::Damaged(format!("{}: {why}", component.id));
+    fs::create_dir(dest).map_err(StageError::Io)?;
+    let mut dirs = BTreeSet::from([dest.to_path_buf()]);
+    let mut buf = vec![0; 64 * 1024];
+    for file in &component.files {
+        if cancelled() {
+            return Err(StageError::Cancelled);
+        }
+        let name = format!("{prefix}{}/{}", component.install, file.path);
+        // The parts, not the join: the manifest limits each to 255 bytes.
+        if !is_safe_path(&file.path) || !is_safe_path(&component.install) {
+            return Err(damaged(format!("unsafe path {name:?}")));
+        }
+        let mut entry = match zip.by_name(&name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => {
+                return Err(damaged(format!("{name:?} is missing from the zip")));
+            }
+            Err(e) => return Err(damaged(format!("{name:?} can't be read ({e})"))),
+        };
+        if !entry.is_file() || entry.unix_mode().is_some_and(|m| !matches!(m & 0o170000, 0 | 0o100000)) {
+            return Err(damaged(format!("{name:?} isn't a plain file")));
+        }
+        let size = entry.size();
+        write_file(&mut entry, size, file, dest, &mut dirs, &mut buf, cancelled)
+            .map_err(|e| e.in_component(&component.id))?;
     }
     for dir in &dirs {
         sync_dir(dir).map_err(StageError::Io)?;
@@ -513,6 +596,155 @@ mod tests {
             assert_eq!(names, ["staged"], "{what}");
             assert_eq!(fs::read_dir(dir.path().join("staged")).unwrap().count(), 1, "{what}");
         }
+    }
+
+    type ZipFiles = Vec<(String, Vec<u8>)>;
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> zip::ZipArchive<io::Cursor<Vec<u8>>> {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            w.start_file(*name, zip::write::SimpleFileOptions::default().unix_permissions(0o600)).unwrap();
+            w.write_all(data).unwrap();
+        }
+        zip::ZipArchive::new(io::Cursor::new(w.finish().unwrap().into_inner())).unwrap()
+    }
+
+    /// The `fonts()` files at `verso/fonts/…` under `prefix`.
+    fn font_entries(prefix: &str) -> ZipFiles {
+        [("A.ttf", vec![7; 100_000]), ("bin/tool", b"#!/bin/sh\n".to_vec()), ("licences/OFL.txt", b"SIL".to_vec())]
+            .map(|(p, d)| (format!("{prefix}verso/fonts/{p}"), d))
+            .into()
+    }
+
+    fn zip_with(entries: &ZipFiles) -> zip::ZipArchive<io::Cursor<Vec<u8>>> {
+        zip_of(&entries.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn unpacks_a_component_from_a_zip_under_its_prefix() {
+        for prefix in ["", ".adds/"] {
+            let mut entries = font_entries(prefix);
+            // Other components, the launcher and a lookalike folder are not ours.
+            entries.push((format!("{prefix}verso/bin/verso"), b"app".to_vec()));
+            entries.push((format!("{prefix}verso/fonts2/A.ttf"), b"x".to_vec()));
+            entries.push(("extensions/verso/menu.json".into(), b"{}".to_vec()));
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("fonts");
+            unpack_zip(&mut zip_with(&entries), prefix, &fonts(), &dest, &mut never()).unwrap();
+            assert_eq!(fs::read(dest.join("A.ttf")).unwrap(), [7; 100_000], "{prefix}");
+            assert_eq!(fs::read(dest.join("licences/OFL.txt")).unwrap(), b"SIL");
+            assert_eq!(mode(&dest.join("bin/tool")), 0o755, "the zip's own modes don't matter");
+            assert_eq!(mode(&dest.join("A.ttf")), 0o644);
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 3, "only listed files");
+            // A part under the limit stays valid when the prefix pushes the join over it.
+            let long = format!("{}/A.ttf", "d".repeat(240));
+            let mut deep = fonts();
+            deep.files = vec![entry(&long, b"x", MODE_FILE)];
+            let deep_entries: ZipFiles = [(format!("{prefix}verso/fonts/{long}"), b"x".to_vec())].into();
+            let deep_dest = dir.path().join("deep");
+            unpack_zip(&mut zip_with(&deep_entries), prefix, &deep, &deep_dest, &mut never()).unwrap();
+            // Without the prefix the files aren't there.
+            let other = dir.path().join("other");
+            let err = unpack_zip(&mut zip_with(&entries), "x/", &fonts(), &other, &mut never()).unwrap_err();
+            assert!(matches!(&err, StageError::Damaged(why) if why.contains("is missing")), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_zip_that_differs_from_the_manifest() {
+        let edit = |f: &dyn Fn(&mut ZipFiles)| {
+            let mut e = font_entries("");
+            f(&mut e);
+            e
+        };
+        let cases: Vec<(&str, ZipFiles, &str)> = vec![
+            ("missing", edit(&|e| drop(e.remove(1))), "\"verso/fonts/bin/tool\" is missing"),
+            ("longer", edit(&|e| e[0].1.push(7)), "is 100001 bytes"),
+            (
+                "shorter",
+                edit(&|e| {
+                    e[0].1.pop();
+                }),
+                "is 99999 bytes",
+            ),
+            ("wrong content", edit(&|e| e[0].1[500] = 8), "doesn't match its hash"),
+        ];
+        for (what, entries, expect) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            match unpack_zip(&mut zip_with(&entries), "", &fonts(), &dir.path().join("fonts"), &mut never()) {
+                Err(StageError::Damaged(why)) => assert!(why.contains(expect), "{what}: {why}"),
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn zip_entry_lying_about_its_size_is_cut_off() {
+        // Real data twice the listing, with both size fields patched to the listing.
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+        w.start_file("verso/fonts/A.ttf", opts).unwrap();
+        w.write_all(&[7; 200_000]).unwrap();
+        let mut bytes = w.finish().unwrap().into_inner();
+        let (real, listed) = (200_000u32.to_le_bytes(), 100_000u32.to_le_bytes());
+        let at: Vec<usize> = (0..bytes.len() - 4).filter(|&i| bytes[i..i + 4] == real).collect();
+        assert_eq!(at.len(), 2, "local header and central directory");
+        for i in at {
+            bytes[i..i + 4].copy_from_slice(&listed);
+        }
+        let one = component(vec![entry("A.ttf", &[7; 100_000], MODE_FILE)]);
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("fonts");
+        let r = unpack_zip(&mut zip, "", &one, &dest, &mut never());
+        assert!(matches!(r, Err(StageError::Damaged(_))), "{r:?}");
+        assert!(fs::metadata(dest.join("A.ttf")).unwrap().len() <= 100_001);
+    }
+
+    #[test]
+    fn zip_refuses_what_unpack_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let damaged = |r: Result<(), StageError>, what: &str, expect: &str| match r {
+            Err(StageError::Damaged(why)) => assert!(why.contains(expect), "{what}: {why}"),
+            other => panic!("{what}: {other:?}"),
+        };
+        // A symlink whose target text happens to match the listing.
+        let link = component(vec![entry("A.ttf", b"/etc/passwd", MODE_FILE)]);
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        w.add_symlink("verso/fonts/A.ttf", "/etc/passwd", zip::write::SimpleFileOptions::default()).unwrap();
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(w.finish().unwrap().into_inner())).unwrap();
+        damaged(
+            unpack_zip(&mut zip, "", &link, &dir.path().join("link"), &mut never()),
+            "symlink",
+            "isn't a plain file",
+        );
+        // An install folder that climbs out of the zip's root.
+        let mut escape = fonts();
+        escape.install = "../x".into();
+        let entries: ZipFiles =
+            font_entries("").into_iter().map(|(n, d)| (n.replace("verso/fonts", "../x"), d)).collect();
+        let r = unpack_zip(&mut zip_with(&entries), "", &escape, &dir.path().join("escape"), &mut never());
+        damaged(r, "unsafe install", "unsafe path");
+        // A destination that exists.
+        let there = dir.path().join("there");
+        fs::create_dir(&there).unwrap();
+        let r = unpack_zip(&mut zip_with(&font_entries("")), "", &fonts(), &there, &mut never());
+        assert!(matches!(r, Err(StageError::Io(_))), "{r:?}");
+    }
+
+    #[test]
+    fn zip_cancels_between_files() {
+        // Empty files are never read, so only the check between files can stop this.
+        let empties = component(vec![entry("a", b"", MODE_FILE), entry("b", b"", MODE_FILE)]);
+        let entries: ZipFiles = ["a", "b"].map(|p| (format!("verso/fonts/{p}"), Vec::new())).into();
+        let dir = tempfile::tempdir().unwrap();
+        let mut asked = 0;
+        let mut cancel = || {
+            asked += 1;
+            asked >= 2
+        };
+        let r = unpack_zip(&mut zip_with(&entries), "", &empties, &dir.path().join("fonts"), &mut cancel);
+        assert!(matches!(r, Err(StageError::Cancelled)), "{r:?}");
     }
 
     #[test]

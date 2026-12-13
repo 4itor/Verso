@@ -1,6 +1,6 @@
 //! `Document` on top of crengine (via crengine-sys).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -15,9 +15,9 @@ use crengine_sys as sys;
 const MARKDOWN_CSS: &str = include_str!("markdown.css");
 
 use super::{
-    Alignment, Document, FontFace, Layout, Link, Metadata, Note, Opening, PageInfo, PageList, PageMap, PageMapEntry,
-    Paragraphs, Paths, Position, SearchBatch, SearchHit, SearchStatus, Selection, SelectionQuery, TextRange,
-    TextShaping, TocEntry, Typography, ViewerImage, ViewerPixels,
+    Alignment, Document, FontFace, FontHinting, Layout, Link, Metadata, Note, Opening, PageInfo, PageList, PageMap,
+    PageMapEntry, Paragraphs, Paths, Position, SearchBatch, SearchHit, SearchStatus, Selection, SelectionQuery,
+    TextRange, TextShaping, TocEntry, Typography, ViewerImage, ViewerPixels,
 };
 use crate::geom::Rect;
 use crate::gfx::ColorMode;
@@ -183,6 +183,17 @@ pub struct CreEngine {
     faces: Vec<FontFace>,
     available_faces: HashSet<String>,
     fallback: RefCell<String>,
+    /// What every book opens in. The engine's mode is shared by all views, so
+    /// it outlives a book; this is for the next one.
+    hinting: Cell<FontHinting>,
+}
+
+/// crengine's hinting mode: 2 is FreeType's autohinter, 1 the font's own.
+fn hinting_mode(hinting: FontHinting) -> c_int {
+    match hinting {
+        FontHinting::Automatic => 2,
+        FontHinting::FontsOwn => 1,
+    }
 }
 
 /// Pipe-separated fallback faces for `language`, keeping only faces registered
@@ -254,6 +265,11 @@ pub(crate) fn fallback_faces_for(available: &HashSet<String>, language: &str) ->
 }
 
 impl CreEngine {
+    /// The mode books open in from now on.
+    pub fn set_hinting(&self, hinting: FontHinting) {
+        self.hinting.set(hinting);
+    }
+
     pub fn new(paths: Paths, dpi: u32) -> Result<Self> {
         let free = paths.cache.as_deref().and_then(|dir| {
             let _ = std::fs::create_dir_all(dir);
@@ -285,7 +301,14 @@ impl CreEngine {
         }
         let faces = list_fonts();
         let available_faces = faces.iter().map(|f| f.name.clone()).collect();
-        let engine = Self { paths, dpi, faces, available_faces, fallback: RefCell::new(String::new()) };
+        let engine = Self {
+            paths,
+            dpi,
+            faces,
+            available_faces,
+            fallback: RefCell::new(String::new()),
+            hinting: Cell::default(),
+        };
         engine.apply_fallback("");
         log::info!(
             "crengine ready: {fonts} fonts registered ({listed} from the font list) in {:?}, total {:?}, \
@@ -391,6 +414,7 @@ impl CreEngine {
             counted: false,
             contrast: 0,
             metadata: None,
+            hinting: self.hinting.get(),
         };
         // FB2 needs its own sheet: epub.css imports html5.css, which hides
         // `title` and `style` (FB2 headings and inline text). fb2.css also
@@ -418,6 +442,7 @@ impl CreEngine {
                     TextShaping::Full => 3,
                 },
             );
+            sys::verso_cre_set_hinting(raw, hinting_mode(self.hinting.get()));
             sys::verso_cre_set_hanging_punctuation(raw, layout.hanging_punctuation as c_int);
             sys::verso_cre_set_font_face(raw, face.as_ptr());
             sys::verso_cre_set_font_size(raw, layout.font_size as c_int);
@@ -503,6 +528,8 @@ pub struct CreDocument {
     contrast: i32,
     /// The title, authors and language, read once after the load.
     metadata: Option<Metadata>,
+    /// The hinting it draws in.
+    hinting: FontHinting,
 }
 
 impl CreDocument {
@@ -579,8 +606,17 @@ impl CreDocument {
         (unsafe { sys::verso_cre_partial_active(self.raw) }) == 1
     }
 
-    /// Applies text settings in partial mode: the next draw lays out the
-    /// section it shows, at the anchor.
+    /// Draws in this mode from now on: no new layout, so the page is drawn
+    /// again (see `verso_cre_set_hinting`).
+    pub fn set_hinting(&mut self, hinting: FontHinting) {
+        unsafe { sys::verso_cre_set_hinting(self.raw, hinting_mode(hinting)) }
+        self.hinting = hinting;
+    }
+
+    pub fn hinting(&self) -> FontHinting {
+        self.hinting
+    }
+
     pub fn set_shaping(&mut self, shaping: TextShaping) {
         unsafe {
             sys::verso_cre_set_shaping(
@@ -594,6 +630,8 @@ impl CreDocument {
         }
     }
 
+    /// Applies text settings in partial mode: the next draw lays out the
+    /// section it shows, at the anchor.
     pub fn set_typography_partial(&mut self, t: &Typography, dpi: u32, layout: &PageLayout) -> Result<()> {
         let (wall, cpu) = (Instant::now(), crate::perf::thread_cpu());
         let rc =

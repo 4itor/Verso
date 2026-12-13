@@ -313,6 +313,33 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     let replies = until(&is_page);
     assert!(matches!(replies.first(), Some(Reply::Opened { toc, .. }) if std::sync::Arc::ptr_eq(toc, &first)));
     assert_eq!(full(replies).0.2, contents);
+
+    // Hinting draws the page again in the same layout, and holds for the next
+    // book (the engine's mode outlives a view; crengine-sys tests that a new
+    // view doesn't reset it).
+    let turn = |generation| {
+        worker.send(Command::Page { generation, number: 1, part: 0, dark: false, prefetch: false });
+        match until(&is_page).as_slice() {
+            [Reply::Page(p)] => p.clone(),
+            other => panic!("{} replies, not one page", other.len()),
+        }
+    };
+    open(11, &book, &base, Position::default());
+    until(&is_page);
+    let automatic = turn(11);
+    worker.send(Command::Hinting(FontHinting::FontsOwn));
+    let own = turn(11);
+    assert!(own.pixels != automatic.pixels, "the font's own hinting draws differently");
+    assert_eq!(own.position, automatic.position);
+    worker.send(Command::Hinting(FontHinting::Automatic));
+    assert!(turn(11).pixels == automatic.pixels, "and back");
+    // Sent with no book open, it applies to the next one.
+    worker.send(Command::Close);
+    worker.send(Command::Hinting(FontHinting::FontsOwn));
+    open(12, &book, &base, Position::default());
+    until(&is_page);
+    assert!(turn(12).pixels == own.pixels, "a mode sent between books applies to the next");
+    worker.send(Command::Hinting(FontHinting::Automatic)); // the engine's mode is the process's
 }
 
 /// Trying text settings in partial layout ends where a clean full layout

@@ -63,7 +63,8 @@ impl Job {
 
 /// Identifies the layout settings crengine caches a book for. A book laid out
 /// at another key is laid out again when opened. Contrast and hanging
-/// punctuation only redraw, so they aren't part of it. The font hash is:
+/// punctuation, and the font hinting mode, only redraw, so they aren't part
+/// of it. The font hash is:
 /// adding or removing a font file (a font pack) changes crengine's cache key
 /// for every book, though no setting changed. So is `language`, the one the
 /// book is opened with: crengine's main language for a book that declares

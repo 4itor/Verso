@@ -49,7 +49,6 @@ use crate::ui::widgets::{
     BusyDots, Button, ButtonKind, Grid, GridEvent, IconButton, Keyboard, KeyboardLayout, MenuEvent, Pager, PagerEvent,
     PopupMenu, Segmented, Sheet, Slider, SliderEvent, TextField,
 };
-use crate::update::Job;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -419,8 +418,8 @@ pub struct Books {
     updates: Arc<crate::update::Updates>,
     /// `Updates::revision` when the notice and dot were last taken.
     update_revision: u64,
-    /// The update Home's notice offers.
-    notice: Option<Offer>,
+    /// The update Home's notice offers, and the file it comes from, if any.
+    notice: Option<(Offer, Option<Arc<crate::update::FileOffer>>)>,
     /// An update is available, even if skipped or postponed.
     update_dot: bool,
     /// Unseen crash report from the previous run, shown in Home's notice spot.
@@ -678,7 +677,7 @@ impl Books {
             reader_path: None,
             generation: 0,
             engine_error: None,
-            notice: update_status.notice().cloned(),
+            notice: update_status.notice_with_file().map(|(offer, file)| (offer.clone(), file)),
             update_dot: update_status.update().is_some(),
             update_revision: update_status.revision,
             updates,

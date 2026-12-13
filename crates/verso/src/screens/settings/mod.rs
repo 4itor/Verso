@@ -481,7 +481,7 @@ impl PageId {
             Self::Library => page!(library::LibraryPage::new(env.clone())),
             Self::Lookup => page!(lookup::LookupPage::new(env.clone())),
             Self::Wifi => page!(wifi::WifiPage::new(env.clone()).opened()),
-            Self::Updates => page!(updates::UpdatesPage::new(env.clone())),
+            Self::Updates => page!(updates::UpdatesPage::new(env.clone()).opened()),
             Self::Help => page!(help::HelpPage::new(env.clone())),
             Self::Advanced => page!(advanced::AdvancedPage::new(store)),
             Self::DarkMode => page!(dark_mode::DarkModePage::new(store)),

@@ -121,7 +121,7 @@ z-order (bottom to top): active `Screen` → `TopDrawer` → queued startup
 | `verso-wifi` / `verso-wifi-bt` | `wifi::Keeper` (one, in `Store`) | **Sole owner of Wi-Fi switches.** Features take a `Hold` (workers may block in `wait_connected`); screens only read `Status`. `-bt` brings Bluetooth back after an off. In Automatic mode it also notes the launch state for `verso.sh` to restore. Rules: `platform/wifi/keeper.rs`. |
 | `verso-net` | `App` (`DrawerWorker`, `Arc`, lazy; shared by the Top Drawer and Settings → Wi-Fi & transfer) | Reads Wi-Fi, Bluetooth and SSH state and runs SSH start/stop off the UI thread. Each Bluetooth switch gets a one-shot `verso-bluetooth` thread, as it can take tens of seconds. |
 | `transfer` / `web-*` | `transfer::Session` | Active only while Wi-Fi transfer is open: HTTP server (≤12 connection threads, ≤6 per client address), firewall port 80, `verso-mdns`, 10-minute idle stop, 60 s sleep-timeout refresh. |
-| `update-check` / `update-wake` / `update-download` | `update::Updates` | One-shot HTTPS manifest check (`ureq` + `rustls`; with Automatic Wi-Fi off, a check due after a wake waits up to 2 min for Wi-Fi), archive download, hash/signature check and staging; module installs and removals. |
+| `update-check` / `update-wake` / `update-download` / `update-files` | `update::Updates` | One-shot HTTPS manifest check (`ureq` + `rustls`; with Automatic Wi-Fi off, a check due after a wake waits up to 2 min for Wi-Fi), archive download, hash/signature check and staging; module installs and removals; `update-files` scans the drive for update files (§5). |
 | `online-lookup` | `online::Service` | Wikipedia and translation (Google `gtx` or optional DeepL Free/Pro API) requests: at most 3 short-lived threads, each checking Wi-Fi (in Automatic mode, holding it and waiting) before opening a socket; blocking calls can't be aborted, so each tab's `online::Worker` drops obsolete replies by request ID. |
 | `lipc-wait-event` ×2 | `Kindle::power` / `Kindle::_hal` (children of threads `verso-power` / `verso-hal`) | Stream `com.lab126.powerd` events and `com.lab126.hal` USB events (`PR_SET_PDEATHSIG(SIGTERM)`). The powerd one exiting emits `Event::Quit` so Verso returns cleanly via the launcher; the hal one exiting falls back to powerd for cables. |
 | `verso-remotes` / `verso-remote-port` | `platform::kindle` | Page-turner remotes: opens the ones that appear in `/dev/input` (inotify) and hands them to the UI thread; answers page turns on 127.0.0.1:8323. |
@@ -225,7 +225,7 @@ against the previous frame in **16×16 tiles**:
 | --- | --- | --- | --- | --- | --- | --- |
 | `Fast` | Press feedback, slider drags, selection | `WFM_DU` | `WFM_DU` | `WFM_DUNM` (MTK) / `WFM_DU` (i.MX) | `WFM_DUNM` / `WFM_DU` | No |
 | `Ui` | Menus, chrome, `fast_debt` cleanup, wake strip | `WFM_GL16` (MTK) / `WFM_GC16` (i.MX) | `WFM_GL16` | `WFM_GLKW16` | `WFM_GLKW16` | No |
-| `Page` | Reading page turns | `WFM_REAGL` | `WFM_GLRC16` | `WFM_GLKW16` | `WFM_GLRCK16` | No |
+| `Page` | Reading page turns | `WFM_REAGL` | `WFM_GLRC16` | `WFM_GLKW16` | `WFM_GLRCK16` | No (i.MX light `REAGL` is a full update that doesn't flash) |
 | `Clean` | Pictures only: image pages and covers (Tiles grid paging, Home/Library, sort and view, scans, moves, selection results; List uses `Ui`) | `WFM_GC16` | `WFM_GCC16` | `WFM_GCK16` | `WFM_GCCK16` | Light; dark per `dark_pictures` |
 | `Full` | Light chapter starts, periodic flash, wake, first frame, sleep cover, dark mode switches, layout changes, drawer Refresh, drawer close (its area only) | `WFM_GC16` | `WFM_GCC16` | `WFM_GCK16` | `WFM_GCCK16` | Yes |
 
@@ -315,10 +315,11 @@ pictures are in `sleep/`; prepared copies and the last shown are in
   once installed. A release changing only absent modules is not an update.
   `licenses` (`verso/licenses/`) is required, so OTA installs carry the
   third-party texts.
-- **Installing a module** needs a device up to date with the newest manifest,
-  the only release whose archives exist (`check::installable_module`).
-  `state.json` keeps the manifest's module list for the Downloads screen.
-  Hints elsewhere (font list, Dictionaries, lookup) offer only what
+- **Installing a module** online needs a device up to date with the newest
+  manifest, the only release whose archives exist (`check::installable_module`).
+  Downloads' rows come from the installed release's kept manifest unless a
+  newer release is known, else from `state.json`. Hints elsewhere (font list,
+  Dictionaries, lookup) read only `state.json` and offer only what
   `Updates::offers` returns: Install in Downloads, under a launcher that installs.
 - **Module changes go through the launcher** like updates (a staged plan, trial
   start, rollback), because fonts register at engine start and word-form packs
@@ -327,6 +328,15 @@ pictures are in `sleep/`; prepared copies and the last shown are in
 - **Font modules** install to `verso/fonts/<pack>/` (the only font subfolders
   scanned). They change crengine's font hash, so each book lays out again;
   the hash is part of the pre-layout key, so idle pre-layout redoes them.
+- **Updating from files:** release zips embed the signed manifest and
+  `.minisig` under `files::RELEASE_DIR` (`verso-release embed-signature`;
+  `verify` requires it). The `update-files` worker scans `Paths::drops`,
+  reading only a bounded zip directory before `verify_manifest`; its offers
+  live in memory (`Status::file`) and its jobs never use Wi-Fi. Every staging
+  keeps the verified manifest in `release/<version>/` (Downloads' kept rows).
+  `from-files.json` names the files used; they are deleted only once
+  `installed.json` carries the staged hashes, while idle (`start` refuses
+  while settling). Nothing from a file is written to `state.json`.
 
 ### Dictionary catalog and installer (`verso-update`, `dictionary/downloads.rs`, `verso-dict`)
 

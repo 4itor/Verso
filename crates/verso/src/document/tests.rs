@@ -699,9 +699,15 @@ fn write_ncx_epub(path: &std::path::Path, sections: &[String], ncx: &str) {
 }
 
 #[test]
-fn size_steps_by_two_above_24_pt() {
+fn size_and_contrast_step_coarser_past_their_fine_range() {
     let s = Typography::SIZE;
     let up: Vec<_> = std::iter::successors(Some(22), |&v| Some(s.next(v, true)).filter(|&n| n != v)).collect();
     assert_eq!(up, [22, 23, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48]);
     assert_eq!((s.next(26, false), s.next(24, false), s.next(6, false)), (24, 23, 6));
+    let c = Typography::CONTRAST;
+    let up: Vec<_> = std::iter::successors(Some(14), |&v| Some(c.next(v, true)).filter(|&n| n != v)).collect();
+    assert_eq!(up, [14, 15, 16, 22, 28, 34]);
+    let down: Vec<_> =
+        std::iter::successors(Some(34), |&v| Some(c.next(v, false)).filter(|&n| n != v)).take(6).collect();
+    assert_eq!(down, [34, 28, 22, 16, 15, 14]);
 }

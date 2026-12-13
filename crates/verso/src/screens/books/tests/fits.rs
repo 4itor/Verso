@@ -251,7 +251,7 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
         let landscape = w > h;
         let mut books =
             Books::with_library(&t, screen, Rc::new(Worker::stub()), store.clone(), Some(LibraryWorker::stub()));
-        books.notice = Some(offer.clone());
+        books.notice = Some((offer.clone(), None));
 
         // The top bar: no overlaps, gaps before Wi-Fi and Exit, inside the screen.
         assert!(books.title_rect.right() <= books.battery_rect.x, "{w}x{h}");
@@ -309,6 +309,19 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
             assert!(books.home_view.divider_y.is_some(), "{w}x{h}");
             assert!(books.home_view.continue_rect.bottom() < books.header.y, "{w}x{h}: Continue above Recent");
             assert_eq!(books.books.len(), 4, "{w}x{h}: 4 recent books in portrait");
+        }
+        // The update notice's message, from a file too, fits beside its action (as `draw_notice_bar` lays it out).
+        let r = books.home_view.notice_rect;
+        let tight = r.w < t.mm(60.0);
+        let (style, act) = if tight { (t.small, t.small.weight(Weight::SemiBold)) } else { (t.body, t.button) };
+        let action_w = text.width("Update", act).ceil() as i32;
+        let gap = t.mm(if tight { 1.5 } else { 3.0 });
+        let room = r.w - 2 * t.mm(if tight { 2.0 } else { 3.0 }) - t.icon_small - t.mm(1.0) - action_w - gap;
+        for &l10n in crate::i18n::locales() {
+            for key in ["home-update-available", "home-update-from-file"] {
+                let message = l10n.fmt(key, &[("version", "0.10.12".into())]);
+                assert!(text.width(&message, style) <= room as f32, "{w}x{h}: {message}");
+            }
         }
         let mut canvas = crate::gfx::Canvas::new(w as u32, h as u32);
         books.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut Vec::new()));

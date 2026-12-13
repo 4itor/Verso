@@ -29,7 +29,7 @@
 //! layout where the book allows it; the next full layout ends it, and any other
 //! command for that layout gets that full layout first. A prefetched page
 //! yields to a turn queued behind it (dropped; the reader asks again) and
-//! to a `Close`, `Layout`, `Contrast`, `Hide`, `Position` or `Panel` (a
+//! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Hide`, `Position` or `Panel` (a
 //! long-press's panel query) waiting behind the prefetches, and to what
 //! answers about the shown page: `Select`, `Link`, `Image`, `Opening` and
 //! the start of a `Search` (see `schedule`). A `Position` drops the
@@ -48,8 +48,8 @@ mod render;
 use super::pdf::{self, PdfDocument, PdfView};
 use super::prelayout::{self, Job, Runner};
 use super::{
-    CreDocument, CreEngine, Document, FontFace, Layout, Link, Metadata, Opening, PageMap, Paths, Position, SearchBatch,
-    SearchStatus, Selection, SelectionQuery, TextLine, TextShaping, TocEntry, Typography, ViewerImage,
+    CreDocument, CreEngine, Document, FontFace, FontHinting, Layout, Link, Metadata, Opening, PageMap, Paths, Position,
+    SearchBatch, SearchStatus, Selection, SelectionQuery, TextLine, TextShaping, TocEntry, Typography, ViewerImage,
 };
 use crate::annotations::{Annotation, Color as MarkColor, Kind, Style};
 use crate::geom::{Point, Rect};
@@ -203,6 +203,9 @@ pub enum Command {
     /// Draws the following pages at this `Typography::contrast`, in the
     /// same layout and generation.
     Contrast(i32),
+    /// Draws the following pages in this hinting, and opens books in it. Like
+    /// `Contrast`: the layout stays, so the reader draws its pages again.
+    Hinting(FontHinting),
     /// Replies with `Jumped` carrying `jump`, whatever page holds the position.
     Position {
         generation: u64,
@@ -826,6 +829,12 @@ impl EngineLoop {
                     d.doc().set_contrast(contrast);
                 }
             }
+            Command::Hinting(hinting) => {
+                self.engine.set_hinting(hinting);
+                if let Some(d) = self.doc.as_mut().and_then(Book::cre) {
+                    d.set_hinting(hinting);
+                }
+            }
             Command::CancelSearch => self.search = None,
             Command::Link(request) => {
                 if request.generation == self.generation
@@ -1315,6 +1324,7 @@ fn schedule(
                 Command::Close
                     | Command::Layout { .. }
                     | Command::Contrast(_)
+                    | Command::Hinting(_)
                     | Command::Hide { .. }
                     | Command::Position { .. }
                     | Command::Panel(_)

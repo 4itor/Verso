@@ -6,11 +6,13 @@ use super::*;
 /// Downloads and verifies the manifest: the signature is checked over the
 /// raw bytes before anything parses them. `cancelled` is asked between the
 /// two files; when it says yes, the error is for the caller to replace.
+/// Returns the manifest with the bytes and signature it was verified from,
+/// which a download keeps with its staged update.
 pub fn fetch_release(
     source: &Source,
     timeouts: Timeouts,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Manifest, CheckError> {
+) -> Result<(Manifest, Vec<u8>, String), CheckError> {
     let client = Client::new(timeouts.connect, timeouts.total, source.https_only());
     let manifest = client.get(&source.url, MAX_MANIFEST_BYTES as u64)?;
     if cancelled() {
@@ -20,8 +22,9 @@ pub fn fetch_release(
     let signature =
         String::from_utf8(signature).map_err(|_| CheckError::Release(verso_update::Error::BadSignatureFile))?;
     let keys: Vec<&str> = source.keys.iter().map(String::as_str).collect();
-    verso_update::verify_manifest(&manifest, &signature, &keys, crate::platform::release_platform())
-        .map_err(CheckError::Release)
+    let verified = verso_update::verify_manifest(&manifest, &signature, &keys, crate::platform::release_platform())
+        .map_err(CheckError::Release)?;
+    Ok((verified, manifest, signature))
 }
 
 impl Updates {
@@ -202,7 +205,7 @@ impl Updates {
                 inner.checking = true;
                 self.bump();
             }
-            let manifest = fetch_release(&self.source, self.timeouts, &|| false)?;
+            let (manifest, ..) = fetch_release(&self.source, self.timeouts, &|| false)?;
             let inner = self.lock();
             let installed = inner.installed.as_ref().and_then(Option::as_ref);
             let outcome = check::evaluate(&manifest, installed, &self.app, inner.state.newest_seen.as_ref())

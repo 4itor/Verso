@@ -129,6 +129,7 @@ fn grayscale_pages_restore_after_menus_usb_and_wake_with_or_without_bars() {
                 part_at: None,
                 annotation_revision: 0,
                 contrast: 0,
+                hinting: Default::default(),
                 dark: false,
                 annotations: vec![],
                 painted: vec![],
@@ -234,6 +235,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
             part_at: None,
             annotation_revision: 0,
             contrast: 0,
+            hinting: Default::default(),
             dark: false,
             annotations: vec![],
             painted: vec![],
@@ -929,7 +931,7 @@ fn overlay_moves_redraw_only_when_pressed_state_changes() {
         hash: String::new(),
         install: "verso/fonts/serif".into(),
     };
-    r.overlay = Overlay::Install(Box::new(ModuleSheet::new(&theme, r.screen, module, false, L10n::default())));
+    r.overlay = Overlay::Install(Box::new(ModuleSheet::new(&theme, r.screen, module, false, None, L10n::default())));
     check(&mut r, close_p, "Install");
 
     let (mut r, _) = test_reader("overlay-move-remove");

@@ -483,6 +483,11 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   and the periodic full refresh, don't animate. In dark mode, some Kindles play
   the animation and others, such as the Paperwhite 6, turn the page without
   it. The Colorsoft never animates dark pages.
+- **Font’s own hinting** (**Settings → Display**, off by default): when on,
+  letters use the hints the font carries, as its designer drew them, which
+  some readers find sharper. Off, Verso adjusts letters to the pixel grid
+  itself. It takes effect at once and never changes where lines and pages
+  break. PDFs and comics are drawn as they are and don't change.
 - **Bookmark corner:** tapping the top-right corner adds or removes a bookmark
   on the page. You can turn this off in **Settings → Reading → Tap zones**.
 - **Reading mark:** long-press the left or right page margin beside a line to
@@ -714,7 +719,8 @@ books reopen instantly.
       the chosen weight is drawn thicker or thinner.
     - **Line spacing:** 90 to 200%.
     - **Contrast:** makes the letters darker or lighter, without laying the
-      book out again.
+      book out again. It goes from `−5` to `+34`. Above `+16`, each tap changes
+      it by 6.
     - **Hyphenation**
     - **Book styles:** turn this off to ignore the book's own CSS.
   - **Format tab:** **Word spacing** (50 to 200%), **Alignment** (the book's
@@ -1301,6 +1307,29 @@ day, and not below 20% battery unless the Kindle is charging.
   with such a highlight, that version can't save new highlights, notes or
   bookmarks until you update again.
 
+### Updating without Wi-Fi
+
+If your Kindle never goes online, you can update it from a file. This works from Verso 0.6.0 on. An older Verso doesn't look for files, so update it once by unpacking the release zip by hand, as for a first install, or update it online.
+
+1. Connect the Kindle to your computer and copy `verso-<version>.zip` to the top folder of the Kindle drive, or to its `documents` folder. This is the same zip as a first install, and it stays packed. On a Kobo, copy `verso-<version>-kobo.zip` to the top folder of the drive.
+2. Check that you copied the zip itself. Some browsers and computers unpack a zip when it downloads (Safari on macOS may), and Verso can't use the unpacked folder.
+3. If you installed any downloads from the list below, such as fonts or Russian word forms, copy their files from the same release beside the zip. They are named like `fonts-serif-<version>.tar.gz` (`kobo-fonts-serif-<version>.tar.gz` on a Kobo). A download you installed keeps the old version of its files until you do this, so the update waits for the file of any installed download that the new release changes. A file for a download you haven't installed is installed along with the update.
+4. Eject the Kindle and start Verso.
+
+Home and **Settings → Updates & downloads** now offer the update as coming from a file, with its release notes. **Update** restarts Verso into the new version. It uses the same checks, 2-minute trial, automatic rollback and **Go back** as an online update, and it never turns Wi-Fi on. **Skip this version** works as it does for an online update. **Later** hides the offer until you start Verso again or copy a different file.
+
+Once the new version has started, Verso deletes the files the next time it starts, you open **Settings → Updates & downloads** or you install another update from a file. If the update is rolled back, it keeps them. Only the files the update used are deleted: other copies, such as an older zip or a second copy in another folder, stay until you delete them.
+
+Verso ignores a file it can't use. **Settings → Updates & downloads** names up to three of them, each with a reason:
+
+- *is for an older Verso*: the release is older than the one you have.
+- *isn’t a Verso release zip from 0.6.0 or later*: the zip is from an older release, or someone unpacked it and zipped it again. Copy the zip from the release page without changing it.
+- *needs a newer Verso*: the release uses a format your Verso can't read yet. Update Verso online, or by hand, first.
+- *isn’t signed by Verso, so it was ignored*: the file isn't an official release, or it was changed after Verso signed it.
+- *is damaged*: the copy is incomplete or broken. Copy it again.
+
+A damaged download file stops the update before anything changes. A message names the file, and you copy it again.
+
 ### Downloads
 
 **Settings → Updates & downloads → Downloads** links to **Get dictionaries**,
@@ -1325,6 +1354,16 @@ needed:
 book, and use the same safety checks and rollback as an update. Installing a
 download requires the latest version of Verso. Removing one doesn't need Wi-Fi;
 its files are cleaned up at the next update or download.
+
+To install a download without Wi-Fi, copy its file from the release of the
+version you have installed, such as `fonts-serif-<version>.tar.gz`, to the same
+place as an update zip: the top folder of the Kindle drive or its `documents`
+folder. Downloads then lists it as *From a file on your Kindle*, and **Install**
+uses the file instead of downloading. Verso deletes the file once the download
+is installed. A file from another release isn't used. This works once the
+version you have came from an update made by Verso 0.6.0 or later, or from
+unpacking its release zip. It also needs Verso to be up to date with the newest
+release it knows of; otherwise, update Verso first.
 
 After fonts change, Verso lays out books again. Books that Verso hasn't
 prepared in the background may take longer to open the first time.
@@ -1377,10 +1416,9 @@ Two pages are worth a note:
   pack, Verso uses Inter and the row says so. It uses your font again when the
   file comes back. Thin fonts can be hard to read at small sizes on e-ink.
 - **Language** (in Display → Interface) sets the language of Verso's menus,
-  buttons and messages: English, Russian, Catalan, Brazilian Portuguese or
-  European Portuguese. The
-  change applies at once, with
-  one full refresh. Text that isn't translated yet shows in English. Choosing a
+  buttons and messages: English, Russian, Catalan, Brazilian Portuguese,
+  European Portuguese or Bulgarian. The change applies at once, with one full
+  refresh. Text that isn't translated yet shows in English. Choosing a
   language also adds its keyboard layout, when Verso has one.
 - **Advanced → Background prelayout** lets Verso prepare books you’re likely
   to read next so they open faster. Verso starts after five seconds of

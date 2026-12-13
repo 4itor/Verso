@@ -82,6 +82,16 @@ fn every_page_fits_every_screen() {
                 updates.set_status(status.clone(), go_back.clone());
                 errors.extend(fit(&t, screen, &store, updates));
             }
+            // An update from a file, and one line for each kind of refused file.
+            use verso_update::files::Reason::*;
+            let refused = [OlderVersion, NotReleaseZip, NeedsNewer, NotSigned, Damaged]
+                .map(|reason| ("verso-10.12.3-kobo-copy-of-the-release-zip.zip", reason));
+            status.state.available = None;
+            status.file = Some(crate::screens::update::sample_file(&[], &[], &refused));
+            let mut updates = updates::UpdatesPage::new(env.clone());
+            updates.set_status(status.clone(), go_back.clone());
+            errors.extend(fit(&t, screen, &store, updates));
+            status.file = None;
             errors.extend(fit(&t, screen, &store, help::HelpPage::new(env.clone())));
             // Its fullest state: the longest readings any supported Kindle gives.
             errors.extend(fit(&t, screen, &store, about::AboutPage::new(env.clone()).with_longest_readings()));

@@ -1757,9 +1757,12 @@ runs_are "0.1.0"
 installed_is 1
 absent "${U}/staged"
 
-begin "hand install clears old update state"
+begin "hand install clears old update state, but keeps the kept releases and the file record"
 fresh
 stage_v2
+mkdir -p "${U}/release/0.2.0"
+echo manifest >"${U}/release/0.2.0/latest.json"
+echo '{"format":1}' >"${U}/from-files.json"
 mkdir -p "${U}/previous" "${U}/download"
 printf 'verso-plan\t1\nversion\t0.1.0\nfrom\t0.0.9\n' >"${U}/previous/plan.txt"
 printf '2\n' >"${U}/trial"
@@ -1771,6 +1774,7 @@ runs_are "0.1.0"
 installed_is 1
 no_update_state
 absent "${U}/previous" "${U}/download" "${U}/rollback.json" "${U}/hand-install"
+present "${U}/release/0.2.0/latest.json" "${U}/from-files.json"
 ui_restored_once
 
 if [ "$(id -u)" != 0 ]; then
