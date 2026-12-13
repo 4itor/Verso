@@ -22,8 +22,8 @@ common-close = Cerrar
 common-details = Detalles
 common-ok = Aceptar
 common-try-again = Reintentar
-switch-off = No
-switch-on = Sí
+switch-off = Apagado
+switch-on = Encendido
 
 ## Shared Formatting: Months & Dates
 
