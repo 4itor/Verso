@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Instant;
 
 use super::client::{CatalogueClient, ClientError, content_disposition_filename, log_host, save_url_chunked};
-use super::feed::{Acquisition, Entry};
+use super::feed::{Access, Acquisition, Entry};
 use crate::library::format::BookFormat;
 use crate::library::{Book, LibraryIndex, intake};
 use crate::lock::MutexExt;
@@ -885,7 +885,10 @@ impl Downloads {
         let book = intake::library_book(&target, metadata, fingerprint).map_err(from_intake)?;
         match intake::add_book(&self.store, book) {
             Ok(book) => {
-                if !book.id.is_empty() {
+                // A sample enters the library but never stands for the
+                // entry: recorded, the catalogue would show it as In
+                // library and Open would open the sample, not the book.
+                if !book.id.is_empty() && job.acquisition.access != Access::Sample {
                     self.record(&key, book);
                 }
             }

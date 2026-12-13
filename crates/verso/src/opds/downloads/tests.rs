@@ -186,6 +186,14 @@ fn a_finished_download_is_in_the_library_under_the_cleaned_name() {
     b.serve_book("/pg1234-images-3.epub", Serve::Ok(EPUB.to_vec()));
     assert_eq!(b.run(&job), Ok(()));
     assert!(b.book_path("pg1234-images-3.epub").exists());
+    // A sample enters the library too, but is not recorded for its
+    // entry: the catalogue still offers the book itself.
+    let mut job = b.job("e3", "Sample Book", &[], None);
+    job.acquisition.access = Access::Sample;
+    assert_eq!(b.run(&job), Ok(()));
+    assert!(b.book_path("Sample Book.epub").exists());
+    assert!(b.library_books().iter().any(|book| book.path.ends_with("Sample Book.epub")));
+    assert_eq!(b.downloads.status().book("cat1", "e3"), None);
 }
 
 #[test]
