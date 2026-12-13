@@ -31,6 +31,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
+use std::time::Duration;
 use verso_update::Pack;
 
 /// Shown when a matched entry can't be read; details live in management.
@@ -220,6 +221,17 @@ pub struct Service {
 }
 /// A screen's client, not a separate thread. Its replies and cancellation are
 /// private; a Settings catalog can never replace a reader lookup.
+/// How long closing a book or quitting waits for dictionary edits to save.
+pub const FLUSH_WAIT: Duration = Duration::from_secs(2);
+
+/// What a bounded flush found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flushed {
+    Saved,
+    /// The thread is still busy; the edits stay queued behind it.
+    StillSaving,
+}
+
 pub struct Worker {
     service: Arc<Service>,
     mailbox: Arc<Mailbox>,
@@ -1572,18 +1584,33 @@ impl Worker {
         *self.mailbox.session.lock().unwrap() = None;
         self.service.send(Command::Release);
     }
-    /// Waits until every edit sent so far is saved, retrying a failed save.
-    /// With none pending and the last save fine it returns at once: closing
-    /// a book must not wait behind a Hunspell load or a pack install, which
-    /// can't be cancelled.
-    pub fn flush(&self) -> anyhow::Result<()> {
+    /// Waits up to `timeout` until every edit sent so far is saved, retrying
+    /// a failed save. With none pending and the last save fine it returns at
+    /// once. The thread may be busy with a Hunspell load, a pack install or
+    /// removal, or a scan, none of which can be cancelled, so the wait is
+    /// bounded: on `StillSaving` the edits stay queued and are saved once the
+    /// thread gets to them, as long as the app keeps running.
+    pub fn flush_within(&self, timeout: Duration) -> anyhow::Result<Flushed> {
         self.cancel();
         if self.service.unsaved.load(Ordering::SeqCst) == 0 && !self.service.save_failed.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(Flushed::Saved);
         }
         let (tx, rx) = mpsc::channel();
         self.service.send(Command::Flush(tx));
-        rx.recv()?.map_err(|e| anyhow::anyhow!("Couldn't save dictionary preferences: {e}"))
+        match rx.recv_timeout(timeout) {
+            Ok(result) => {
+                result.map_err(|e| anyhow::anyhow!("Couldn't save dictionary preferences: {e}"))?;
+                Ok(Flushed::Saved)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(Flushed::StillSaving),
+            Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("dictionary worker stopped before saving"),
+        }
+    }
+    /// Waits however long the save takes.
+    #[cfg(test)]
+    pub fn flush(&self) -> anyhow::Result<()> {
+        assert_eq!(self.flush_within(Duration::MAX)?, Flushed::Saved);
+        Ok(())
     }
 }
 impl Drop for Worker {

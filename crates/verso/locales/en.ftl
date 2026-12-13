@@ -402,6 +402,7 @@ exit-ssh-message = SSH will keep running after Verso closes. Stop it to close re
 exit-ssh-stopping = Stopping SSH…
 exit-stop-and-exit = Stop and exit
 exit-stop-ssh-failed = Couldn't stop SSH. Try again or choose Exit.
+exit-dictionary-busy = Still saving dictionary settings. Try again in a moment.
 usb-title = USB connected
 usb-message =
     { $device ->

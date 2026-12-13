@@ -2,6 +2,7 @@
 //! position writer only after they are on screen (`after_present`), and
 //! sleep, close and quit share one teardown (`stop_pending`, `save_all`).
 use super::{LayoutState, Overlay, Reader};
+use crate::dictionary::worker::{FLUSH_WAIT, Flushed};
 use crate::document::thread::Command;
 use crate::stats::tracker::{Moment, PageMark};
 use crate::store::position::Presented;
@@ -126,9 +127,20 @@ impl Reader {
         settings.and(annotations).and(position)
     }
     /// Close and quit also write the dictionary preferences; sleep doesn't wait for them.
-    pub(super) fn save_all_and_dictionary(&mut self) -> anyhow::Result<()> {
+    /// The wait is bounded: an edit still queued behind a busy dictionary
+    /// thread is saved later if the app keeps running, so a close carries
+    /// on, but a `quit` refuses until it's saved.
+    pub(super) fn save_all_and_dictionary(&mut self, quit: bool) -> anyhow::Result<()> {
         let saved = self.save_all();
-        let dictionary = self.dictionary.as_ref().map_or(Ok(()), |w| w.flush());
+        let dictionary = match self.dictionary.as_ref().map(|w| w.flush_within(FLUSH_WAIT)) {
+            Some(Ok(Flushed::StillSaving)) if quit => Err(anyhow::anyhow!(self.store.l10n().t("exit-dictionary-busy"))),
+            Some(Ok(Flushed::StillSaving)) => {
+                log::warn!("close: dictionary edits still saving behind the busy dictionary thread");
+                Ok(())
+            }
+            Some(Err(e)) => Err(e),
+            Some(Ok(Flushed::Saved)) | None => Ok(()),
+        };
         saved.and(dictionary)
     }
     pub fn close(&mut self) -> anyhow::Result<()> {
@@ -137,7 +149,7 @@ impl Reader {
         self.annotations.stop_loading();
         // Flush `sync_seen` to `books/<id>.json` before `sync_closed` may send
         // a `Job::Flush` that reads it on `verso-sync`.
-        let saved = self.save_all_and_dictionary();
+        let saved = self.save_all_and_dictionary(false);
         self.sync_closed();
         saved?;
         // The page buffers go before the book thread trims the heap on Close.
