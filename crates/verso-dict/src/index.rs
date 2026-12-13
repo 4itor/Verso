@@ -708,6 +708,33 @@ impl Index {
         entries.sort_by_key(|(word, _, _)| word != query.trim());
         Ok(entries)
     }
+    /// Whether `query` has any matching key, without building the entries
+    /// `find` returns: walks the bucket only until the first matching key.
+    /// Validation, chain guards and the cancellation check are `find`'s.
+    pub fn contains(&mut self, query: &str, current: &impl Fn() -> bool) -> Result<bool> {
+        ensure!(query.len() <= MAX_WORD_BYTES, "Query is too long");
+        let key = fold(query.trim());
+        ensure!(key.len() <= MAX_WORD_BYTES, "Folded query is too long (limit 4096 bytes)");
+        let header = header_len(self.buckets);
+        let mut at = read_u64_at(&self.file, SIGNATURE + hash(&key, self.buckets) as u64 * 8)?;
+        let mut steps = 0usize;
+        while at != 0 {
+            steps += 1;
+            ensure!(steps <= MAX_CHAIN, "Too many colliding words in the cached index");
+            if steps.is_multiple_of(128) {
+                ensure!(current(), "Lookup cancelled");
+            }
+            let (next, found) = read_record(&self.file, self.len, header, at, |hdr, entry_key, _entry_word| {
+                ensure!(hdr.next == 0 || hdr.next < at, "Cyclic cached index");
+                Ok((hdr.next, entry_key == key))
+            })?;
+            if found {
+                return Ok(true);
+            }
+            at = next;
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -788,6 +815,42 @@ mod tests {
         let (ifo, info, data_len) = write_fixture(dir.path(), &words, &aliases, false);
         let (mut index, _) = open_counting(&ifo, &dir.path().join("cache"), &info, data_len);
         assert_eq!(index.find("banks", &|| true).unwrap(), [("bank".into(), 0, 4), ("bank".into(), 4, 4)]);
+    }
+
+    #[test]
+    fn contains_agrees_with_find() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ifo, info, data_len, _prebuilt) = pack(dir.path());
+        let (mut index, _) = open_counting(&ifo, &dir.path().join("cache"), &info, data_len);
+        // Case, accent and ё/е spellings fold to a stored key; aliases
+        // (`fruit`, `ежик`) are keys in their own right.
+        for query in ["apple", "Apple", "APPLE", "fruit", "café", "cafe\u{301}", "ежик", "ёж", "Ёж", "missing"]
+        {
+            assert_eq!(
+                index.contains(query, &|| true).unwrap(),
+                !index.find(query, &|| true).unwrap().is_empty(),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn contains_stops_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        // 200 homographs make one bucket chain long enough to reach the
+        // every-128 cancellation check without finding the probe key.
+        let defs: Vec<String> = (0..200).map(|i| format!("def{i}")).collect();
+        let words: Vec<_> = defs.iter().map(|d| ("word", d.as_str())).collect();
+        let (ifo, info, data_len) = write_fixture(dir.path(), &words, &[], false);
+        let (mut index, _) = open_counting(&ifo, &dir.path().join("cache"), &info, data_len);
+        let word_bucket = hash(&fold("word"), index.buckets);
+        let probe = (0..100_000)
+            .map(|i| format!("probe{i}"))
+            .find(|cand| hash(&fold(cand), index.buckets) == word_bucket)
+            .expect("a probe word in word's bucket");
+        assert!(!index.contains(&probe, &|| true).unwrap());
+        let err = index.contains(&probe, &|| false).unwrap_err();
+        assert!(err.to_string().contains("Lookup cancelled"), "{err}");
     }
 
     #[test]
