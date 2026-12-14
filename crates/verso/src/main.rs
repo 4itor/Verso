@@ -29,6 +29,8 @@ compile_error!("Enable a backend: `desktop` (default), `kindle` or `kobo`.");
 
 mod annotations;
 mod app;
+#[allow(dead_code)] // the connection thread and the Calibre screen are still to come
+mod calibre;
 mod clock;
 mod dictionary;
 mod document;

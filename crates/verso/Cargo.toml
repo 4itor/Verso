@@ -42,6 +42,8 @@ qrcode = { version = "0.14", default-features = false }
 sha2 = { workspace = true }
 # KOReader's partial MD5 names a book for progress sync.
 md-5 = "0.10"
+# Calibre's wireless connection hashes its password with SHA-1.
+sha1 = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 unicode-segmentation = "1.13.3"
 # Book language detection from its text.
