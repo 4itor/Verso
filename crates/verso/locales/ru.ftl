@@ -1396,7 +1396,6 @@ wifi-note-on-ssh = Вкл. Выключение Wi-Fi также останов�
 wifi-note-on-saved = Вкл. Использует сети из настроек { $device }.
 wifi-note-off = Выкл. Включите для использования сохранённой сети.
 wifi-note-unknown = Не удалось прочитать статус Wi-Fi. Закройте и снова откройте настройки.
-wifi-auto-note-available = Включает Wi-Fi при необходимости и выключает через 3 минуты.
 wifi-auto-note-later = Включится при следующем запуске Verso.
 wifi-auto-label = Автоматический Wi-Fi
 wifi-transfer = Передача по Wi-Fi

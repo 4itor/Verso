@@ -22,8 +22,10 @@ use crate::{NAME_FILE, PID_FILE, PROCESS_NAME};
 /// netlink listener would notice at once, but this is one cheap check.
 const ADDRESS_CHECK: Duration = Duration::from_secs(10);
 /// How often to poll `/proc/<pid>/stat` when `pidfd_open` is unavailable
-/// (Linux < 5.3). Short enough to fit well inside Verso's 1 s stop wait.
-const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// (Linux < 5.3). Verso sends SIGTERM when it stops or restarts the SSH
+/// server, so this only catches an external stop (KOReader stopping
+/// dropbear) or a crash, and a slow check saves battery.
+const WATCH_POLL_INTERVAL: Duration = ADDRESS_CHECK;
 /// Return to poll after a bounded batch so signals and the watched pidfd
 /// cannot be starved by a continuously readable multicast socket.
 const PACKET_BATCH_LIMIT: usize = 64;
@@ -504,11 +506,46 @@ mod tests {
         let child_pid = child.id() as i32;
         let watcher = Watcher::poll(child_pid, None).expect("watch child");
         assert_eq!(watcher.pidfd(), None);
-        assert_eq!(watcher.poll_interval(), Some(WATCH_POLL_INTERVAL));
+        assert_eq!(watcher.poll_interval(), Some(ADDRESS_CHECK));
         assert!(watcher.is_alive());
 
         let _ = child.kill();
         let _ = child.wait();
         assert!(!watcher.is_alive());
+    }
+
+    #[test]
+    fn sigterm_wakes_a_slow_poll_loop_at_once() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let watcher = Watcher::poll(child.id() as i32, None).expect("watch child");
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        socket.set_nonblocking(true).expect("nonblocking");
+        STOP.store(false, Ordering::Relaxed);
+        install_signal_handlers();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let serving = std::thread::spawn(move || {
+            tx.send(unsafe { libc::pthread_self() }).unwrap();
+            let mut responder = Responder::new("verso-test", 1, Instant::now());
+            let started = Instant::now();
+            let reason = serve(&socket, Some(&watcher), None, &mut responder);
+            (reason, started.elapsed())
+        });
+        let thread = rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // To the serving thread only, so the test binary keeps running.
+        // SAFETY: the thread is still serving, so its id is valid.
+        unsafe { libc::pthread_kill(thread, libc::SIGTERM) };
+        let (reason, elapsed) = serving.join().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        STOP.store(false, Ordering::Relaxed);
+        assert_eq!(reason, "signal");
+        assert!(elapsed < Duration::from_secs(2), "slept on for {elapsed:?} with a {ADDRESS_CHECK:?} poll");
     }
 }

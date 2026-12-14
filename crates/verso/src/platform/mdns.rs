@@ -107,11 +107,13 @@ pub fn hostname() -> Option<String> {
     verso_mdns::won_label()
 }
 
-/// After the SSH server stops, waits for the responder to follow (it
-/// notices at once), so its goodbye goes out before Wi-Fi turns off.
+/// After the SSH server stops, stops the responder (its goodbye goes out
+/// before Wi-Fi turns off). It only polls for a stopped server every 10 s
+/// on old kernels, so it's told with SIGTERM. A responder watching Verso
+/// itself (Wi-Fi transfer) is left alone.
 pub fn wait_stopped() {
     if let Some(pid) = verso_mdns::running_pid()
-        && !wait_until(Duration::from_secs(1), || !alive(pid))
+        && !watches(pid, std::process::id() as i32)
     {
         terminate(pid);
     }

@@ -42,6 +42,7 @@ fn the_first_hold_turns_wifi_on_and_later_holds_dont_switch_again() {
 
 #[test]
 fn wifi_goes_off_only_after_the_grace_with_no_holds_and_a_hold_cancels_it() {
+    assert_eq!(GRACE, Duration::from_secs(90), "the Automatic Wi-Fi note says 90 seconds");
     let t = Instant::now();
     let mut c = core(true, false, t);
     let hold = c.hold();
