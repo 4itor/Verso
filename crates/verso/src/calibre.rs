@@ -4,8 +4,10 @@
 //! books, asks what is on the device and deletes books. `wire` is the
 //! framing, `session` the conversation over any byte stream, with storage
 //! behind its `Device` trait; `library` is that storage for the real
-//! library, keeping what calibre knows in `records`.
+//! library, keeping what calibre knows in `records`. `connection` is the
+//! `verso-calibre` thread that finds calibre and runs the session.
 
+pub mod connection;
 pub mod library;
 pub mod records;
 pub mod session;

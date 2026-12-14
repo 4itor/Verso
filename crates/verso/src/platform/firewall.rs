@@ -3,7 +3,8 @@
 //! INPUT for new and established connections to the port, OUTPUT for the
 //! replies, with `-m state` where older kernels lack `conntrack`
 //! (`verso_mdns::iptables`). The launcher removes port 80's the same way
-//! after a crash.
+//! after a crash. Calibre's discovery reply comes in on a UDP port
+//! (`set_udp`), KOReader's rule for its own.
 //!
 //! Kobo's firmware is thought to block nothing coming in (unchecked), so
 //! there Verso adds rules only when `iptables -L INPUT` shows a block,
@@ -82,6 +83,25 @@ pub fn set(port: u16, open: bool) {
         } else {
             iptables::remove(&variants);
         }
+    }
+}
+
+/// Adds the rule letting UDP datagrams in to `port`, one copy, or removes
+/// every copy. KOReader's calibre rule without its `-i wlan0`: a Kobo's
+/// interface varies, and the launcher removes the same text.
+#[cfg(any(feature = "kindle", feature = "kobo"))]
+pub fn set_udp(port: u16, open: bool) {
+    use verso_mdns::iptables;
+    if !needed() {
+        return;
+    }
+    let rule = format!("INPUT -p udp --dport {port} -j ACCEPT");
+    if open {
+        if !iptables::ensure(&[&rule]) {
+            log::warn!("couldn't open UDP port {port} in the firewall");
+        }
+    } else {
+        iptables::remove(&[&rule]);
     }
 }
 

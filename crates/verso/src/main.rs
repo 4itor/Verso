@@ -29,7 +29,7 @@ compile_error!("Enable a backend: `desktop` (default), `kindle` or `kobo`.");
 
 mod annotations;
 mod app;
-#[allow(dead_code)] // the connection thread and the Calibre screen are still to come
+#[allow(dead_code)] // the Calibre screen is still to come
 mod calibre;
 mod clock;
 mod dictionary;
@@ -620,6 +620,8 @@ fn run() -> Result<i32> {
                 store.updates().restore_awake_after_crash();
                 // Wi-Fi transfer may have left port 80 open (a file check).
                 transfer::cleanup_after_crash(&transfer::Device::current(&store));
+                // So may a calibre search, its UDP port.
+                calibre::connection::cleanup_after_crash(&calibre::connection::Platform::current(&store));
                 // A version the launcher went back from isn't offered again.
                 store.updates().note_rollback();
                 // The update files scan has a thread of its own; "Check

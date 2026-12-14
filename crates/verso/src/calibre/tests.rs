@@ -37,13 +37,15 @@ fn frame(op: Op, payload: Value) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     password: String,
     info: Value,
     books: BTreeMap<String, Value>,
     received: BTreeMap<String, Vec<u8>>,
     refuse: Option<String>,
     events: Vec<Event>,
+    /// Where events go too, as the connection's device sends them.
+    pub(super) forward: Option<Box<dyn FnMut(Event) + Send>>,
 }
 
 impl Device for Fake {
@@ -94,6 +96,9 @@ impl Device for Fake {
         self.received.get(lpath).map(|bytes| (Cursor::new(bytes.clone()), bytes.len() as u64))
     }
     fn event(&mut self, event: Event) {
+        if let Some(forward) = &mut self.forward {
+            forward(event.clone());
+        }
         self.events.push(event);
     }
 }
