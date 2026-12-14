@@ -758,6 +758,10 @@ function show(view) {
   if (view !== "app") {
     closeConfirm();
     closeDialog(false);
+    // An open overlay closes and leaves its route; a deep link not open
+    // yet keeps it, for after sign-in.
+    if (!$("shot-viewer").hidden) dropOverlayRoute("screenshots");
+    if (!$("hl-preview").hidden) dropOverlayRoute("highlights");
     closeShotViewer();
     closeHighlightPreview();
   }
@@ -831,7 +835,7 @@ async function signIn(code, retries = 2) {
     });
     if (response.ok) {
       $("code").value = "";
-      if (await loadStatus()) await Promise.all([loadBooks(), loadDictionaries()]);
+      if (await loadStatus()) await startApp();
       return;
     }
     const error = (await response.json().catch(() => ({}))).error;
@@ -855,43 +859,191 @@ $("form").addEventListener("submit", (event) => {
   signIn($("code").value.trim());
 });
 
+// ---- Routing ----
+//
+// Hash routes: #/books, #/highlights[/<book id>], #/screenshots[/<name>],
+// #/dictionaries, #/files[/<path>], #/settings, with ?q= on the Books and
+// Highlights searches. route() parses the hash (nothing else reads it) and
+// applyRoute() shows it. Routes are written only with pushState and
+// replaceState: push for navigation, replace for searches, stepping and the
+// page's own fixes. Entries the page pushes carry {verso: 1}, so closing an
+// overlay it opened goes back over that entry. Route strings end up in
+// bookmarks: keep the grammar stable.
+const TABS = ["books", "highlights", "screenshots", "dictionaries", "files", "settings"];
 let activeTab = "books";
-for (const tab of document.querySelectorAll("[role=tab]")) {
-  tab.addEventListener("click", () => select(tab.id.slice(4)));
+let appliedHash = null; // the route last applied or written, as routeHash() puts it
+let appliedState = null; // its history entry's state
+let routeSerial = 0;
+let overlayOpener = null; // what to focus when the overlay a click opened closes
+
+function route() {
+  const hash = location.hash;
+  // The QR link signs in: read and removed before any routing.
+  if (hash.startsWith("#code=")) return { tab: "books", code: new URLSearchParams(hash.slice(1)).get("code") || "" };
+  const raw = hash.replace(/^#\/?/, "");
+  const at = raw.indexOf("?");
+  const params = new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
+  let parts = [];
+  try {
+    parts = (at < 0 ? raw : raw.slice(0, at)).split("/").filter(Boolean).map(decodeURIComponent);
+  } catch (_) {}
+  const tab = TABS.includes(parts[0]) ? parts[0] : "books";
+  const rest = tab === parts[0] ? parts.slice(1) : [];
+  const r = { tab };
+  if (tab === "highlights" && rest.length) r.id = rest[0];
+  else if (tab === "screenshots" && rest.length) r.name = rest[0];
+  else if (tab === "files") r.path = rest.join("/");
+  else if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
+  return r;
 }
-function select(name) {
+
+function routeHash(r) {
+  let hash = "#/" + r.tab;
+  if (r.id) hash += "/" + encodeURIComponent(r.id);
+  if (r.name) hash += "/" + encodeURIComponent(r.name);
+  if (r.path) hash += "/" + r.path.split("/").map(encodeURIComponent).join("/");
+  if (r.q) hash += "?" + new URLSearchParams({ q: r.q }).toString();
+  return hash;
+}
+
+// Where a tab button goes: the tab as the reader left it.
+function tabRoute(tab) {
+  if (tab === "books") return { tab, q: $("book-search").value.trim() };
+  if (tab === "highlights") return { tab, q: $("hl-search").value.trim() };
+  if (tab === "files") return { tab, path: filesPath };
+  return { tab };
+}
+
+// An overlay's route without the overlay.
+function parentRoute(r) {
+  if (r.tab === "screenshots") return { tab: r.tab };
+  if (r.tab === "highlights") return tabRoute("highlights");
+  return r;
+}
+
+// Pushing the route already shown replaces it, so no entry is a duplicate.
+function writeRoute(r, how) {
+  const hash = routeHash(r);
+  const url = location.pathname + location.search + hash;
+  if (how === "push" && hash !== appliedHash) history.pushState({ verso: 1 }, "", url);
+  else history.replaceState(history.state, "", url);
+  appliedHash = hash;
+  appliedState = history.state;
+}
+
+function navigate(r, how) {
+  writeRoute(r, how);
+  return applyRoute(r, true).catch(() => {});
+}
+
+// The reader closes an overlay (its close button or Escape): back over the
+// entry the page pushed for it, else (a bookmark, a typed address) replace
+// it with the parent. It closes at once, so a second Escape can't go back
+// twice.
+function leaveOverlay() {
+  const r = route();
+  closeShotViewer();
+  closeHighlightPreview();
+  if (history.state && history.state.verso) history.back();
+  else navigate(parentRoute(r), "replace");
+}
+
+// Closes the page causes itself (a 401, the screenshot or book gone) replace
+// the overlay's route with its parent; they never go back.
+function dropOverlayRoute(tab) {
+  const r = route();
+  if (r.tab === tab && (r.name || r.id)) writeRoute(parentRoute(r), "replace");
+}
+
+function showTab(name) {
   activeTab = name;
-  // The viewer covers the tab bar, so switching tabs closes it. It is hidden
-  // when select("books") first runs above, before the viewer's state exists.
-  if (!$("shot-viewer").hidden) closeShotViewer();
-  if (!$("hl-preview").hidden) closeHighlightPreview();
   for (const tab of document.querySelectorAll("[role=tab]")) {
     const on = tab.id === "tab-" + name;
     tab.setAttribute("aria-selected", on);
     $(tab.getAttribute("aria-controls")).hidden = !on;
   }
-  if (!$("app").hidden && name === "books") {
-    loadStatus().catch(() => {});
-  }
-  if (!$("app").hidden && name === "dictionaries") {
-    loadDictionaries().catch(() => {});
-  }
-  if (!$("app").hidden && name === "files") {
-    loadFiles().catch(() => {});
-  }
-  if (!$("app").hidden && name === "highlights") {
-    loadHighlights().catch(() => {});
-  }
-  if (!$("app").hidden && name === "screenshots") {
-    loadScreenshots().catch(() => {});
-  }
-  if (!$("app").hidden && name === "settings") {
-    loadTranslate().catch(() => {});
-    loadSync().catch(() => {});
-    loadCatalogs().catch(() => {});
+}
+
+// Shows a route. `load` fetches the tab's list again (a tab button, the
+// first apply); otherwise only a tab that wasn't shown fetches. Signed out,
+// only the tab is set, and the route is applied again after sign-in.
+async function applyRoute(r, load = false) {
+  appliedHash = routeHash(r);
+  appliedState = history.state;
+  const serial = ++routeSerial;
+  const opener = overlayOpener;
+  overlayOpener = null;
+  if (r.tab !== "screenshots" || !r.name) closeShotViewer();
+  if (r.tab !== "highlights" || !r.id) closeHighlightPreview();
+  load = load || r.tab !== activeTab;
+  showTab(r.tab);
+  if ($("app").hidden) return;
+  if (r.tab === "books") {
+    $("book-search").value = r.q;
+    renderBooks();
+    if (load) await loadStatus();
+  } else if (r.tab === "highlights") {
+    if (!r.id) {
+      $("hl-search").value = r.q;
+      renderHighlights();
+    }
+    if (load) await loadHighlights();
+    if (serial !== routeSerial || !r.id) return;
+    const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights);
+    if (!book) writeRoute(parentRoute(r), "replace");
+    else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
+  } else if (r.tab === "screenshots") {
+    if (load) await loadScreenshots();
+    if (serial !== routeSerial || !r.name) return;
+    const shot = shotData.find((s) => s.name === r.name);
+    if (!shot) {
+      writeRoute(parentRoute(r), "replace");
+    } else if ($("shot-viewer").hidden) {
+      openShotViewer(shot, opener);
+    } else {
+      shotViewName = shot.name;
+      renderShotViewer();
+    }
+  } else if (r.tab === "files") {
+    if (load || r.path !== filesPath) await loadFiles(r.path);
+  } else if (r.tab === "dictionaries") {
+    if (load) await loadDictionaries();
+  } else if (r.tab === "settings" && load) {
+    await Promise.all([loadTranslate(), loadSync(), loadCatalogs()]);
   }
 }
-select("books");
+
+// Signed in: show the route, and load the lists every tab needs.
+async function startApp() {
+  const r = route();
+  const tasks = [applyRoute(r, true)];
+  if (r.tab !== "highlights") tasks.push(loadBooks());
+  if (r.tab !== "dictionaries") tasks.push(loadDictionaries());
+  await Promise.all(tasks);
+}
+
+for (const tab of document.querySelectorAll("[role=tab]")) {
+  tab.addEventListener("click", () => navigate(tabRoute(tab.id.slice(4)), "push"));
+}
+window.addEventListener("popstate", () => {
+  // Back with a dialog open closes only the dialog, and puts back the entry
+  // it was on: one Back over the viewer would otherwise close both.
+  if (!$("confirm-backdrop").hidden || !$("dialog-backdrop").hidden) {
+    closeConfirm();
+    closeDialog(false);
+    history.pushState(appliedState, "", location.pathname + location.search + appliedHash);
+    return;
+  }
+  applyRoute(route()).catch(() => {});
+});
+// A typed address. Back and Forward fire this after popstate, which already
+// applied the route.
+window.addEventListener("hashchange", () => {
+  const r = route();
+  if (r.code !== undefined || routeHash(r) === appliedHash) return;
+  applyRoute(r).catch(() => {});
+});
+showTab(route().tab);
 
 // ---- Books tab ----
 
@@ -1118,6 +1270,11 @@ function renderHighlights() {
   const list = $("hl-list");
   list.replaceChildren();
   const all = libraryData.books.filter((b) => b.has_highlights);
+  // The previewed book is gone (deleted on the Kindle meanwhile).
+  if (hlPreviewId !== null && !all.some((b) => b.id === hlPreviewId)) {
+    closeHighlightPreview();
+    dropOverlayRoute("highlights");
+  }
   const q = fold($("hl-search").value.trim());
   const filtered = q ? all.filter((b) => matchesQuery(b, q)) : all;
 
@@ -1146,7 +1303,7 @@ function renderHighlights() {
     title.type = "button";
     title.className = "hl-open";
     title.textContent = b.title || b.filename;
-    title.addEventListener("click", () => openHighlightPreview(b, title));
+    title.addEventListener("click", () => openPreviewRoute(b, title));
     info.appendChild(title);
     if (b.author) {
       const author = document.createElement("span");
@@ -1178,7 +1335,7 @@ function renderHighlights() {
     view.title = tr("web-hl-preview-title");
     view.setAttribute("aria-label", tr("web-hl-preview-label", { name: b.title || b.filename }));
     view.appendChild(svgIcon("icon-eye"));
-    view.addEventListener("click", () => openHighlightPreview(b, view));
+    view.addEventListener("click", () => openPreviewRoute(b, view));
     meta.append(view, dl);
 
     li.append(info, meta);
@@ -1187,18 +1344,31 @@ function renderHighlights() {
   list.appendChild(ul);
 }
 
-$("book-search").addEventListener("input", renderBooks);
-$("hl-search").addEventListener("input", renderHighlights);
+$("book-search").addEventListener("input", () => {
+  renderBooks();
+  writeRoute(tabRoute("books"), "replace");
+});
+$("hl-search").addEventListener("input", () => {
+  renderHighlights();
+  writeRoute(tabRoute("highlights"), "replace");
+});
+
+function openPreviewRoute(book, opener) {
+  overlayOpener = opener;
+  navigate({ tab: "highlights", id: book.id }, "push");
+}
 
 // The preview: one book's highlights as cards grouped by chapter, read-only.
 // Records come in saved order, so a chapter's cards gather where the chapter
 // first appears. Each fetch has a serial, so a slow answer for a book the
 // reader already left is dropped.
 let hlPreviewSerial = 0;
+let hlPreviewId = null;
 let hlPreviewReturnFocus = null;
 
 async function openHighlightPreview(book, opener) {
   const serial = ++hlPreviewSerial;
+  hlPreviewId = book.id;
   const label = book.title || book.filename;
   hlPreviewReturnFocus = opener && document.contains(opener) ? opener : null;
   $("hl-preview-bar-title").textContent = label;
@@ -1371,6 +1541,7 @@ function previewBookmark(r) {
 
 function closeHighlightPreview() {
   hlPreviewSerial++;
+  hlPreviewId = null;
   const preview = $("hl-preview");
   if (preview.hidden) return;
   preview.hidden = true;
@@ -1382,11 +1553,11 @@ function closeHighlightPreview() {
 }
 
 $("hl-preview-close").appendChild(svgIcon("icon-close"));
-$("hl-preview-close").addEventListener("click", closeHighlightPreview);
+$("hl-preview-close").addEventListener("click", leaveOverlay);
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("hl-preview").hidden) {
     ev.preventDefault();
-    closeHighlightPreview();
+    leaveOverlay();
   }
 });
 
@@ -1426,6 +1597,7 @@ function renderScreenshots() {
     p.textContent = tr("web-shots-empty");
     list.appendChild(p);
     closeShotViewer();
+    dropOverlayRoute("screenshots");
     return;
   }
 
@@ -1447,7 +1619,10 @@ function renderScreenshots() {
     open.setAttribute("aria-label", viewLabel);
     open.title = viewLabel;
     open.appendChild(img);
-    open.addEventListener("click", () => openShotViewer(s, open));
+    open.addEventListener("click", () => {
+      overlayOpener = open;
+      navigate({ tab: "screenshots", name: s.name }, "push");
+    });
 
     const bar = document.createElement("div");
     bar.className = "shot-bar";
@@ -1484,9 +1659,10 @@ function renderScreenshots() {
   if (shotViewName !== null) renderShotViewer();
 }
 
-// Full-size screenshot viewer, opened from a grid thumbnail. It follows
-// shotData in grid order (newest first) and stops at both ends; it tracks
-// its screenshot by name, so a list reload keeps it in place.
+// Full-size screenshot viewer, opened from a grid thumbnail through its
+// route. It follows shotData in grid order (newest first) and stops at both
+// ends; it tracks its screenshot by name, so a list reload keeps it in
+// place, and the route follows it (replaced, as a step is).
 let shotViewName = null;
 let shotViewReturnFocus = null;
 let shotViewSwipe = null;
@@ -1510,8 +1686,11 @@ function renderShotViewer() {
   const shot = shotData[i];
   if (!shot) {
     closeShotViewer();
+    dropOverlayRoute("screenshots");
     return;
   }
+  const here = { tab: "screenshots", name: shot.name };
+  if (routeHash(here) !== appliedHash) writeRoute(here, "replace");
   const img = $("shot-viewer-img");
   img.src = shotUrl(shot.name);
   img.alt = shot.name;
@@ -1569,7 +1748,7 @@ $("shot-viewer-delete").addEventListener("click", () => {
 });
 $("shot-viewer-prev").addEventListener("click", () => stepShotViewer(-1));
 $("shot-viewer-next").addEventListener("click", () => stepShotViewer(1));
-$("shot-viewer-close").addEventListener("click", closeShotViewer);
+$("shot-viewer-close").addEventListener("click", leaveOverlay);
 
 document.addEventListener("keydown", (ev) => {
   if ($("shot-viewer").hidden) return;
@@ -1578,7 +1757,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.target && ev.target.matches && ev.target.matches("input, textarea, select")) return;
   if (ev.key === "Escape") {
     ev.preventDefault();
-    closeShotViewer();
+    leaveOverlay();
   } else if (ev.key === "ArrowRight") {
     ev.preventDefault();
     stepShotViewer(1);
@@ -1918,7 +2097,8 @@ $("confirm-ok").addEventListener("click", async () => {
       if (response.ok) {
         addShotNotice(tr("web-deleted-item", { name: pending.item.name }), false);
         // Deleted from the viewer: move it to the next screenshot (the
-        // previous at the end) before the reload, which would close it.
+        // previous at the end) before the reload, which would close it. The
+        // reload replaces the route with the one now shown.
         if (shotViewName === pending.item.name) {
           const at = shotViewIndex();
           const near = shotData[at + 1] || shotData[at - 1];
@@ -2338,7 +2518,11 @@ function addFilesNotice(text, isError) {
   addNoticeTo("files-notices", text, isError);
 }
 
-async function loadFiles(path = filesPath) {
+// `how` ("push" for navigation, else nothing) writes the folder's route
+// once it has loaded; refreshes leave the route alone. A folder that fails
+// falls back to the root and replaces the route (also a bookmarked folder
+// refused now).
+async function loadFiles(path = filesPath, how = null) {
   const reqId = ++filesRequestId;
   const params = new URLSearchParams({ path });
   if ($("files-hidden").checked) params.set("hidden", "1");
@@ -2352,12 +2536,13 @@ async function loadFiles(path = filesPath) {
   if (reqId !== filesRequestId) return;
   if (!response.ok) {
     addFilesNotice(data.error || tr("web-folder-open-failed"), true);
-    if (path !== "") await loadFiles("");
+    if (path !== "") await loadFiles("", "replace");
     return;
   }
   filesPath = data.path;
   filesData = data;
   renderFiles();
+  if (how && activeTab === "files") writeRoute({ tab: "files", path: data.path }, how);
 }
 
 function crumbButtons(container, crumbs, onClick) {
@@ -2397,10 +2582,10 @@ function renderFiles() {
     b.type = "button";
     b.textContent = s.label;
     b.setAttribute("aria-pressed", s.path === data.path);
-    b.addEventListener("click", () => loadFiles(s.path).catch(() => {}));
+    b.addEventListener("click", () => loadFiles(s.path, "push").catch(() => {}));
     shortcuts.appendChild(b);
   }
-  crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path).catch(() => {}));
+  crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path, "push").catch(() => {}));
   $("files-drop").hidden = !data.writable;
   const note = $("files-readonly");
   note.hidden = data.writable;
@@ -2436,7 +2621,7 @@ function renderFiles() {
       const open = document.createElement("button");
       open.type = "button";
       open.textContent = entry.name;
-      open.addEventListener("click", () => loadFiles(entry.path).catch(() => {}));
+      open.addEventListener("click", () => loadFiles(entry.path, "push").catch(() => {}));
       info.appendChild(open);
     } else {
       const name = document.createElement("span");
@@ -3318,13 +3503,12 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // The QR code carries the code in the fragment, which browsers never send.
-const fragment = new URLSearchParams(location.hash.slice(1));
-const given = fragment.get("code");
+const given = route().code;
+if (given !== undefined) history.replaceState(null, "", location.pathname + location.search);
 if (given) {
-  history.replaceState(null, "", location.pathname + location.search);
   signIn(given).catch(() => {});
 } else {
-  loadStatus().then((ok) => ok && Promise.all([loadBooks(), loadDictionaries()])).catch(() => {});
+  loadStatus().then((ok) => ok && startApp()).catch(() => {});
 }
 </script>
 </body>

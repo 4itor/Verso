@@ -391,6 +391,20 @@ mod tests {
         assert!(!PAGE_SOURCE.contains("innerHTML"), "lists are built with textContent");
     }
 
+    /// Only `route()` reads the location's hash, and nothing assigns it:
+    /// routes are written with pushState and replaceState, so one Back
+    /// applies (and fetches) once.
+    #[test]
+    fn only_route_reads_the_hash() {
+        let (before, after) = PAGE_SOURCE.split_once("\nfunction route() {").expect("route()");
+        let (body, rest) = after.split_once("\n}\n").expect("route()'s body");
+        assert!(body.contains("location.hash"), "route() reads the hash");
+        assert!(!body.contains("location.hash ="), "route() only reads the hash");
+        for outside in [before, rest] {
+            assert!(!outside.contains("location.hash"), "only route() reads the hash");
+        }
+    }
+
     /// Regression: the preset picker fills an untouched address with
     /// the new preset's pattern (as the Kindle's does) through
     /// `opds::presets` patterns the API carries, and leaves a
