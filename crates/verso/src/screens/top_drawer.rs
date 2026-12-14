@@ -162,8 +162,10 @@ pub enum DrawerEvent {
     Exit,
     /// Save a problem report.
     Report,
-    /// Open the About page over whatever is showing.
-    About,
+    /// Open a settings page alone over whatever is showing: the About tile,
+    /// or a long press on a tile with a page of its own
+    /// (`Tile::settings_page`).
+    OpenSettings(crate::screens::settings::PageId),
 }
 
 /// Where everything in the drawer goes, from the screen size alone.

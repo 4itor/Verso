@@ -379,10 +379,11 @@ impl App {
                 self.drop_drawer();
                 self.open_settings(None);
             }
-            DrawerEvent::About => {
+            DrawerEvent::OpenSettings(page) => {
                 self.drop_drawer();
-                // Straight over the open book, so the figures reflect it.
-                self.open_settings(Some(crate::screens::settings::PageId::About));
+                // Straight over the open book or library, alone: Back returns
+                // there, and About's figures reflect the open book.
+                self.open_settings(Some(page));
             }
             DrawerEvent::Transfer => {
                 self.drop_drawer();
@@ -1053,11 +1054,11 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ops = Arc::new(top_drawer::tests::FakeNet::new(false, false));
         let store = Store::at(dir.path().to_path_buf());
-        // The drawer reads its tiles as it opens, so the opt-in About tile
-        // has to be chosen before the swipe below.
+        // The drawer reads its tiles as it opens, so they are chosen before
+        // the swipe below.
         store
             .save_settings(&crate::store::Settings {
-                drawer_tiles: vec![top_drawer::Tile::About, top_drawer::Tile::Settings],
+                drawer_tiles: vec![top_drawer::Tile::DarkMode, top_drawer::Tile::Settings],
                 ..store.settings()
             })
             .unwrap();
@@ -1079,17 +1080,30 @@ pub(super) mod tests {
         // Frames drawn under the drawer say so.
         app.after_present();
         assert_eq!(under.get(), Some(true));
-        // The About tile goes straight over the screen below rather than
-        // replacing it: the drawer closes, the screen underneath hears it is
-        // covered, and the About page opens on its own, without the list.
+        // A long press on a tile opens its page straight over the screen
+        // below rather than replacing it: the drawer closes, the screen
+        // underneath hears it is covered, and the page opens on its own,
+        // without the list.
         under.set(None);
-        let p = tile(&app, top_drawer::Tile::About);
-        tap(&mut app, p);
-        assert!(app.drawer.is_none(), "the About tile closes the drawer");
+        let p = tile(&app, top_drawer::Tile::DarkMode);
+        let switch =
+            crate::screens::settings::dark_mode_switch(&app.theme, app.canvas.bounds(), store.clone()).center();
+        app.on_gesture(Gesture::Down(p));
+        app.on_gesture(Gesture::LongPress(p));
+        assert!(app.drawer.is_none(), "the long press closes the drawer");
         assert_eq!((app.stack.len(), under.get()), (2, Some(true)), "over the covered screen");
-        let about = crate::screens::settings::PageId::About;
-        assert_eq!(app.stack.last().unwrap().name(), about.title(app.l10n));
-        assert_eq!(app.relayout_state().settings, [crate::screens::settings::SettingsScreen::Page(about)]);
+        let dark = crate::screens::settings::PageId::DarkMode;
+        assert_eq!(app.stack.last().unwrap().name(), dark.title(app.l10n));
+        assert_eq!(app.relayout_state().settings, [crate::screens::settings::SettingsScreen::Page(dark)]);
+        // The rest of that touch slides onto the page's switch and lifts
+        // there: the page saw no Down, so the setting stays.
+        app.frame();
+        app.on_gesture(Gesture::Move(switch));
+        app.on_gesture(Gesture::Move(Point::new(switch.x + 1, switch.y)));
+        app.on_gesture(Gesture::End(switch));
+        assert!(!store.settings().dark_mode, "the lift doesn't switch it");
+        tap(&mut app, switch);
+        assert!(store.settings().dark_mode, "a tap there does");
         // And Back from it returns to that screen, with nothing in between.
         let back = {
             let t = &app.theme;

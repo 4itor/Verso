@@ -264,6 +264,12 @@ mod tests {
         p.on_gesture(&Gesture::Down(OUT), AREA);
         assert!(!p.is_down());
         assert_eq!(p.on_gesture(&Gesture::Tap(OUT), AREA), None);
+        // A touch that started elsewhere (a long press that opened this
+        // screen) moves onto it and lifts there: no Down, so nothing.
+        let mut p = Press::default();
+        assert_eq!(p.on_gesture(&Gesture::Move(IN), AREA), None);
+        assert_eq!(p.on_gesture(&Gesture::End(IN), AREA), None);
+        assert!(!p.is_down());
     }
 
     #[test]
