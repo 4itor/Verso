@@ -64,7 +64,7 @@ use book_language::BookLanguage;
 use end::{EndEvent, EndSheet};
 use image_viewer::ImageViewer;
 use layout::{LayoutEvent, LayoutView};
-use menu_sync::{notes_numbering, page_numbering, stable_pages};
+use menu_sync::{notes_numbering_for, page_numbering_for, stable_pages};
 use search::{Origin, SearchBar, SearchView, Session};
 use selection::SelectionState;
 use std::rc::Rc;
@@ -651,12 +651,7 @@ impl Reader {
             self.prefetch_settled();
             let shown_off = self.shown_offset();
             if let Overlay::Contents(contents) = &mut self.overlay {
-                let numbering = page_numbering(
-                    &self.page_map,
-                    &self.bars.hidden,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 contents.refresh_labels(
                     numbering,
                     self.bars.text.as_deref(),

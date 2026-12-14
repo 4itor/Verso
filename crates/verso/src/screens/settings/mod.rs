@@ -12,7 +12,8 @@
 //! After the screen turns, the settings screens come back as they were:
 //! each notes itself in `RelayoutState::settings` and `rebuild` makes them
 //! again. Settings opens on the list and never remembers a page, except
-//! that the Top Drawer's About tile opens the About page directly.
+//! that the Top Drawer opens one page directly: About from its tile, and a
+//! tile's own page from a long press on it.
 mod about;
 mod advanced;
 mod catalogs;
@@ -776,3 +777,11 @@ pub(super) fn fit_samples(
 
 #[cfg(test)]
 mod tests;
+
+/// Where the Dark mode page shows its switch, for tests outside Settings.
+#[cfg(test)]
+pub(crate) fn dark_mode_switch(t: &Theme, screen: Rect, store: Store) -> Rect {
+    let mut page = SettingsPage::new(t, screen, store.clone(), dark_mode::DarkModePage::new(store));
+    screen::tests::draw(&mut page, t, screen);
+    page.control("dark_mode")
+}

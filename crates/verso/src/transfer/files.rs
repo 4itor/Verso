@@ -525,6 +525,19 @@ impl Files {
         with(&folder.rel).stricter(with(&folder.canon_rel))
     }
 
+    /// `folder` and a new `name` in it, checked: the name's class must
+    /// allow writing (`read_only` is that refusal's error) and no entry
+    /// may hide under the name's other spellings. Returns the folder and
+    /// the name's class.
+    fn writable_child(&self, folder: Target, name: &str, read_only: &str) -> Result<(Target, Class), Response> {
+        let class = Self::child_class(&folder, name);
+        if !class.writable(self.developer) {
+            return Err(err(403, read_only));
+        }
+        self.check_new_name(&folder, name)?;
+        Ok((folder, class))
+    }
+
     fn library_roots(&self) -> Vec<PathBuf> {
         collections::distinct_roots(&self.store.library_folders())
             .into_iter()
@@ -857,10 +870,7 @@ impl Files {
         };
         let name = check_name(name)?.to_owned();
         let folder = self.writable_folder(&join(parent))?;
-        if !Self::child_class(&folder, &name).writable(self.developer) {
-            return Err(err(403, "This folder is read-only."));
-        }
-        self.check_new_name(&folder, &name)?;
+        let (folder, _) = self.writable_child(folder, &name, "This folder is read-only.")?;
         let target = folder.canon.join(&name);
         match fs::symlink_metadata(&target) {
             Ok(meta) if meta.is_dir() => return Err(err(409, "A folder with that name is already there.")),
@@ -955,13 +965,10 @@ impl Files {
             Ok(folder) => folder,
             Err(response) => return response,
         };
-        let class = Self::child_class(&folder, &name);
-        if !class.writable(self.developer) {
-            return err(403, "This folder is read-only.");
-        }
-        if let Err(response) = self.check_new_name(&folder, &name) {
-            return response;
-        }
+        let (folder, class) = match self.writable_child(folder, &name, "This folder is read-only.") {
+            Ok(child) => child,
+            Err(response) => return response,
+        };
         let target = folder.canon.join(&name);
         match fs::create_dir(&target) {
             Ok(()) => {}
@@ -1027,13 +1034,11 @@ impl Files {
         if name == source.name() {
             return Response::json(200, &self.entry_json(&source, &self.library_roots()));
         }
-        let class = Self::child_class(&parent, &name);
-        if !class.writable(self.developer) {
-            return err(403, &format!("That name belongs to Verso or the {}.", crate::platform::device_name()));
-        }
-        if let Err(response) = self.check_new_name(&parent, &name) {
-            return response;
-        }
+        let read_only = format!("That name belongs to Verso or the {}.", crate::platform::device_name());
+        let (parent, class) = match self.writable_child(parent, &name, &read_only) {
+            Ok(child) => child,
+            Err(response) => return response,
+        };
         let from = parent.canon.join(source.name());
         let to = parent.canon.join(&name);
         if name.to_lowercase() != source.name().to_lowercase() {
@@ -1082,13 +1087,10 @@ impl Files {
             return err(400, "A folder can't be moved inside itself.");
         }
         let name = source.name().to_owned();
-        let class = Self::child_class(&destination, &name);
-        if !class.writable(self.developer) {
-            return err(403, "That folder is read-only.");
-        }
-        if let Err(response) = self.check_new_name(&destination, &name) {
-            return response;
-        }
+        let (destination, class) = match self.writable_child(destination, &name, "That folder is read-only.") {
+            Ok(child) => child,
+            Err(response) => return response,
+        };
         let from = parent.canon.join(&name);
         let to = destination.canon.join(&name);
         self.finish_move(&from, &to, &destination.rel, &name, [source.class, class], intake::rename_noreplace)

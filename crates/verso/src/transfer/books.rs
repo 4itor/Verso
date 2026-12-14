@@ -319,22 +319,98 @@ impl Books {
             Ok(found) => found,
             Err(response) => return response,
         };
-        let records: Vec<Value> = collection
-            .records
-            .iter()
-            .map(|a| {
-                json!({
-                    "kind": a.kind,
-                    "style": a.style,
-                    "color": a.color,
-                    "quotation": a.quotation,
-                    "chapter": a.chapter,
-                    "note": a.note.as_deref().map(str::trim).filter(|n| !n.is_empty()),
-                    "created": annotations::created_local(&a.created),
-                })
-            })
-            .collect();
-        Response::json(200, &json!({ "title": title, "author": author, "records": records }))
+        Response::json(200, &json!({ "title": title, "author": author, "records": preview_records(&collection) }))
+    }
+
+    /// `GET /api/highlights`: every available library book's highlights, in
+    /// title order, built in a scratch file so a large library keeps RSS flat.
+    /// `id` is the library id (links go to `#/highlights/<id>`), even where
+    /// the annotation id differs.
+    pub fn highlights_all(&self, stop: &Stop) -> Response {
+        let dir = self.store.root();
+        if let Err(response) = self.store.space().check(&dir, 0).map_err(intake_error) {
+            return response;
+        }
+        // Declared before the writer, which owns the file: on an early
+        // return the file closes first, then this removes it.
+        let (file, scratch) = match scratch_file(&dir) {
+            Ok(made) => made,
+            Err(e) => return write_error("Couldn't build the highlights list", e),
+        };
+        let mut writer = io::BufWriter::new(file);
+        if let Err(e) = writer.write_all(b"{\"books\":[") {
+            return write_error("Couldn't build the highlights list", e);
+        }
+        let mut count = 0usize;
+        let walk = self.for_each_highlighted_book(stop, |book, _, collection| {
+            if count > 0 {
+                writer.write_all(b",").map_err(|e| write_error("Couldn't build the highlights list", e))?;
+            }
+            let filename = book.path.file_name().unwrap_or_default().to_string_lossy();
+            let entry = json!({
+                "id": book.id,
+                "title": book.metadata.title,
+                "author": book.metadata.authors,
+                "filename": filename,
+                "records": preview_records(&collection),
+            });
+            serde_json::to_writer(&mut writer, &entry)
+                .map_err(|e| write_error("Couldn't build the highlights list", e.into()))?;
+            count += 1;
+            Ok(())
+        });
+        if let Err(response) = walk {
+            return response;
+        }
+        if let Err(e) = writer.write_all(b"]}") {
+            return write_error("Couldn't build the highlights list", e);
+        }
+        let finished = writer.into_inner().map_err(io::IntoInnerError::into_error).and_then(|mut file| {
+            let len = file.seek(SeekFrom::End(0))?;
+            file.rewind()?;
+            Ok((file, len))
+        });
+        match finished {
+            Ok((file, len)) => Response::scratch_json(file, len, scratch),
+            Err(e) => write_error("Couldn't build the highlights list", e),
+        }
+    }
+
+    /// Visits every available library book that has highlights, in title order,
+    /// checking `stop` per book. Only books with a manifest in
+    /// `data/annotations/` are loaded; unreadable collections are skipped.
+    fn for_each_highlighted_book(
+        &self,
+        stop: &Stop,
+        mut visit: impl FnMut(&Book, &str, Collection) -> Result<(), Response>,
+    ) -> Result<(), Response> {
+        if stop.check().is_err() {
+            return Err(err(503, "Wi-Fi transfer is stopping."));
+        }
+        let index = self.library.current();
+        let books = title_order(&index.books);
+        let annotated = annotation_manifests(&self.store);
+        for book in books {
+            if stop.check().is_err() {
+                return Err(err(503, "Wi-Fi transfer is stopping."));
+            }
+            let ann_id = annotation_id_of(book);
+            if !annotated.contains(ann_id) {
+                continue;
+            }
+            let collection = match Collection::load(&self.store, ann_id) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("web app: skipping unreadable highlights for {}: {e:#}", book.id);
+                    continue;
+                }
+            };
+            if collection.records.is_empty() {
+                continue;
+            }
+            visit(book, ann_id, collection)?;
+        }
+        Ok(())
     }
 
     /// `GET /api/highlights/<id>`: one book's highlights, bookmarks and notes as UTF-8
@@ -363,9 +439,6 @@ impl Books {
     /// Markdown, in saved order. Highlights of deleted books are omitted.
     /// Checks `stop` per book, so Done doesn't wait for a large library.
     pub fn highlights_zip(&self, stop: &Stop) -> Response {
-        let index = self.library.current();
-        let books = title_order(&index.books);
-
         let exported = annotations::exported_now();
         // Built in a file rather than memory: a large library's highlights
         // can take megabytes. Markdown compresses well, so the reserve covers
@@ -385,21 +458,7 @@ impl Books {
         let mut used_names = HashSet::new();
         let mut count = 0usize;
 
-        for book in books {
-            if stop.check().is_err() {
-                return err(503, "Wi-Fi transfer is stopping.");
-            }
-            let ann_id = annotation_id_of(book);
-            let collection = match Collection::load(&self.store, ann_id) {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("web app: skipping unreadable highlights for {}: {e:#}", book.id);
-                    continue;
-                }
-            };
-            if collection.records.is_empty() {
-                continue;
-            }
+        let walk = self.for_each_highlighted_book(stop, |book, ann_id, collection| {
             let exp = export::Export {
                 title: book.metadata.title.clone(),
                 author: book.metadata.authors.clone(),
@@ -428,9 +487,13 @@ impl Books {
                 .and_then(|()| writer.write_all(md.as_bytes()).map_err(Into::into))
             {
                 log::warn!("web app: adding the highlights of {} to the zip: {e}", book.id);
-                return err(500, "Couldn't build the highlights archive.");
+                return Err(err(500, "Couldn't build the highlights archive."));
             }
             count += 1;
+            Ok(())
+        });
+        if let Err(response) = walk {
+            return response;
         }
         if count == 0 {
             return err(404, "No highlights to download.");
@@ -486,6 +549,26 @@ fn title_order(books: &[Book]) -> Vec<&Book> {
 
 fn annotation_id_of(book: &Book) -> &str {
     if book.annotation_id.is_empty() { &book.id } else { &book.annotation_id }
+}
+
+/// Maps a book's annotation records to the JSON shape shared by
+/// `/api/highlights/<id>/preview` and `/api/highlights`.
+fn preview_records(collection: &Collection) -> Vec<Value> {
+    collection
+        .records
+        .iter()
+        .map(|a| {
+            json!({
+                "kind": a.kind,
+                "style": a.style,
+                "color": a.color,
+                "quotation": a.quotation,
+                "chapter": a.chapter,
+                "note": a.note.as_deref().map(str::trim).filter(|n| !n.is_empty()),
+                "created": annotations::created_local(&a.created),
+            })
+        })
+        .collect()
 }
 
 /// Saves a book's body (`buf` holds its first `first_len` bytes) under a

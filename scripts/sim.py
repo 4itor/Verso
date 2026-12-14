@@ -901,6 +901,211 @@ def serve_dictionaries(folder, catalog, stall=None, part=0.4):
     return f'http://127.0.0.1:{server.server_port}/catalog.json'
 
 
+# ---- The Wi-Fi transfer page in a browser ----
+
+class WebApp:
+    """The Wi-Fi transfer page, served by a headless simulator held open
+    (`--hold`) on the Wi-Fi transfer screen, for browser captures:
+
+        data = sim.state(out / 'state/web', books)
+        sim.screenshots(data, ['Screenshot 2026-12-09 14.32.10.png'])
+        with sim.WebApp(data, books) as app, sim.Chrome() as page:
+            ann = app.books()[0]['annotation_id']
+            sim.highlights(data, ann, [{'quotation': 'A line worth keeping'}])
+            page.goto(app.url, 390)
+            page.shot(out / 'books-390.png')
+
+    `transfer` is VERSO_SIM_TRANSFER (`code=none`: no sign-in). The
+    annotation identity comes from the library the simulator scanned."""
+
+    def __init__(self, data, library, port=18080, transfer='code=none'):
+        self.data, self.library, self.port, self.transfer = Path(data), library, port, transfer
+        self.url = f'http://127.0.0.1:{port}/'
+        self.proc = None
+
+    def __enter__(self):
+        import time
+        import urllib.request
+        if LANGUAGE is not None:
+            apply_language(self.data)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('VERSO_')}
+        env.update(VERSO_SIM_BATTERY='82', RUST_LOG='error', VERSO_DATA=str(self.data),
+                   VERSO_SIM_TRANSFER=self.transfer, VERSO_TRANSFER_PORT=str(self.port))
+        if self.library:
+            lib = self.library
+            env['VERSO_BOOKS'] = os.pathsep.join(map(str, lib if isinstance(lib, (list, tuple)) else [lib]))
+        self.proc = subprocess.Popen([str(VERSO), '--screenshot', str(self.data / 'kindle.png'), '--screen',
+                                      'transfer', '--hold'], env=env, cwd=ROOT, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 60
+        while True:
+            assert self.proc.poll() is None, f'simulator exited with {self.proc.returncode}'
+            try:
+                urllib.request.urlopen(self.url, timeout=1).read()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, 'the transfer page never answered'
+                time.sleep(0.2)
+        # The first listing waits for the library scan.
+        while not self.books() and self.library and time.monotonic() < deadline:
+            time.sleep(0.2)
+        return self
+
+    def __exit__(self, *exc):
+        self.proc.terminate()
+        self.proc.wait(timeout=20)
+
+    def api(self, path):
+        import urllib.request
+        request = urllib.request.Request(self.url + path.lstrip('/'), headers={'X-Verso-Request': '1'})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
+
+    def books(self):
+        """The library's books from library.json (with `annotation_id`)."""
+        path = self.data / 'library.json'
+        return read_json(path)['books'] if path.exists() else []
+
+
+def screenshots(data, names, source=FIXTURES / 'markdown-cover.png'):
+    """Puts a copy of `source` in the Screenshots folder under each name."""
+    folder = Path(data) / 'screenshots'
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        shutil.copyfile(source, folder / name)
+
+
+def highlights(data, book, records):
+    """Writes annotation records and their manifest for the book whose
+    annotation identity is `book`, replacing any before. Each record is a
+    dict of the fields that differ from a plain yellow highlight:
+    `quotation`, `note`, `chapter`, `created`, `style`, `color`, `kind`."""
+    folder = Path(data) / 'annotations'
+    folder.mkdir(parents=True, exist_ok=True)
+    ids = []
+    for i, fields in enumerate(records):
+        rid = f'{book}-{i}'
+        record = {'version': 1, 'id': rid, 'book': book, 'fingerprint': '',
+                  'range': {'start': f'/body/p[{i + 1}]', 'end': f'/body/p[{i + 1}].10'},
+                  'quotation': '', 'created': '2026-12-01 09:00:00', 'chapter': '', 'note': None,
+                  'provenance': None, **fields}
+        write_json(folder / f'{rid}.json', record)
+        ids.append(rid)
+    write_json(folder / f'book-{book}.json', {'version': 1, 'records': ids, 'sources': []})
+
+
+CHROME = next((c for c in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser')
+               if shutil.which(c)), None)
+
+
+class Chrome:
+    """Headless Chrome driven over the DevTools protocol on a pipe
+    (`--remote-debugging-pipe`: no WebSocket library needed), one tab.
+    `goto(url, width)` loads a page at a CSS width (a phone below 600 px),
+    `js(expr)` evaluates (awaiting promises), `click(selector)`,
+    `wait(expr)` polls until truthy, and `shot(png)` saves the viewport
+    (`full=True`: the whole page)."""
+
+    def __init__(self):
+        import tempfile
+        assert CHROME, 'no Chrome or Chromium on PATH'
+        self.profile = tempfile.TemporaryDirectory(prefix='verso-chrome-')
+        to_chrome, self._out = os.pipe()
+        self._in, from_chrome = os.pipe()
+        # Chrome reads commands on fd 3 and writes replies on fd 4.
+        self.proc = subprocess.Popen(
+            ['sh', '-c', f'exec "$@" 3<&{to_chrome} 4>&{from_chrome}', 'chrome', CHROME, '--headless=new',
+             '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars',
+             '--disable-gpu', f'--user-data-dir={self.profile.name}', 'about:blank'],
+            pass_fds=(to_chrome, from_chrome), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(to_chrome)
+        os.close(from_chrome)
+        self._buf, self._next, self.session = b'', 0, None
+        self.width, self.height = 1100, 800
+
+    def __enter__(self):
+        target = self.send('Target.createTarget', url='about:blank')['targetId']
+        self.session = self.send('Target.attachToTarget', targetId=target, flatten=True)['sessionId']
+        self.send('Page.enable')
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.send('Browser.close', session=False)
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        os.close(self._in)
+        os.close(self._out)
+        self.profile.cleanup()
+
+    def _read(self):
+        while b'\0' not in self._buf:
+            chunk = os.read(self._in, 1 << 16)
+            assert chunk, 'Chrome closed the pipe'
+            self._buf += chunk
+        message, self._buf = self._buf.split(b'\0', 1)
+        return json.loads(message)
+
+    def send(self, method, session=True, **params):
+        self._next += 1
+        message = {'id': self._next, 'method': method, 'params': params}
+        if session and self.session:
+            message['sessionId'] = self.session
+        os.write(self._out, json.dumps(message).encode() + b'\0')
+        while True:
+            reply = self._read()
+            if reply.get('id') == self._next:
+                assert 'error' not in reply, f'{method}: {reply["error"]}'
+                return reply.get('result', {})
+
+    def size(self, width, height=None):
+        """The viewport in CSS pixels; a phone (2x, touch) below 600 px."""
+        phone = width < 600
+        self.width, self.height = width, height or (844 if phone else 800)
+        self.send('Emulation.setDeviceMetricsOverride', width=self.width, height=self.height,
+                  deviceScaleFactor=2 if phone else 1, mobile=phone)
+        self.send('Emulation.setTouchEmulationEnabled', enabled=phone)
+        # A phone reports a coarse pointer, so (pointer: coarse) CSS applies.
+        self.send('Emulation.setEmulatedMedia',
+                  features=[{'name': 'pointer', 'value': 'coarse'}] if phone else [])
+
+    def goto(self, url, width=None):
+        if width:
+            self.size(width)
+        self.send('Page.navigate', url=url)
+        self.wait('document.readyState === "complete"')
+
+    def js(self, expression):
+        result = self.send('Runtime.evaluate', expression=expression, awaitPromise=True, returnByValue=True)
+        assert 'exceptionDetails' not in result, f'{expression}: {result["exceptionDetails"]}'
+        return result['result'].get('value')
+
+    def wait(self, expression, timeout=10):
+        import time
+        deadline = time.monotonic() + timeout
+        while not self.js(f'!!({expression})'):
+            assert time.monotonic() < deadline, f'timed out waiting for {expression}'
+            time.sleep(0.1)
+        time.sleep(0.15)  # A frame for layout and images.
+
+    def click(self, selector):
+        self.wait(f'document.querySelector({json.dumps(selector)})')
+        self.js(f'document.querySelector({json.dumps(selector)}).click()')
+
+    def shot(self, png, full=False):
+        params = {'format': 'png'}
+        if full:
+            height = self.js('document.documentElement.scrollHeight')
+            params.update(captureBeyondViewport=True,
+                          clip={'x': 0, 'y': 0, 'width': self.width, 'height': height, 'scale': 1})
+        import base64
+        Path(png).parent.mkdir(parents=True, exist_ok=True)
+        Path(png).write_bytes(base64.b64decode(self.send('Page.captureScreenshot', **params)['data']))
+
+
 if __name__ == '__main__':
     if len(sys.argv) != 3:
         print('usage: python3 scripts/sim.py <root-a> <root-b>  # list PNGs that differ', file=sys.stderr)

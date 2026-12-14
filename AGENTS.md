@@ -183,6 +183,17 @@ changed, and move the plan to `notes/archive/` (listed in its `README.md`).
   network. `notes/` there is the shared one; commit to it with `git -C notes`
   as usual. Removal refuses a worktree with uncommitted changes.
 
+## Worker agents
+
+Worker agents (OpenCode, Command Code) run through the user-level `delegate`
+skill; in this repository:
+
+- Read-only OpenCode workers use the `verso-readonly` agent
+  (`--agent verso-readonly`), kept in `~/.config/opencode/agents/` with a
+  copy in `notes/skills/bug-hunt/opencode-agents/`.
+- A worker that needs its own checkout gets a worktree from
+  `scripts/worktree-create.sh` (see Worktrees), never `git worktree add`.
+
 ## Working with the user
 
 - **Questions get answers; instructions get action.** "How would we…", "what do

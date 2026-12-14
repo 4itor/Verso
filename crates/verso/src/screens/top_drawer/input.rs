@@ -1,6 +1,7 @@
 //! Touches on the drawer, and the [`DrawerEvent`]s they ask for.
 
 use super::*;
+use crate::screens::settings::PageId;
 
 impl TopDrawer {
     pub fn on_gesture(&mut self, g: &Gesture) -> Option<DrawerEvent> {
@@ -91,12 +92,21 @@ impl TopDrawer {
             }
             return self.rotation.picker.on_gesture(g).map(DrawerEvent::Orientation);
         }
-        let mut tapped = None;
+        let (mut tapped, mut held) = (None, None);
         for (i, (tile, press)) in self.tiles.iter_mut().enumerate() {
             let area = self.layout.tiles.get(i).copied().unwrap_or_default();
-            if press.on_gesture(g, area) == Some(PressEvent::Tap) {
-                tapped = Some(*tile);
+            match press.on_gesture(g, area) {
+                Some(PressEvent::Tap) => tapped = Some(*tile),
+                Some(PressEvent::LongPress) => held = Some(*tile),
+                _ => {}
             }
+        }
+        // A long press opens the tile's page while the finger is still down,
+        // as the library's long-press menu does; the Moves and lift that
+        // follow reach that page, whose widgets saw no Down. Not through
+        // `activate`: it would open the rotation panel for Orientation.
+        if let Some(tile) = held {
+            return tile.settings_page().map(DrawerEvent::OpenSettings);
         }
         self.activate(tapped?)
     }
@@ -157,7 +167,7 @@ impl TopDrawer {
             Tile::Sleep => Some(DrawerEvent::Sleep),
             Tile::Exit => Some(DrawerEvent::Exit),
             Tile::Report => Some(DrawerEvent::Report),
-            Tile::About => Some(DrawerEvent::About),
+            Tile::About => Some(DrawerEvent::OpenSettings(PageId::About)),
             Tile::PageAnimation => {
                 let on = !self.page_animation?;
                 self.page_animation = Some(on);

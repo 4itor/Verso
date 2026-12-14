@@ -516,24 +516,120 @@ impl Store {
     pub fn color_mode(&self) -> crate::gfx::ColorMode {
         self.color
     }
+    /// Worker clone: keeps data paths, caches, counters and device facts, and
+    /// strips the lazy service handles so workers never hold `Arc` cycles back
+    /// to themselves or spin up sibling services. Every field of `Store` is
+    /// named here so adding a new one forces deciding whether workers share it.
+    ///
+    /// Pass `keep_library_worker = true` only when the worker needs
+    /// `running_library_worker()` (catalogue downloads); the library worker
+    /// itself must strip it.
+    fn without_services(&self, keep_library_worker: bool) -> Self {
+        let Self {
+            root,
+            sleep_pictures,
+            sleep_cache,
+            wordforms,
+            dictionary_downloads_dir,
+            dictionary_downloads: _,
+            catalog_downloads: _,
+            dictionary_service: _,
+            dictionary_folder_revision,
+            library_worker,
+            space,
+            selected_home,
+            opened_leader,
+            settings_saves,
+            settings_cache,
+            l10n_override: _,
+            settings_write,
+            catalogs_cache,
+            catalogs_write,
+            catalog_saves,
+            catalog_auths,
+            book_saves,
+            removed_books,
+            bulk_saves,
+            updates: _,
+            online: _,
+            sync: _,
+            wifi: _,
+            live_data_edited,
+            color,
+            panel,
+            model_name,
+            page_buttons,
+            frame_tap,
+            eclipse_waveforms,
+            accelerometer,
+            page_animation,
+            keeps_light,
+            bluetooth,
+            light_sensor,
+            shown,
+            ui_font_failed,
+            fonts,
+        } = self;
+        Self {
+            root: root.clone(),
+            sleep_pictures: sleep_pictures.clone(),
+            sleep_cache: sleep_cache.clone(),
+            wordforms: wordforms.clone(),
+            dictionary_downloads_dir: dictionary_downloads_dir.clone(),
+            dictionary_downloads: Default::default(),
+            catalog_downloads: Default::default(),
+            dictionary_service: Default::default(),
+            dictionary_folder_revision: dictionary_folder_revision.clone(),
+            library_worker: if keep_library_worker { library_worker.clone() } else { Default::default() },
+            space: space.clone(),
+            selected_home: selected_home.clone(),
+            opened_leader: opened_leader.clone(),
+            settings_saves: settings_saves.clone(),
+            settings_cache: settings_cache.clone(),
+            l10n_override: None,
+            settings_write: settings_write.clone(),
+            catalogs_cache: catalogs_cache.clone(),
+            catalogs_write: catalogs_write.clone(),
+            catalog_saves: catalog_saves.clone(),
+            catalog_auths: catalog_auths.clone(),
+            book_saves: book_saves.clone(),
+            removed_books: removed_books.clone(),
+            bulk_saves: bulk_saves.clone(),
+            updates: Default::default(),
+            online: Default::default(),
+            sync: Default::default(),
+            wifi: Default::default(),
+            live_data_edited: live_data_edited.clone(),
+            color: *color,
+            panel: *panel,
+            model_name: model_name.clone(),
+            page_buttons: *page_buttons,
+            frame_tap: *frame_tap,
+            eclipse_waveforms: *eclipse_waveforms,
+            accelerometer: *accelerometer,
+            page_animation: *page_animation,
+            keeps_light: *keeps_light,
+            bluetooth: bluetooth.clone(),
+            light_sensor: light_sensor.clone(),
+            shown: shown.clone(),
+            ui_font_failed: ui_font_failed.clone(),
+            fonts: fonts.clone(),
+        }
+    }
     /// The clone the catalogue download service holds: the data paths and
-    /// shared counters, but not its own service registry — the service is
-    /// reached through `catalog_downloads`, and a held clone sharing that
-    /// lock would keep the service (and this store) alive forever.
+    /// shared counters, plus the running library worker handle (for intake),
+    /// without the other lazy service registries.
     pub(crate) fn catalog_context(&self) -> Self {
-        Self { catalog_downloads: Default::default(), ..self.clone() }
+        self.without_services(true)
     }
     /// A worker keeps the data paths and counters, without owning its service registry.
     pub(crate) fn dictionary_context(&self) -> Self {
-        Self {
-            dictionary_service: Default::default(),
-            dictionary_downloads: Default::default(),
-            catalog_downloads: Default::default(),
-            sync: Default::default(),
-            wifi: Default::default(),
-            l10n_override: None,
-            ..self.clone()
-        }
+        self.without_services(false)
+    }
+    /// The clone the library worker holds: strips every lazy service handle,
+    /// including `library_worker` and `dictionary_downloads`.
+    fn library_worker_context(&self) -> Self {
+        self.without_services(false)
     }
     /// Returns the shared library worker, starting one if none is running.
     pub fn library_worker(&self, waker: crate::platform::Waker) -> crate::library::worker::Worker {
@@ -541,15 +637,7 @@ impl Store {
         if let Some(inner) = slot.upgrade() {
             return crate::library::worker::Worker::from_inner(inner);
         }
-        let context = Self {
-            dictionary_service: Default::default(),
-            catalog_downloads: Default::default(),
-            library_worker: Default::default(),
-            sync: Default::default(),
-            wifi: Default::default(),
-            l10n_override: None,
-            ..self.clone()
-        };
+        let context = self.library_worker_context();
         let worker = crate::library::worker::Worker::new(context, self.library_folders(), waker);
         *slot = worker.weak();
         worker
@@ -1927,5 +2015,27 @@ mod tests {
         assert_eq!(changed[0].0, "saved");
         assert!(!changed[0].1.finished);
         Ok(())
+    }
+
+    #[test]
+    fn library_worker_context_strips_service_handles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        let ctx = store.library_worker_context();
+        assert!(!std::sync::Arc::ptr_eq(&ctx.dictionary_service, &store.dictionary_service));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.dictionary_downloads, &store.dictionary_downloads));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.catalog_downloads, &store.catalog_downloads));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.library_worker, &store.library_worker));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.sync, &store.sync));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.wifi, &store.wifi));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.updates, &store.updates));
+        assert!(!std::sync::Arc::ptr_eq(&ctx.online, &store.online));
+        assert!(ctx.l10n_override.is_none());
+        assert!(std::sync::Arc::ptr_eq(&ctx.space, &store.space));
+        assert!(std::sync::Arc::ptr_eq(&ctx.book_saves, &store.book_saves));
+        let catalog = store.catalog_context();
+        assert!(std::sync::Arc::ptr_eq(&catalog.library_worker, &store.library_worker));
+        assert!(!std::sync::Arc::ptr_eq(&catalog.catalog_downloads, &store.catalog_downloads));
+        assert!(!std::sync::Arc::ptr_eq(&catalog.dictionary_downloads, &store.dictionary_downloads));
     }
 }

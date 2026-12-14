@@ -6,7 +6,9 @@
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
 //! `--settle` (a second for background work) and `--sleep` (the power
-//! button; all repeatable, played in order) run first.
+//! button; all repeatable, played in order) run first. `--hold` keeps the
+//! headless run going after them until it is stopped (browser captures of
+//! the Wi-Fi transfer page).
 //! `--device pw6` (or another preset: `basic-167`, `oasis3`, `colorsoft`,
 //! `clara-bw`, `libra-colour`, …) picks the simulated Kindle or Kobo, with
 //! or without a window (platform/sim_device.rs).
@@ -223,6 +225,7 @@ fn parse_args() -> Result<Options> {
             }
             "--settle" => opts.script.push(ScriptStep::Settle),
             "--sleep" => opts.script.push(ScriptStep::Sleep),
+            "--hold" => opts.script.push(ScriptStep::Hold),
             other => bail!("unknown argument {other:?} (see the top of main.rs)"),
         }
     }

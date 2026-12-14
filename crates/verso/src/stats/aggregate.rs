@@ -515,18 +515,31 @@ impl History {
         Streaks { current, longest }
     }
 
-    /// `sessions`, newest first.
-    fn entries<'a>(&'a self, sessions: &'a [(Day, ReadingSession)]) -> impl Iterator<Item = Entry<'a>> {
-        sessions.iter().rev().map(|(day, session)| Entry {
-            day: *day,
-            session,
-            title: self.books.get(&session.book_id).map_or("", |r| r.title.as_str()),
-        })
+    fn entry<'a>(&'a self, day: Day, session: &'a ReadingSession) -> Entry<'a> {
+        Entry { day, session, title: self.books.get(&session.book_id).map_or("", |r| r.title.as_str()) }
     }
 
-    /// A book's sessions, newest first.
+    /// `sessions`, newest first.
+    fn entries<'a>(&'a self, sessions: &'a [(Day, ReadingSession)]) -> impl Iterator<Item = Entry<'a>> {
+        sessions.iter().rev().map(|(day, session)| self.entry(*day, session))
+    }
+
+    /// A book's sessions, newest first. The test oracle for
+    /// `session_indices` + `sessions_at`, which `BookSheet` caches instead.
+    #[cfg(test)]
     pub fn sessions_of(&self, book_id: &str) -> Vec<Entry<'_>> {
         self.entries(&self.sessions).filter(|e| e.session.book_id == book_id).collect()
+    }
+
+    /// The indexes into `sessions` of a book's sessions, newest first:
+    /// the order `sessions_of` gives them in.
+    pub fn session_indices(&self, book_id: &str) -> Vec<usize> {
+        (0..self.sessions.len()).rev().filter(|&i| self.sessions[i].1.book_id == book_id).collect()
+    }
+
+    /// The entries at `session_indices`, skipping indexes past the end.
+    pub fn sessions_at(&self, indices: &[usize]) -> Vec<Entry<'_>> {
+        indices.iter().filter_map(|&i| self.sessions.get(i)).map(|(day, session)| self.entry(*day, session)).collect()
     }
 
     /// The books `filter` lists, in its order.

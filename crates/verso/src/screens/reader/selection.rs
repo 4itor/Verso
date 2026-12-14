@@ -62,6 +62,11 @@ impl SelectionState {
         self.selected.is_some() || self.busy() || self.dragging
     }
 
+    /// The current touch is the selection's, as one that dismissed it is.
+    pub fn owns_touch(&self) -> bool {
+        self.captured
+    }
+
     pub fn take_released(&mut self) -> Option<String> {
         if !self.released || self.busy() {
             return None;

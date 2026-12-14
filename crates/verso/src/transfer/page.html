@@ -141,10 +141,46 @@ details.group[open] summary::before { content: "▾"; }
 .icon-btn:hover { background: var(--wash); color: var(--ink); border-color: var(--line); }
 .icon-btn.del:hover { color: var(--danger); }
 .icon-btn svg { width: 1.05rem; height: 1.05rem; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* On a phone every icon button is a 44 px touch target. */
+@media (pointer: coarse) {
+  .icon-btn, .shot-viewer-btn { width: 2.75rem; height: 2.75rem; }
+}
 .hl-head {
   display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; justify-content: space-between;
   margin-bottom: .75rem;
 }
+.hl-switch { margin: 0 0 .85rem; }
+#highlights .toolbar { margin-top: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .9rem; }
+.chip {
+  display: inline-flex; align-items: center; gap: .38rem; padding: .32rem .7rem; border-radius: 999px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink2); font-size: .88rem; cursor: pointer;
+}
+.chip:hover { border-color: var(--ink2); color: var(--ink); }
+.chip[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; }
+.chip-dot {
+  width: .62rem; height: .62rem; border-radius: 50%; background: var(--mark); flex: none;
+  border: 1px solid rgba(0, 0, 0, .18);
+}
+.chip[aria-pressed="true"] .chip-dot { border-color: rgba(255, 255, 255, .6); }
+.chip-dot[data-color="yellow"] { --mark: #e5b800; }
+.chip-dot[data-color="orange"] { --mark: #e66e00; }
+.chip-dot[data-color="blue"] { --mark: #1e64dc; }
+.chip-dot[data-color="pink"] { --mark: #d23282; }
+.chip-dot[data-color="green"] { --mark: #28963c; }
+.hl-all-source {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .45rem;
+  margin: 0 0 .55rem; font-size: .86rem; color: var(--ink2);
+}
+.hl-all-book { color: var(--ink); font-weight: 600; text-decoration: none; word-break: break-word; }
+.hl-all-book:hover { text-decoration: underline; }
+.hl-all-chapter { word-break: break-word; }
+.hl-all-list .hlp-bookmark {
+  flex-wrap: wrap; padding: .75rem 1rem; background: #fff;
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+.hl-all-list .hlp-bookmark .hl-all-source { flex-basis: 100%; margin: 0 0 .25rem; }
+.hl-more-wrap { margin-top: 1rem; text-align: center; }
 .hl-summary { color: var(--ink2); font-size: .92rem; }
 .hl-open {
   border: 0; background: none; padding: 0; border-radius: .2rem; text-align: left;
@@ -164,7 +200,7 @@ details.group[open] summary::before { content: "▾"; }
 .drop-hint { margin: .55rem 0 0; color: var(--ink2); font-size: .88rem; }
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(29, 29, 27, .35);
-  display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 10;
+  display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 30; /* above the viewers (20) */
 }
 .modal {
   max-width: 26rem; width: 100%; background: #fff; border: 1px solid var(--line);
@@ -238,7 +274,10 @@ details.group[open] summary::before { content: "▾"; }
 }
 .shot-viewer-img {
   flex: 1; min-height: 0; width: 100%; object-fit: contain; touch-action: pan-y;
-  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  -webkit-user-select: none; user-select: none;
+  /* No `-webkit-touch-callout: none` here: the long-press menu (Save to
+     Photos, Share, Copy) is how iOS shares from this plain-HTTP page, where
+     navigator.share is unavailable. */
 }
 .shot-viewer-bar {
   display: flex; align-items: center; gap: .5rem;
@@ -250,6 +289,7 @@ details.group[open] summary::before { content: "▾"; }
   color: rgba(255, 255, 255, .75); font-size: .85rem;
 }
 .shot-viewer-count { flex: none; font-size: .9rem; font-variant-numeric: tabular-nums; }
+a.shot-viewer-btn { text-decoration: none; }
 .shot-viewer-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 2.75rem; height: 2.75rem; padding: 0; border-radius: .5rem;
@@ -316,6 +356,14 @@ details.group[open] summary::before { content: "▾"; }
   font-size: .72rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
 }
 .hlp-meta { margin: .65rem 0 0; color: var(--ink2); font-size: .8rem; }
+.hlp-searchbar { padding: .55rem .9rem; border-bottom: 1px solid var(--line); background: #fff; }
+.hlp-searchbar input { width: 100%; }
+.hlp-foot { display: flex; align-items: center; gap: .6rem; margin: .65rem 0 0; }
+.hlp-foot .hlp-meta { flex: 1; margin: 0; }
+.hlp-copy { flex: none; padding: .3rem .7rem; font-size: .88rem; }
+/* The textarea text is copied from: kept focusable and selectable (a
+   display:none one copies nothing), just invisible. */
+.copy-source { position: fixed; top: 0; left: 0; border: 0; padding: 0; opacity: 0; pointer-events: none; }
 .hlp-bookmark {
   display: flex; align-items: baseline; gap: .55rem; padding: .55rem .2rem;
   color: var(--ink2); font-size: .92rem; border-bottom: 1px dashed var(--line);
@@ -410,31 +458,58 @@ footer a { color: inherit; }
         </div>
       </div>
 
-      <div id="books-list"></div>
+      <div id="books-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
 
     <section role="tabpanel" id="highlights" aria-labelledby="tab-highlights" hidden>
-      <div class="toolbar">
-        <div class="search-wrap">
-          <input type="search" id="hl-search" placeholder="Search books…" aria-label="Search highlighted books"
-                 data-i18n-placeholder="web-search-books-placeholder" data-i18n-aria="web-search-highlighted-label">
+      <div class="hl-switch">
+        <div class="seg" role="group" aria-label="Highlights view" data-i18n-aria="web-hl-view-label">
+          <button type="button" id="hl-mode-books" aria-pressed="true" data-i18n="web-hl-by-book">By book</button>
+          <button type="button" id="hl-mode-all" aria-pressed="false" data-i18n="web-hl-all">All highlights</button>
         </div>
       </div>
 
-      <div id="hl-head" class="hl-head" hidden>
-        <span id="hl-summary" class="hl-summary"></span>
-        <a class="btn" id="hl-zip" href="/api/highlights.zip" download="verso-highlights.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
+      <div id="hl-books-view">
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="hl-search" placeholder="Search books…" aria-label="Search highlighted books"
+                   data-i18n-placeholder="web-search-books-placeholder" data-i18n-aria="web-search-highlighted-label">
+          </div>
+        </div>
+
+        <div id="hl-head" class="hl-head" hidden>
+          <span id="hl-summary" class="hl-summary"></span>
+          <a class="btn" id="hl-zip" href="/api/highlights.zip" download="verso-highlights.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
+        </div>
+        <div id="hl-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
       </div>
-      <div id="hl-list"></div>
+
+      <div id="hl-all-view" hidden>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="hl-all-search" placeholder="Search all highlights…" aria-label="Search all highlights"
+                   data-i18n-placeholder="web-hl-all-search-placeholder" data-i18n-aria="web-hl-all-search-label">
+          </div>
+        </div>
+        <div id="hl-all-chips" class="chips" role="group" aria-label="Filter highlights" data-i18n-aria="web-hl-filter-label" hidden></div>
+        <div id="hl-all-head" class="hl-head" hidden>
+          <span id="hl-all-summary" class="hl-summary"></span>
+        </div>
+        <div id="hl-all-list"></div>
+      </div>
     </section>
 
     <section role="tabpanel" id="screenshots" aria-labelledby="tab-screenshots" hidden>
       <div id="shot-notices" class="notices" aria-live="polite"></div>
       <div id="shot-head" class="hl-head" hidden>
         <span id="shot-summary" class="hl-summary"></span>
+        <div class="seg" role="group" aria-label="Sort screenshots" data-i18n-aria="web-shots-sort-label">
+          <button type="button" id="shot-sort-newest" aria-pressed="true" data-i18n="web-shots-newest">Newest</button>
+          <button type="button" id="shot-sort-oldest" aria-pressed="false" data-i18n="web-shots-oldest">Oldest</button>
+        </div>
         <a class="btn" id="shot-zip" href="/api/screenshots.zip" download="verso-screenshots.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
       </div>
-      <div id="shot-list"></div>
+      <div id="shot-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
 
     <section role="tabpanel" id="dictionaries" aria-labelledby="tab-dictionaries" hidden>
@@ -468,7 +543,7 @@ footer a { color: inherit; }
         <span id="dict-count" class="hl-summary"></span>
       </div>
 
-      <div id="dict-list"></div>
+      <div id="dict-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
     <section role="tabpanel" id="files" aria-labelledby="tab-files" hidden>
       <div id="files-shortcuts" class="shortcuts"></div>
@@ -512,7 +587,7 @@ footer a { color: inherit; }
         <label class="switch"><input type="checkbox" id="files-hidden"> <span data-i18n="web-files-show-hidden">Show hidden files</span></label>
       </div>
 
-      <div id="files-list"></div>
+      <div id="files-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
     <section role="tabpanel" id="settings" aria-labelledby="tab-settings" hidden>
       <h2 class="settings-title" data-i18n="web-settings-translation">Translation</h2>
@@ -574,7 +649,7 @@ footer a { color: inherit; }
       <p id="catalog-readonly" class="readonly-note" hidden></p>
       <div id="catalog-notices" class="notices" aria-live="polite"></div>
       <div class="settings-card">
-        <div id="catalog-list"></div>
+        <div id="catalog-list"><p class="settings-hint" data-i18n="web-loading">Loading…</p></div>
         <div class="key-form" id="catalog-add-row">
           <button type="button" class="primary" id="catalog-add" data-i18n="web-catalog-add">Add catalogue</button>
         </div>
@@ -645,6 +720,8 @@ footer a { color: inherit; }
   <div class="shot-viewer-bar">
     <span id="shot-viewer-name" class="shot-viewer-name"></span>
     <span id="shot-viewer-count" class="shot-viewer-count" aria-live="polite"></span>
+    <a id="shot-viewer-download" class="shot-viewer-btn" href="#" download data-i18n-title="web-download" data-i18n-aria="web-download" title="Download" aria-label="Download"></a>
+    <button type="button" id="shot-viewer-delete" class="shot-viewer-btn" data-i18n-title="web-delete" data-i18n-aria="web-delete" title="Delete" aria-label="Delete"></button>
     <button type="button" id="shot-viewer-prev" class="shot-viewer-btn" aria-label="Previous screenshot" data-i18n-aria="web-shot-prev"></button>
     <button type="button" id="shot-viewer-next" class="shot-viewer-btn" aria-label="Next screenshot" data-i18n-aria="web-shot-next"></button>
     <button type="button" id="shot-viewer-close" class="shot-viewer-btn" aria-label="Close preview" data-i18n-aria="web-shot-close"></button>
@@ -656,6 +733,10 @@ footer a { color: inherit; }
     <button type="button" id="hl-preview-close" class="icon-btn" aria-label="Close preview" data-i18n-aria="web-shot-close" title="Close" data-i18n-title="web-close"></button>
     <span id="hl-preview-bar-title" class="hlp-bar-title"></span>
     <a class="btn" id="hl-preview-download" download="" data-i18n="web-download">Download</a>
+  </div>
+  <div class="hlp-searchbar">
+    <input type="search" id="hl-preview-search" placeholder="Search highlights…" aria-label="Search this book's highlights"
+           data-i18n-placeholder="web-hl-preview-search-placeholder" data-i18n-aria="web-hl-preview-search-label">
   </div>
   <div class="hlp-scroll" id="hl-preview-scroll">
     <article class="hlp-page" id="hl-preview-body" aria-live="polite"></article>
@@ -752,6 +833,10 @@ function show(view) {
   if (view !== "app") {
     closeConfirm();
     closeDialog(false);
+    // An open overlay closes and leaves its route; a deep link not open
+    // yet keeps it, for after sign-in.
+    if (!$("shot-viewer").hidden) dropOverlayRoute("screenshots");
+    if (!$("hl-preview").hidden) dropOverlayRoute("highlights");
     closeShotViewer();
     closeHighlightPreview();
   }
@@ -825,7 +910,7 @@ async function signIn(code, retries = 2) {
     });
     if (response.ok) {
       $("code").value = "";
-      if (await loadStatus()) await Promise.all([loadBooks(), loadDictionaries()]);
+      if (await loadStatus()) await startApp();
       return;
     }
     const error = (await response.json().catch(() => ({}))).error;
@@ -849,47 +934,264 @@ $("form").addEventListener("submit", (event) => {
   signIn($("code").value.trim());
 });
 
+// ---- Routing ----
+//
+// Hash routes: #/books, #/highlights[/all|/<book id>], #/screenshots[/<name>],
+// #/dictionaries, #/files[/<path>], #/settings, with ?q= on the Books and
+// Highlights searches, chip filters on All highlights and ?sort=oldest on
+// Screenshots. route() parses the
+// hash (nothing else reads it) and applyRoute() shows it. Routes are written
+// only with pushState and replaceState: push for navigation, replace for
+// searches, chips, stepping and the page's own fixes. Entries the page pushes
+// carry {verso: 1}, so closing an overlay it opened goes back over that entry.
+// Route strings end up in bookmarks: keep the grammar stable.
+const TABS = ["books", "highlights", "screenshots", "dictionaries", "files", "settings"];
+const HL_COLORS = ["yellow", "orange", "blue", "pink", "green"];
 let activeTab = "books";
-for (const tab of document.querySelectorAll("[role=tab]")) {
-  tab.addEventListener("click", () => select(tab.id.slice(4)));
+let appliedHash = null; // the route last applied or written, as routeHash() puts it
+let appliedState = null; // its history entry's state
+let routeSerial = 0;
+let overlayOpener = null; // what to focus when the overlay a click opened closes
+
+function route() {
+  const hash = location.hash;
+  // The QR link signs in: read and removed before any routing.
+  if (hash.startsWith("#code=")) return { tab: "books", code: new URLSearchParams(hash.slice(1)).get("code") || "" };
+  const raw = hash.replace(/^#\/?/, "");
+  const at = raw.indexOf("?");
+  const params = new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
+  let parts = [];
+  try {
+    parts = (at < 0 ? raw : raw.slice(0, at)).split("/").filter(Boolean).map(decodeURIComponent);
+  } catch (_) {}
+  const tab = TABS.includes(parts[0]) ? parts[0] : "books";
+  const rest = tab === parts[0] ? parts.slice(1) : [];
+  const r = { tab };
+  if (tab === "highlights" && rest.length) {
+    if (rest[0] === "all") {
+      r.all = true;
+      if (params.get("note") === "1") r.note = true;
+      const color = params.get("color") || "";
+      if (HL_COLORS.includes(color)) r.color = color;
+      if (params.get("bookmark") === "1") r.bookmark = true;
+    } else {
+      r.id = rest[0];
+    }
+  } else if (tab === "screenshots") {
+    if (rest.length) r.name = rest[0];
+    if (params.get("sort") === "oldest") r.sort = "oldest";
+  }
+  else if (tab === "files") r.path = rest.join("/");
+  if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
+  return r;
 }
-function select(name) {
+
+function routeHash(r) {
+  let hash = "#/" + r.tab;
+  if (r.all) hash += "/all";
+  if (r.id) hash += "/" + encodeURIComponent(r.id);
+  if (r.name) hash += "/" + encodeURIComponent(r.name);
+  if (r.path) hash += "/" + r.path.split("/").map(encodeURIComponent).join("/");
+  const params = new URLSearchParams();
+  if (r.q) params.set("q", r.q);
+  if (r.sort === "oldest") params.set("sort", "oldest");
+  if (r.all) {
+    if (r.note) params.set("note", "1");
+    if (r.color) params.set("color", r.color);
+    if (r.bookmark) params.set("bookmark", "1");
+  }
+  const qs = params.toString();
+  if (qs) hash += "?" + qs;
+  return hash;
+}
+
+// Where a tab button goes: the tab as the reader left it.
+function tabRoute(tab) {
+  if (tab === "books") return { tab, q: $("book-search").value.trim() };
+  if (tab === "highlights") return hlView === "all" ? allHighlightsRoute() : { tab, q: $("hl-search").value.trim() };
+  if (tab === "screenshots") return { tab, sort: shotSort };
+  if (tab === "files") return { tab, path: filesPath };
+  return { tab };
+}
+
+// An overlay's route without the overlay.
+function parentRoute(r) {
+  if (r.tab === "screenshots") return { tab: r.tab, sort: r.sort };
+  if (r.tab === "highlights") return tabRoute("highlights");
+  return r;
+}
+
+// Pushing the route already shown replaces it, so no entry is a duplicate.
+function writeRoute(r, how) {
+  const hash = routeHash(r);
+  const url = location.pathname + location.search + hash;
+  if (how === "push" && hash !== appliedHash) history.pushState({ verso: 1 }, "", url);
+  else history.replaceState(history.state, "", url);
+  appliedHash = hash;
+  appliedState = history.state;
+}
+
+// `load` only for a tab button: opening an overlay from its tab's list
+// fetches nothing, so the list (and the opener to focus on close) stays.
+function navigate(r, how, load = false) {
+  writeRoute(r, how);
+  return applyRoute(r, load).catch(() => {});
+}
+
+// The reader closes an overlay (its close button or Escape): back over the
+// entry the page pushed for it, else (a bookmark, a typed address) replace
+// it with the parent. It closes at once, so a second Escape can't go back
+// twice.
+function leaveOverlay() {
+  const r = route();
+  closeShotViewer();
+  closeHighlightPreview();
+  if (history.state && history.state.verso) history.back();
+  else navigate(parentRoute(r), "replace");
+}
+
+// Closes the page causes itself (a 401, the screenshot or book gone) replace
+// the overlay's route with its parent; they never go back.
+function dropOverlayRoute(tab) {
+  const r = route();
+  if (r.tab === tab && (r.name || r.id)) writeRoute(parentRoute(r), "replace");
+}
+
+function showTab(name) {
   activeTab = name;
-  // The viewer covers the tab bar, so switching tabs closes it. It is hidden
-  // when select("books") first runs above, before the viewer's state exists.
-  if (!$("shot-viewer").hidden) closeShotViewer();
-  if (!$("hl-preview").hidden) closeHighlightPreview();
   for (const tab of document.querySelectorAll("[role=tab]")) {
     const on = tab.id === "tab-" + name;
     tab.setAttribute("aria-selected", on);
     $(tab.getAttribute("aria-controls")).hidden = !on;
   }
-  if (!$("app").hidden && name === "books") {
-    loadStatus().catch(() => {});
-  }
-  if (!$("app").hidden && name === "dictionaries") {
-    loadDictionaries().catch(() => {});
-  }
-  if (!$("app").hidden && name === "files") {
-    loadFiles().catch(() => {});
-  }
-  if (!$("app").hidden && name === "highlights") {
-    loadHighlights().catch(() => {});
-  }
-  if (!$("app").hidden && name === "screenshots") {
-    loadScreenshots().catch(() => {});
-  }
-  if (!$("app").hidden && name === "settings") {
-    loadTranslate().catch(() => {});
-    loadSync().catch(() => {});
-    loadCatalogs().catch(() => {});
+}
+
+// Shows a route. `load` fetches the tab's list again (a tab button, the
+// first apply); otherwise only a tab that wasn't shown fetches. Signed out,
+// only the tab is set, and the route is applied again after sign-in.
+async function applyRoute(r, load = false) {
+  appliedHash = routeHash(r);
+  appliedState = history.state;
+  const serial = ++routeSerial;
+  const opener = overlayOpener;
+  overlayOpener = null;
+  if (r.tab !== "screenshots" || !r.name) closeShotViewer();
+  if (r.tab !== "highlights" || !r.id) closeHighlightPreview();
+  load = load || r.tab !== activeTab;
+  showTab(r.tab);
+  if ($("app").hidden) return;
+  // A search re-renders its list only when the route changes it: Back from
+  // the preview would otherwise drop the focus closing gave its opener.
+  if (r.tab === "books") {
+    if ($("book-search").value.trim() !== r.q) {
+      $("book-search").value = r.q;
+      renderBooks();
+    }
+    if (load) await loadStatus();
+  } else if (r.tab === "highlights") {
+    if (r.all) {
+      const entering = load || hlView !== "all";
+      setHighlightsView("all");
+      const nextNote = !!r.note;
+      const nextColor = r.color || "";
+      const nextBookmark = !!r.bookmark;
+      const changed = $("hl-all-search").value.trim() !== r.q
+        || hlAllFilter.note !== nextNote
+        || hlAllFilter.color !== nextColor
+        || hlAllFilter.bookmark !== nextBookmark;
+      if (changed) {
+        $("hl-all-search").value = r.q;
+        hlAllFilter = { note: nextNote, color: nextColor, bookmark: nextBookmark };
+        hlAllLimit = HL_ALL_PAGE;
+        syncAllChips();
+        if (hlAllState === "ready") renderAllHighlights();
+      }
+      if (entering || hlAllState === "idle") await loadAllHighlights();
+      return;
+    }
+    if (!r.id) {
+      const entering = load || hlView !== "books";
+      setHighlightsView("books");
+      if ($("hl-search").value.trim() !== r.q) {
+        $("hl-search").value = r.q;
+        renderHighlights();
+      }
+      if (entering) await loadHighlights();
+      return;
+    }
+    if (load) await loadHighlights();
+    // A 401 meanwhile shows sign-in: keep the route for after it.
+    if (serial !== routeSerial || $("app").hidden) return;
+    const previewQ = r.q || "";
+    if ($("hl-preview-search").value !== previewQ) $("hl-preview-search").value = previewQ;
+    const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights)
+      || hlAllBooks.find((b) => b.id === r.id);
+    if (!book) writeRoute(parentRoute(r), "replace");
+    else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
+    else renderPreviewCards();
+  } else if (r.tab === "screenshots") {
+    const sort = r.sort === "oldest" ? "oldest" : "newest";
+    const sortChanged = sort !== shotSort;
+    shotSort = sort;
+    syncShotSortButtons();
+    if (load) await loadScreenshots();
+    else if (sortChanged && shotsLoaded) renderScreenshots();
+    if (serial !== routeSerial || $("app").hidden || !r.name) return;
+    const shot = shotData.find((s) => s.name === r.name);
+    if (!shot) {
+      writeRoute(parentRoute(r), "replace");
+    } else if ($("shot-viewer").hidden) {
+      openShotViewer(shot, opener);
+    } else {
+      shotViewName = shot.name;
+      renderShotViewer();
+    }
+  } else if (r.tab === "files") {
+    if (load || r.path !== filesPath) await loadFiles(r.path);
+  } else if (r.tab === "dictionaries") {
+    if (load) await loadDictionaries();
+  } else if (r.tab === "settings" && load) {
+    await Promise.all([loadTranslate(), loadSync(), loadCatalogs()]);
   }
 }
-select("books");
+
+// Signed in: show the route, and load the lists every tab needs. Every
+// caller has just loaded the status, which is all Books would fetch.
+async function startApp() {
+  const r = route();
+  const tasks = [applyRoute(r, r.tab !== "books")];
+  if (r.tab !== "highlights" || r.all) tasks.push(loadBooks());
+  if (r.tab !== "dictionaries") tasks.push(loadDictionaries());
+  await Promise.all(tasks);
+}
+
+for (const tab of document.querySelectorAll("[role=tab]")) {
+  tab.addEventListener("click", () => navigate(tabRoute(tab.id.slice(4)), "push", true));
+}
+window.addEventListener("popstate", () => {
+  // Back with a dialog open closes only the dialog, and puts back the entry
+  // it was on: one Back over the viewer would otherwise close both.
+  if (!$("confirm-backdrop").hidden || !$("dialog-backdrop").hidden) {
+    closeConfirm();
+    closeDialog(false);
+    history.pushState(appliedState, "", location.pathname + location.search + appliedHash);
+    return;
+  }
+  applyRoute(route()).catch(() => {});
+});
+// A typed address. Back and Forward fire this after popstate, which already
+// applied the route.
+window.addEventListener("hashchange", () => {
+  const r = route();
+  if (r.code !== undefined || routeHash(r) === appliedHash) return;
+  applyRoute(r).catch(() => {});
+});
+showTab(route().tab);
 
 // ---- Books tab ----
 
 let libraryData = { default_folder: "", folders: [], books: [] };
+let booksLoaded = false;
 let chosenFolder = "";
 let openGroups = new Set();
 let hasRenderedGroups = false;
@@ -939,6 +1241,7 @@ async function loadBooks() {
   }
   if (!response.ok) return;
   libraryData = await response.json();
+  booksLoaded = true;
   renderFolders();
   renderBooks();
   renderHighlights();
@@ -990,6 +1293,10 @@ function matchesQuery(book, foldedQuery) {
 function renderBooks() {
   const list = $("books-list");
   list.replaceChildren();
+  if (!booksLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const q = fold($("book-search").value.trim());
   const filtered = q ? libraryData.books.filter((b) => matchesQuery(b, q)) : libraryData.books;
 
@@ -1103,7 +1410,254 @@ function renderBooks() {
 }
 
 // The Highlights tab shares the Books tab's library (with a search of its
-// own), fetched again on opening.
+// own), fetched again on opening. The All highlights view fetches
+// /api/highlights on each visit and visibilitychange.
+let hlView = "books";
+let hlAllFilter = { note: false, color: "", bookmark: false };
+let hlAllRecords = [];
+let hlAllBooks = [];
+let hlAllState = "idle"; // idle | loading | ready | error
+let hlAllError = "";
+let hlAllSerial = 0;
+const HL_ALL_PAGE = 200;
+let hlAllLimit = HL_ALL_PAGE;
+
+function setHighlightsView(view) {
+  hlView = view;
+  const all = view === "all";
+  $("hl-mode-books").setAttribute("aria-pressed", !all);
+  $("hl-mode-all").setAttribute("aria-pressed", all);
+  $("hl-books-view").hidden = all;
+  $("hl-all-view").hidden = !all;
+}
+
+function allHighlightsRoute() {
+  const r = { tab: "highlights", all: true, q: $("hl-all-search").value.trim() };
+  if (hlAllFilter.note) r.note = true;
+  if (hlAllFilter.color) r.color = hlAllFilter.color;
+  if (hlAllFilter.bookmark) r.bookmark = true;
+  return r;
+}
+
+function sortableCreated(created) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(created || "");
+  if (!m) return "";
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  if (isNaN(d)) return "";
+  return `${m[1]}-${m[2]}-${m[3]} ${m[4] || "00"}:${m[5] || "00"}:${m[6] || "00"}`;
+}
+
+async function loadAllHighlights() {
+  const serial = ++hlAllSerial;
+  if (hlAllState !== "ready") {
+    hlAllState = "loading";
+    renderAllHighlights();
+  }
+  const response = await call("/api/highlights");
+  if (serial !== hlAllSerial) return;
+  if (response.status === 401) {
+    show("signin");
+    return;
+  }
+  const data = await response.json().catch(() => null);
+  if (serial !== hlAllSerial) return;
+  if (!response.ok || !data || !Array.isArray(data.books)) {
+    hlAllState = "error";
+    hlAllError = (data && data.error) || tr("web-hl-all-error");
+    renderAllHighlights();
+    return;
+  }
+  hlAllBooks = data.books.map((b) => ({
+    id: b.id,
+    title: b.title || "",
+    author: b.author || "",
+    filename: b.filename || "",
+  }));
+  const flat = [];
+  let order = 0;
+  for (const b of data.books) {
+    const book = { id: b.id, title: b.title || "", author: b.author || "", filename: b.filename || "" };
+    const bookLabel = book.title || book.filename;
+    for (const r of b.records || []) {
+      flat.push(Object.assign({}, r, {
+        _book: book,
+        _bookLabel: bookLabel,
+        _fold: fold([r.quotation || "", r.note || "", r.chapter || "", book.title, book.author].join("\n")),
+        _sort: sortableCreated(r.created),
+        _order: order++,
+      }));
+    }
+  }
+  // Newest first by created; empty or unparsable dates go last, in saved order.
+  flat.sort((a, b) => {
+    if (a._sort && b._sort) {
+      if (a._sort !== b._sort) return a._sort > b._sort ? -1 : 1;
+      return a._order - b._order;
+    }
+    if (a._sort !== b._sort) return a._sort ? -1 : 1;
+    return a._order - b._order;
+  });
+  hlAllRecords = flat;
+  hlAllState = "ready";
+  hlAllError = "";
+  hlAllLimit = HL_ALL_PAGE;
+  renderAllHighlights();
+}
+
+function buildAllChips() {
+  const wrap = $("hl-all-chips");
+  wrap.replaceChildren();
+  const makeChip = (kind, value, label) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip";
+    btn.dataset.chipKind = kind;
+    if (value) btn.dataset.chipValue = value;
+    btn.setAttribute("aria-pressed", "false");
+    if (kind === "color") {
+      const dot = document.createElement("span");
+      dot.className = "chip-dot";
+      dot.dataset.color = value;
+      dot.setAttribute("aria-hidden", "true");
+      btn.appendChild(dot);
+    }
+    btn.appendChild(document.createTextNode(label));
+    btn.addEventListener("click", () => {
+      if (kind === "note") {
+        hlAllFilter.note = !hlAllFilter.note;
+      } else if (kind === "color") {
+        hlAllFilter.color = hlAllFilter.color === value ? "" : value;
+        if (hlAllFilter.color) hlAllFilter.bookmark = false;
+      } else if (kind === "bookmark") {
+        hlAllFilter.bookmark = !hlAllFilter.bookmark;
+        if (hlAllFilter.bookmark) hlAllFilter.color = "";
+      }
+      hlAllLimit = HL_ALL_PAGE;
+      syncAllChips();
+      renderAllHighlights();
+      writeRoute(allHighlightsRoute(), "replace");
+    });
+    return btn;
+  };
+  wrap.appendChild(makeChip("note", "", tr("web-hl-chip-notes")));
+  for (const c of HL_COLORS) {
+    wrap.appendChild(makeChip("color", c, tr(COLOR_KEYS[c])));
+  }
+  wrap.appendChild(makeChip("bookmark", "", tr("web-hl-chip-bookmarks")));
+}
+
+function syncAllChips() {
+  for (const btn of $("hl-all-chips").querySelectorAll(".chip")) {
+    const kind = btn.dataset.chipKind;
+    const on = kind === "note"
+      ? hlAllFilter.note
+      : kind === "color"
+        ? hlAllFilter.color === btn.dataset.chipValue
+        : hlAllFilter.bookmark;
+    btn.setAttribute("aria-pressed", on);
+  }
+}
+
+function allCardSource(r) {
+  const src = document.createElement("div");
+  src.className = "hl-all-source";
+  const link = document.createElement("a");
+  link.className = "hl-all-book";
+  link.href = routeHash({ tab: "highlights", id: r._book.id });
+  link.textContent = r._bookLabel || tr("web-hl-preview-untitled");
+  link.addEventListener("click", (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+    ev.preventDefault();
+    openPreviewRoute(r._book, link);
+  });
+  src.appendChild(link);
+  const chapter = (r.chapter || "").replace(/\s+/g, " ").trim();
+  if (chapter) {
+    const ch = document.createElement("span");
+    ch.className = "hl-all-chapter";
+    ch.textContent = "· " + chapter;
+    src.appendChild(ch);
+  }
+  return src;
+}
+
+function renderAllHighlights() {
+  const list = $("hl-all-list");
+  const head = $("hl-all-head");
+  const chips = $("hl-all-chips");
+  list.replaceChildren();
+
+  if (hlAllState === "loading" || hlAllState === "idle") {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(tr("web-hl-preview-loading")));
+    return;
+  }
+  if (hlAllState === "error") {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(hlAllError || tr("web-hl-all-error")));
+    return;
+  }
+  if (hlAllRecords.length === 0) {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(tr("web-hl-empty")));
+    return;
+  }
+
+  chips.hidden = false;
+  syncAllChips();
+  const rawQ = $("hl-all-search").value.trim();
+  const q = fold(rawQ);
+  const shown = hlAllRecords.filter((r) => {
+    if (hlAllFilter.note && !r.note) return false;
+    if (hlAllFilter.bookmark && r.kind !== "bookmark") return false;
+    if (hlAllFilter.color && (r.kind === "bookmark" || (r.color || "yellow") !== hlAllFilter.color)) return false;
+    if (q && !r._fold.includes(q)) return false;
+    return true;
+  });
+
+  head.hidden = false;
+  $("hl-all-summary").textContent = trCount("web-hl-all-results", shown.length);
+
+  if (shown.length === 0) {
+    list.appendChild(previewEmpty(
+      rawQ && !hlAllFilter.note && !hlAllFilter.color && !hlAllFilter.bookmark
+        ? tr("web-hl-preview-search-empty", { query: rawQ })
+        : tr("web-hl-all-filter-empty")
+    ));
+    return;
+  }
+
+  const ul = document.createElement("ul");
+  ul.className = "hlp-list hl-all-list";
+  const slice = shown.slice(0, hlAllLimit);
+  for (const r of slice) {
+    const source = allCardSource(r);
+    ul.appendChild(
+      r.kind === "bookmark"
+        ? previewBookmark(r, source)
+        : previewHighlight(r, r._book.title, r._book.author, source)
+    );
+  }
+  list.appendChild(ul);
+
+  if (shown.length > hlAllLimit) {
+    const wrap = document.createElement("div");
+    wrap.className = "hl-more-wrap";
+    const more = document.createElement("button");
+    more.type = "button";
+    more.textContent = tr("web-hl-show-more", { count: shown.length - hlAllLimit });
+    more.addEventListener("click", () => {
+      hlAllLimit += HL_ALL_PAGE;
+      renderAllHighlights();
+    });
+    wrap.appendChild(more);
+    list.appendChild(wrap);
+  }
+}
+
 async function loadHighlights() {
   await loadBooks();
 }
@@ -1111,7 +1665,16 @@ async function loadHighlights() {
 function renderHighlights() {
   const list = $("hl-list");
   list.replaceChildren();
+  if (!booksLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const all = libraryData.books.filter((b) => b.has_highlights);
+  // The previewed book is gone (deleted on the Kindle meanwhile).
+  if (hlPreviewId !== null && !all.some((b) => b.id === hlPreviewId)) {
+    closeHighlightPreview();
+    dropOverlayRoute("highlights");
+  }
   const q = fold($("hl-search").value.trim());
   const filtered = q ? all.filter((b) => matchesQuery(b, q)) : all;
 
@@ -1140,7 +1703,7 @@ function renderHighlights() {
     title.type = "button";
     title.className = "hl-open";
     title.textContent = b.title || b.filename;
-    title.addEventListener("click", () => openHighlightPreview(b, title));
+    title.addEventListener("click", () => openPreviewRoute(b, title));
     info.appendChild(title);
     if (b.author) {
       const author = document.createElement("span");
@@ -1172,7 +1735,7 @@ function renderHighlights() {
     view.title = tr("web-hl-preview-title");
     view.setAttribute("aria-label", tr("web-hl-preview-label", { name: b.title || b.filename }));
     view.appendChild(svgIcon("icon-eye"));
-    view.addEventListener("click", () => openHighlightPreview(b, view));
+    view.addEventListener("click", () => openPreviewRoute(b, view));
     meta.append(view, dl);
 
     li.append(info, meta);
@@ -1181,18 +1744,46 @@ function renderHighlights() {
   list.appendChild(ul);
 }
 
-$("book-search").addEventListener("input", renderBooks);
-$("hl-search").addEventListener("input", renderHighlights);
+$("book-search").addEventListener("input", () => {
+  renderBooks();
+  writeRoute(tabRoute("books"), "replace");
+});
+$("hl-search").addEventListener("input", () => {
+  renderHighlights();
+  writeRoute(tabRoute("highlights"), "replace");
+});
+$("hl-all-search").addEventListener("input", () => {
+  hlAllLimit = HL_ALL_PAGE;
+  renderAllHighlights();
+  writeRoute(allHighlightsRoute(), "replace");
+});
+$("hl-mode-books").addEventListener("click", () => {
+  if (hlView === "books") return;
+  navigate({ tab: "highlights", q: $("hl-search").value.trim() }, "push", true);
+});
+$("hl-mode-all").addEventListener("click", () => {
+  if (hlView === "all") return;
+  navigate(allHighlightsRoute(), "push", true);
+});
+
+function openPreviewRoute(book, opener) {
+  overlayOpener = opener;
+  navigate({ tab: "highlights", id: book.id }, "push");
+}
 
 // The preview: one book's highlights as cards grouped by chapter, read-only.
 // Records come in saved order, so a chapter's cards gather where the chapter
 // first appears. Each fetch has a serial, so a slow answer for a book the
 // reader already left is dropped.
 let hlPreviewSerial = 0;
+let hlPreviewData = null;
+let hlPreviewId = null;
 let hlPreviewReturnFocus = null;
 
 async function openHighlightPreview(book, opener) {
   const serial = ++hlPreviewSerial;
+  hlPreviewData = null;
+  hlPreviewId = book.id;
   const label = book.title || book.filename;
   hlPreviewReturnFocus = opener && document.contains(opener) ? opener : null;
   $("hl-preview-bar-title").textContent = label;
@@ -1261,6 +1852,16 @@ function previewNote(text) {
 }
 
 function renderHighlightPreview(data) {
+  hlPreviewData = data;
+  for (const r of data.records || []) {
+    r._fold = fold([(r.quotation || ""), r.note || "", r.chapter || ""].join("\n"));
+  }
+  renderPreviewCards();
+}
+
+function renderPreviewCards() {
+  const data = hlPreviewData;
+  if (!data) return;
   const records = data.records || [];
   const body = $("hl-preview-body");
   const head = document.createElement("div");
@@ -1285,27 +1886,31 @@ function renderHighlightPreview(data) {
   stats.textContent = counts.join(" · ");
   head.appendChild(stats);
 
+  const rawQ = $("hl-preview-search").value.trim();
+  const q = fold(rawQ);
+  const shown = q ? records.filter((r) => r._fold.includes(q)) : records;
   const chapters = new Map();
-  for (const r of records) {
+  for (const r of shown) {
     const name = (r.chapter || "").replace(/\s+/g, " ").trim() || tr("web-hl-preview-untitled-chapter");
     if (!chapters.has(name)) chapters.set(name, []);
     chapters.get(name).push(r);
   }
 
   const parts = [head];
+  if (q && shown.length === 0) parts.push(previewEmpty(tr("web-hl-preview-search-empty", { query: rawQ })));
   for (const [name, entries] of chapters) {
     const h = document.createElement("h3");
     h.className = "hlp-chapter";
     h.textContent = name;
     const ul = document.createElement("ul");
     ul.className = "hlp-list";
-    for (const r of entries) ul.appendChild(r.kind === "bookmark" ? previewBookmark(r) : previewHighlight(r));
+    for (const r of entries) ul.appendChild(r.kind === "bookmark" ? previewBookmark(r) : previewHighlight(r, data.title, data.author));
     parts.push(h, ul);
   }
   body.replaceChildren(...parts);
 }
 
-function previewHighlight(r) {
+function previewHighlight(r, bookTitle, bookAuthor, source) {
   const li = document.createElement("li");
   const fig = document.createElement("figure");
   fig.className = "hlp-quote";
@@ -1313,6 +1918,7 @@ function previewHighlight(r) {
   const color = COLOR_KEYS[r.color] ? r.color : "yellow";
   fig.dataset.style = style;
   fig.dataset.color = color;
+  if (source) fig.appendChild(source);
   const quote = document.createElement("blockquote");
   for (const para of (r.quotation || "").trim().split(/\n\s*\n/)) {
     const p = document.createElement("p");
@@ -1329,20 +1935,30 @@ function previewHighlight(r) {
   if (style !== "highlight" || color !== "yellow") meta.push(tr(STYLE_KEYS[style]) + " · " + tr(COLOR_KEYS[color]));
   const date = previewDate(r.created);
   if (date) meta.push(date);
+  const foot = document.createElement("div");
+  foot.className = "hlp-foot";
   if (meta.length) {
-    const cap = document.createElement("figcaption");
+    const cap = document.createElement("span");
     cap.className = "hlp-meta";
     cap.textContent = meta.join(" · ");
     if (r.created) cap.title = r.created;
-    fig.appendChild(cap);
+    foot.appendChild(cap);
   }
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn hlp-copy";
+  copy.textContent = tr("web-hl-copy");
+  copy.addEventListener("click", () => copyHighlight(r, bookTitle, bookAuthor, copy));
+  foot.appendChild(copy);
+  fig.appendChild(foot);
   li.appendChild(fig);
   return li;
 }
 
-function previewBookmark(r) {
+function previewBookmark(r, source) {
   const li = document.createElement("li");
   li.className = "hlp-bookmark";
+  if (source) li.appendChild(source);
   const label = document.createElement("span");
   label.className = "hlp-bookmark-label";
   label.textContent = tr("web-hl-preview-bookmark");
@@ -1365,6 +1981,9 @@ function previewBookmark(r) {
 
 function closeHighlightPreview() {
   hlPreviewSerial++;
+  hlPreviewData = null;
+  $("hl-preview-search").value = "";
+  hlPreviewId = null;
   const preview = $("hl-preview");
   if (preview.hidden) return;
   preview.hidden = true;
@@ -1376,17 +1995,70 @@ function closeHighlightPreview() {
 }
 
 $("hl-preview-close").appendChild(svgIcon("icon-close"));
-$("hl-preview-close").addEventListener("click", closeHighlightPreview);
+buildAllChips();
+$("hl-preview-close").addEventListener("click", leaveOverlay);
+$("hl-preview-search").addEventListener("input", () => {
+  renderPreviewCards();
+  if (hlPreviewId) writeRoute({ tab: "highlights", id: hlPreviewId, q: $("hl-preview-search").value.trim() }, "replace");
+});
+
+// Copy a highlight: the quotation, then the note on its own line, then the
+// book's title and author. navigator.clipboard needs a secure context and
+// this page is plain HTTP, so copy from a hidden readonly textarea instead
+// (the long-press menu is the screenshot version of the same constraint).
+async function copyHighlight(r, title, author, btn) {
+  const parts = [(r.quotation || "").trim()];
+  const note = (r.note || "").trim();
+  if (note) parts.push(note);
+  const t = (title || "").trim() || tr("web-hl-preview-untitled");
+  const a = (author || "").trim();
+  parts.push("— " + t + (a ? ", " + a : ""));
+  const text = parts.join("\n");
+  let ok = false;
+  const ta = document.createElement("textarea");
+  ta.className = "copy-source";
+  ta.readOnly = true;
+  ta.value = text;
+  document.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  ta.remove();
+  if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {}
+  }
+  if (ok && btn) {
+    btn.textContent = tr("web-hl-copied");
+    btn.disabled = true;
+    setTimeout(() => { btn.textContent = tr("web-hl-copy"); btn.disabled = false; }, 1500);
+  }
+}
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("hl-preview").hidden) {
     ev.preventDefault();
-    closeHighlightPreview();
+    leaveOverlay();
   }
 });
 
 // ---- Screenshots tab ----
 
 let shotData = [];
+let shotsLoaded = false;
+// The grid's order: the server's newest first, or reversed for oldest.
+// The viewer follows it (route ?sort=oldest).
+let shotSort = "newest";
+
+function orderedShots() {
+  return shotSort === "oldest" ? shotData.slice().reverse() : shotData;
+}
+
+function syncShotSortButtons() {
+  $("shot-sort-newest").setAttribute("aria-pressed", shotSort === "newest");
+  $("shot-sort-oldest").setAttribute("aria-pressed", shotSort === "oldest");
+}
 
 function addShotNotice(text, isError) {
   addNoticeTo("shot-notices", text, isError);
@@ -1400,6 +2072,7 @@ async function loadScreenshots() {
   }
   if (!response.ok) return;
   shotData = (await response.json()).screenshots || [];
+  shotsLoaded = true;
   renderScreenshots();
 }
 
@@ -1411,21 +2084,28 @@ function shotUrl(name) {
 function renderScreenshots() {
   const list = $("shot-list");
   list.replaceChildren();
-  $("shot-head").hidden = shotData.length === 0;
-  $("shot-summary").textContent = trCount("web-shots-count", shotData.length);
+  if (!shotsLoaded) {
+    $("shot-head").hidden = true;
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
+  const shots = orderedShots();
+  $("shot-head").hidden = shots.length === 0;
+  $("shot-summary").textContent = trCount("web-shots-count", shots.length);
 
-  if (shotData.length === 0) {
+  if (shots.length === 0) {
     const p = document.createElement("p");
     p.className = "empty";
     p.textContent = tr("web-shots-empty");
     list.appendChild(p);
     closeShotViewer();
+    dropOverlayRoute("screenshots");
     return;
   }
 
   const ul = document.createElement("ul");
   ul.className = "shot-grid";
-  for (const s of shotData) {
+  for (const s of shots) {
     const li = document.createElement("li");
     li.className = "shot";
 
@@ -1441,7 +2121,10 @@ function renderScreenshots() {
     open.setAttribute("aria-label", viewLabel);
     open.title = viewLabel;
     open.appendChild(img);
-    open.addEventListener("click", () => openShotViewer(s, open));
+    open.addEventListener("click", () => {
+      overlayOpener = open;
+      navigate({ tab: "screenshots", name: s.name, sort: shotSort }, "push");
+    });
 
     const bar = document.createElement("div");
     bar.className = "shot-bar";
@@ -1478,15 +2161,16 @@ function renderScreenshots() {
   if (shotViewName !== null) renderShotViewer();
 }
 
-// Full-size screenshot viewer, opened from a grid thumbnail. It follows
-// shotData in grid order (newest first) and stops at both ends; it tracks
-// its screenshot by name, so a list reload keeps it in place.
+// Full-size screenshot viewer, opened from a grid thumbnail through its
+// route. It follows orderedShots() in the grid's order and stops at both
+// ends; it tracks its screenshot by name, so a list reload keeps it in
+// place, and the route follows it (replaced, as a step is).
 let shotViewName = null;
 let shotViewReturnFocus = null;
 let shotViewSwipe = null;
 
 function shotViewIndex() {
-  return shotData.findIndex((s) => s.name === shotViewName);
+  return orderedShots().findIndex((s) => s.name === shotViewName);
 }
 
 function openShotViewer(shot, opener) {
@@ -1500,33 +2184,47 @@ function openShotViewer(shot, opener) {
 }
 
 function renderShotViewer() {
-  const i = shotViewIndex();
-  const shot = shotData[i];
+  const shots = orderedShots();
+  const i = shots.findIndex((s) => s.name === shotViewName);
+  const shot = shots[i];
   if (!shot) {
     closeShotViewer();
+    dropOverlayRoute("screenshots");
     return;
   }
+  const here = { tab: "screenshots", name: shot.name, sort: shotSort };
+  if (routeHash(here) !== appliedHash) writeRoute(here, "replace");
   const img = $("shot-viewer-img");
   img.src = shotUrl(shot.name);
   img.alt = shot.name;
   $("shot-viewer-name").textContent = shot.name;
   $("shot-viewer-name").title = shot.name + " · " + size(shot.size);
-  $("shot-viewer-count").textContent = (i + 1) + " / " + shotData.length;
+  const dlLink = $("shot-viewer-download");
+  dlLink.href = shotUrl(shot.name) + "&download=1";
+  dlLink.setAttribute("download", shot.name);
+  const dlLabel = tr("web-download-label", { name: shot.name });
+  dlLink.title = dlLabel;
+  dlLink.setAttribute("aria-label", dlLabel);
+  const delLabel = tr("web-delete-label", { name: shot.name });
+  $("shot-viewer-delete").title = delLabel;
+  $("shot-viewer-delete").setAttribute("aria-label", delLabel);
+  $("shot-viewer-count").textContent = (i + 1) + " / " + shots.length;
   $("shot-viewer-prev").disabled = i === 0;
-  $("shot-viewer-next").disabled = i === shotData.length - 1;
+  $("shot-viewer-next").disabled = i === shots.length - 1;
   // Warm the neighbours, so stepping feels instant on this network.
   for (const step of [-1, 1]) {
-    const neighbour = shotData[i + step];
+    const neighbour = shots[i + step];
     if (neighbour) new Image().src = shotUrl(neighbour.name);
   }
 }
 
 function stepShotViewer(delta) {
-  const i = shotViewIndex();
+  const shots = orderedShots();
+  const i = shots.findIndex((s) => s.name === shotViewName);
   if (i < 0) return;
-  const next = Math.min(shotData.length - 1, Math.max(0, i + delta));
+  const next = Math.min(shots.length - 1, Math.max(0, i + delta));
   if (next === i) return;
-  shotViewName = shotData[next].name;
+  shotViewName = shots[next].name;
   renderShotViewer();
 }
 
@@ -1546,16 +2244,30 @@ function closeShotViewer() {
 $("shot-viewer-prev").appendChild(svgIcon("icon-chevron-left"));
 $("shot-viewer-next").appendChild(svgIcon("icon-chevron-right"));
 $("shot-viewer-close").appendChild(svgIcon("icon-close"));
+$("shot-viewer-download").appendChild(svgIcon("icon-download"));
+$("shot-viewer-delete").appendChild(svgIcon("icon-trash"));
+$("shot-viewer-delete").addEventListener("click", () => {
+  const shot = shotData[shotViewIndex()];
+  if (shot) askDeleteShot(shot);
+});
 $("shot-viewer-prev").addEventListener("click", () => stepShotViewer(-1));
 $("shot-viewer-next").addEventListener("click", () => stepShotViewer(1));
-$("shot-viewer-close").addEventListener("click", closeShotViewer);
+$("shot-viewer-close").addEventListener("click", leaveOverlay);
+$("shot-sort-newest").addEventListener("click", () => {
+  if (shotSort !== "newest") navigate({ tab: "screenshots", sort: "newest" }, "replace");
+});
+$("shot-sort-oldest").addEventListener("click", () => {
+  if (shotSort !== "oldest") navigate({ tab: "screenshots", sort: "oldest" }, "replace");
+});
 
 document.addEventListener("keydown", (ev) => {
   if ($("shot-viewer").hidden) return;
+  // A dialog over the viewer owns the keyboard (its own handler closes it).
+  if (!$("confirm-backdrop").hidden || !$("dialog-backdrop").hidden) return;
   if (ev.target && ev.target.matches && ev.target.matches("input, textarea, select")) return;
   if (ev.key === "Escape") {
     ev.preventDefault();
-    closeShotViewer();
+    leaveOverlay();
   } else if (ev.key === "ArrowRight") {
     ev.preventDefault();
     stepShotViewer(1);
@@ -1894,6 +2606,15 @@ $("confirm-ok").addEventListener("click", async () => {
     } else if (pending.kind === "shot") {
       if (response.ok) {
         addShotNotice(tr("web-deleted-item", { name: pending.item.name }), false);
+        // Deleted from the viewer: move it to the next screenshot (the
+        // previous at the end) before the reload, which would close it. The
+        // reload replaces the route with the one now shown.
+        if (shotViewName === pending.item.name) {
+          const at = shotViewIndex();
+          const shots = orderedShots();
+          const near = shots[at + 1] || shots[at - 1];
+          shotViewName = near ? near.name : null;
+        }
         await loadScreenshots();
       } else {
         addShotNotice(data.error || tr("web-delete-shot-failed"), true);
@@ -1914,6 +2635,7 @@ $("confirm-ok").addEventListener("click", async () => {
 // ---- Dictionaries tab ----
 
 let dictData = { dictionaries: [] };
+let dictsLoaded = false;
 let dictQueue = [];
 let activeDictXhr = null;
 
@@ -1929,12 +2651,17 @@ async function loadDictionaries() {
   }
   if (!response.ok) return;
   dictData = await response.json();
+  dictsLoaded = true;
   renderDictionaries();
 }
 
 function renderDictionaries() {
   const list = $("dict-list");
   list.replaceChildren();
+  if (!dictsLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const dicts = dictData.dictionaries || [];
   $("dict-count").textContent = dicts.length === 0 ? "" : trCount("web-dicts-installed", dicts.length);
 
@@ -2308,7 +3035,11 @@ function addFilesNotice(text, isError) {
   addNoticeTo("files-notices", text, isError);
 }
 
-async function loadFiles(path = filesPath) {
+// `how` ("push" for navigation, else nothing) writes the folder's route
+// once it has loaded; refreshes leave the route alone. A folder that fails
+// falls back to the root and replaces the route (also a bookmarked folder
+// refused now).
+async function loadFiles(path = filesPath, how = null) {
   const reqId = ++filesRequestId;
   const params = new URLSearchParams({ path });
   if ($("files-hidden").checked) params.set("hidden", "1");
@@ -2322,12 +3053,13 @@ async function loadFiles(path = filesPath) {
   if (reqId !== filesRequestId) return;
   if (!response.ok) {
     addFilesNotice(data.error || tr("web-folder-open-failed"), true);
-    if (path !== "") await loadFiles("");
+    if (path !== "") await loadFiles("", "replace");
     return;
   }
   filesPath = data.path;
   filesData = data;
   renderFiles();
+  if (how && activeTab === "files") writeRoute({ tab: "files", path: data.path }, how);
 }
 
 function crumbButtons(container, crumbs, onClick) {
@@ -2367,10 +3099,10 @@ function renderFiles() {
     b.type = "button";
     b.textContent = s.label;
     b.setAttribute("aria-pressed", s.path === data.path);
-    b.addEventListener("click", () => loadFiles(s.path).catch(() => {}));
+    b.addEventListener("click", () => loadFiles(s.path, "push").catch(() => {}));
     shortcuts.appendChild(b);
   }
-  crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path).catch(() => {}));
+  crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path, "push").catch(() => {}));
   $("files-drop").hidden = !data.writable;
   const note = $("files-readonly");
   note.hidden = data.writable;
@@ -2406,7 +3138,7 @@ function renderFiles() {
       const open = document.createElement("button");
       open.type = "button";
       open.textContent = entry.name;
-      open.addEventListener("click", () => loadFiles(entry.path).catch(() => {}));
+      open.addEventListener("click", () => loadFiles(entry.path, "push").catch(() => {}));
       info.appendChild(open);
     } else {
       const name = document.createElement("span");
@@ -3035,6 +3767,7 @@ $("sync-form").addEventListener("submit", async (ev) => {
 // ---- Settings tab: Catalogs ----
 
 let catalogData = { catalogs: [], presets: [], max: 50, restart: false };
+let catalogsLoaded = false;
 // The catalogue being edited's id, or null while adding one.
 let editingCatalog = null;
 
@@ -3059,6 +3792,7 @@ async function loadCatalogs() {
   }
   if (!response.ok) return;
   catalogData = await response.json();
+  catalogsLoaded = true;
   // The catalogue being edited may have been removed on the device.
   if (editingCatalog && !catalogData.catalogs.some((c) => c.id === editingCatalog)) editingCatalog = null;
   closeCatalogForm();
@@ -3073,7 +3807,12 @@ function renderCatalogs() {
 
   const list = $("catalog-list");
   list.replaceChildren();
-  if (catalogData.catalogs.length === 0) {
+  if (!catalogsLoaded) {
+    const loading = document.createElement("p");
+    loading.className = "settings-hint";
+    loading.textContent = tr("web-loading");
+    list.appendChild(loading);
+  } else if (catalogData.catalogs.length === 0) {
     const empty = document.createElement("p");
     empty.className = "settings-hint";
     empty.textContent = tr("web-catalog-empty");
@@ -3275,6 +4014,7 @@ document.addEventListener("visibilitychange", () => {
     loadStatus().then((ok) => {
       if (!ok) return;
       loadBooks().catch(() => {});
+      if (activeTab === "highlights" && hlView === "all") loadAllHighlights().catch(() => {});
       if (activeTab === "dictionaries") loadDictionaries().catch(() => {});
       if (activeTab === "files") loadFiles().catch(() => {});
       if (activeTab === "screenshots") loadScreenshots().catch(() => {});
@@ -3288,13 +4028,12 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // The QR code carries the code in the fragment, which browsers never send.
-const fragment = new URLSearchParams(location.hash.slice(1));
-const given = fragment.get("code");
+const given = route().code;
+if (given !== undefined) history.replaceState(null, "", location.pathname + location.search);
 if (given) {
-  history.replaceState(null, "", location.pathname + location.search);
   signIn(given).catch(() => {});
 } else {
-  loadStatus().then((ok) => ok && Promise.all([loadBooks(), loadDictionaries()])).catch(() => {});
+  loadStatus().then((ok) => ok && startApp()).catch(() => {});
 }
 </script>
 </body>

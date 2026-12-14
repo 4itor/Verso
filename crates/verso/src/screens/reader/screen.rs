@@ -127,7 +127,7 @@ impl Screen for Reader {
                 self.target,
                 self.pages,
                 &self.bars,
-                stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
+                stable_pages(&self.bars, self.settings.page_chars(), self.pdf.is_some()),
                 cx.l10n,
             );
             view.draw(cx, &data);
@@ -173,12 +173,7 @@ impl Screen for Reader {
                 let laid_out = !self.layout.busy();
                 let on = self.shown.as_ref().is_some_and(|p| self.annotations.bookmarked(p.number));
                 menu.set_bookmark(on, laid_out && !self.annotations.checking());
-                let numbering = page_numbering(
-                    &self.page_map,
-                    &self.bars.hidden,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 let offset = if numbering.uses_generated() {
                     crate::screens::reader_menu::slider_offset(
                         &self.toc,
@@ -213,20 +208,11 @@ impl Screen for Reader {
             Overlay::Lookup(lookup) => lookup.draw(cx),
             Overlay::SelectionActions(actions) => actions.draw(cx),
             Overlay::Search(view) => {
-                let numbering = page_numbering(
-                    &self.page_map,
-                    &self.bars.hidden,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 view.draw(cx, &self.search, &self.toc, self.cache.generation, numbering);
             }
             Overlay::Highlights(view) => {
-                let numbering = notes_numbering(
-                    &self.page_map,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 view.draw(cx, &self.annotations, numbering, self.layout.busy());
             }
             Overlay::Footnote(note) => note.draw(cx),
@@ -451,11 +437,7 @@ impl Screen for Reader {
         let bookmarked = self.page_bookmarked();
         if self.annotations.drain(self.cache.generation, &self.worker, cx) {
             if let Overlay::Highlights(view) = &mut self.overlay {
-                let numbering = notes_numbering(
-                    &self.page_map,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
+                let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 view.refresh_keep(&self.annotations, numbering);
             }
             self.redraw_for_annotations(bookmarked, cx);

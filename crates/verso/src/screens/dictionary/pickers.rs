@@ -17,7 +17,7 @@ use crate::{
 #[derive(Default)]
 pub struct DropDown {
     rect: Rect,
-    press: Press,
+    pub(super) press: Press,
 }
 
 impl DropDown {
@@ -33,6 +33,18 @@ impl DropDown {
     /// True when it was tapped (or long-pressed and released).
     pub fn on_gesture(&mut self, g: &Gesture) -> bool {
         matches!(self.press.on_gesture(g, self.rect), Some(PressEvent::Tap | PressEvent::LongPressEnd))
+    }
+
+    /// `Tap` on a tap, `LongPress` when held. The hold ends the press, so
+    /// the button isn't drawn pressed when the card shows again.
+    pub fn on_gesture_or_hold(&mut self, g: &Gesture) -> Option<PressEvent> {
+        match self.press.on_gesture(g, self.rect)? {
+            PressEvent::LongPress => {
+                self.press = Press::default();
+                Some(PressEvent::LongPress)
+            }
+            _ => Some(PressEvent::Tap),
+        }
     }
 
     pub fn draw(&self, cx: &mut DrawCx, label: &str, note: &str) {
