@@ -159,7 +159,7 @@ fn serve(
             deadline = deadline.min(Instant::now() + interval);
         }
         let wait = deadline.saturating_duration_since(Instant::now());
-        let timeout = libc::timespec { tv_sec: wait.as_secs() as libc::time_t, tv_nsec: wait.subsec_nanos() as _ };
+        let timeout = libc::timespec { tv_sec: wait.as_secs() as _, tv_nsec: wait.subsec_nanos() as _ };
         let mut fds = vec![libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         if let Some(fd) = watch.and_then(Watcher::pidfd) {
             fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
