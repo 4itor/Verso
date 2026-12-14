@@ -80,7 +80,8 @@ fn stripped(book: &Book) -> Book {
         id: book.id.clone(),
         annotation_id: book.annotation_id.clone(),
         legacy_id: book.legacy_id.clone(),
-        fingerprint: String::new(),
+        // Opening reads both (`open_book`); the fingerprint is a 64-char SHA-256.
+        fingerprint: book.fingerprint.chars().take(64).collect(),
         fingerprint_attempted: book.fingerprint_attempted,
         stamp: book.stamp.clone(),
         metadata: Metadata {
@@ -88,7 +89,7 @@ fn stripped(book: &Book) -> Book {
             title: m.title.chars().take(512).collect(),
             title_sort: String::new(),
             authors: m.authors.chars().take(512).collect(),
-            language: String::new(),
+            language: m.language.chars().take(32).collect(),
             cover: None,
             synopsis: m.synopsis,
             series: String::new(),
@@ -672,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_strips_series_and_author_sort_fields() {
+    fn entry_strips_source_fields_and_bounds_language_and_fingerprint() {
         let mut b = book(1);
         b.metadata.authors = "Brandon Sanderson".into();
         b.metadata.series = "Mistborn".into();
@@ -680,6 +681,8 @@ mod tests {
         b.metadata.author_sort = "Sanderson, Brandon".into();
         b.metadata.creators = vec![crate::library::Creator { name: "Brandon Sanderson".into(), sort: String::new() }];
         b.metadata.subjects = vec!["Fantasy".into()];
+        b.metadata.language = "x".repeat(40);
+        b.fingerprint = "f".repeat(80);
         let entry = Entry::new(&b, &BookState::default());
         assert_eq!(entry.book.metadata.title, "Title 1");
         assert_eq!(entry.book.metadata.authors, "Brandon Sanderson");
@@ -687,5 +690,7 @@ mod tests {
         assert!(entry.book.metadata.series_index.is_empty());
         assert!(entry.book.metadata.author_sort.is_empty());
         assert!(entry.book.metadata.creators.is_empty() && entry.book.metadata.subjects.is_empty());
+        // Opening a Home book reads these two, so they stay, bounded.
+        assert_eq!((entry.book.metadata.language.len(), entry.book.fingerprint.len()), (32, 64));
     }
 }

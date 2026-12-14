@@ -35,9 +35,15 @@ impl Books {
             None => self.book(id).or_else(|| fallback.iter().rfind(|b| b.id == id)),
         }
     }
-    /// Home entries are display summaries: use the full index when opening a
-    /// reader so language and other source metadata reach its lookup session.
+    /// Home entries are display summaries: use an index already in memory when
+    /// opening a reader. Without one the summary opens (it keeps the language
+    /// and fingerprint), never parsing `library.json` on the UI thread.
     pub(super) fn reading_book(&self, id: &str) -> Option<Book> {
+        self.full_book(id, false)
+    }
+    /// The full record of a displayed book. On Home with no index in memory,
+    /// `read_library` falls back to parsing `library.json` (Details only).
+    pub(super) fn full_book(&self, id: &str, read_library: bool) -> Option<Book> {
         let displayed = self.book(id)?.clone();
         if !self.is_home() {
             return Some(displayed);
@@ -51,7 +57,7 @@ impl Books {
         };
         (self.browsing_ready.then(|| full(&self.index)).flatten())
             .or_else(|| self.pending.as_ref().and_then(|snapshot| full(&snapshot.index)))
-            .or_else(|| full(&self.store.library()))
+            .or_else(|| read_library.then(|| full(&self.store.library())).flatten())
             .or(Some(displayed))
     }
     pub(super) fn open(&mut self, id: String, cx: &mut EventCx) {
