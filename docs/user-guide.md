@@ -617,7 +617,7 @@ keyboard is open. Tapping an arrow turns Auto-rotate off. The tile reads
 **Automatic Wi-Fi** (on by default, in **Settings → Wi-Fi & transfer**) keeps
 Wi-Fi off while you read. Wikipedia, Translate, Wi-Fi transfer, updates,
 downloads and a running SSH server turn it on when they need it. It goes off
-again 3 minutes after the last of them is done, and whenever the Kindle
+again 90 seconds after the last of them is done, and whenever the Kindle
 sleeps. The Wi-Fi tile then reads **Auto**. Tap it to keep Wi-Fi on until the
 Kindle sleeps (the tile reads **On**), and tap it again to go back to Auto.
 
@@ -1086,7 +1086,7 @@ preview under it. Reloading the page, or opening an address you copied or
 bookmarked, takes you back to where you were.
 
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
-again afterwards (right away when Automatic Wi-Fi is off, or after 3 minutes
+again afterwards (right away when Automatic Wi-Fi is off, or after 90 seconds
 when it's on). Transfer stops when you tap **Done**, when the Kindle sleeps,
 when you exit to connect over USB, or after 10 minutes without activity.
 
@@ -1248,8 +1248,8 @@ The **Sync options** page sets when the Automatic directions run:
 - **Turn Wi-Fi on to sync** works with Automatic Wi-Fi (**Settings → Wi-Fi &
   transfer**). Opening, waking and closing a book turn Wi-Fi on for the sync
   when the battery is at the level you pick or charging: *Never*, *10%+*,
-  *20%+* (the default), *30%+* or *Always*. Wi-Fi goes off again about 3
-  minutes later. **Sync now** always turns Wi-Fi on. Without Automatic Wi-Fi,
+  *20%+* (the default), *30%+* or *Always*. Wi-Fi goes off again about 90
+  seconds later. **Sync now** always turns Wi-Fi on. Without Automatic Wi-Fi,
   this option is greyed out and sync uses Wi-Fi only when it's already on.
 - **Match books by** sets how the server tells which book is which: *File
   contents* (the default) or *File name*. Pick the same as your other devices.
