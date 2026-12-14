@@ -104,7 +104,7 @@ pub(crate) struct LayoutView {
     justify: bool,
     /// True when opened from a PDF or comic: hides the Margins section and
     /// sketches fixed-page bar geometry.
-    fixed_page: bool,
+    pub(super) fixed_page: bool,
     /// True when the open book's reading direction is right-to-left.
     rtl: bool,
     /// None when embedded.

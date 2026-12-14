@@ -671,3 +671,95 @@ fn auto_rotate_waits_for_plain_reading() {
     r.text(&Theme::for_dpi(150));
     assert!(!r.can_auto_turn());
 }
+
+#[test]
+fn holding_the_footer_band_opens_the_layout_panel() {
+    use crate::geom::Point;
+    use crate::page_layout::ProgressLine;
+    let (mut r, _commands) = test_reader("footer-hold");
+    let theme = Theme::for_dpi(150);
+    r.pages = 20;
+    r.layout = LayoutState::Idle { trying: false };
+    let line = |progress| {
+        let mut s = with_bars(false, false);
+        s.page_layout.progress = progress;
+        s
+    };
+    let selection = crate::document::Selection {
+        text: "word".into(),
+        range: crate::document::TextRange { start: Position("s".into()), end: Position("e".into()) },
+        rects: vec![Rect::new(30, 80, 50, 20)],
+        start_page: 5,
+        start_visible: true,
+        end_visible: true,
+        start_rtl: false,
+        end_rtl: false,
+        context: None,
+        offset: None,
+    };
+    // (case, settings, pdf, selected, menu open, y from the band's top, opens: fixed page?)
+    let cases = [
+        ("bottom bar", with_bars(false, true), false, false, false, 0, Some(false)),
+        ("bottom bar, screen edge", with_bars(false, true), false, false, false, -1, Some(false)),
+        ("bottom line only", line(ProgressLine::Bottom), false, false, false, 0, Some(false)),
+        ("pdf", with_bars(false, true), true, false, false, 0, Some(true)),
+        ("above the band", with_bars(false, true), false, false, false, -2, None),
+        ("bar and line off", with_bars(false, false), false, false, false, -1, None),
+        ("line at the top", line(ProgressLine::Top), false, false, false, -1, None),
+        ("selection", with_bars(false, true), false, true, false, 0, None),
+        ("menu open", with_bars(false, true), false, false, true, 0, None),
+    ];
+    for (case, settings, pdf, selected, menu, dy, opens) in cases {
+        r.settings = settings;
+        r.pdf = pdf.then(Default::default);
+        r.selection.selected = selected.then(|| selection.clone());
+        r.overlay = Overlay::None;
+        place(&mut r, 5);
+        let band = r.screen.h - r.page_geometry(theme.dpi).bottom;
+        // -1: the screen's last row; -2: one pixel above the band.
+        let y = match dy {
+            -1 => r.screen.h - 1,
+            -2 => band - 1,
+            _ => band,
+        };
+        let p = Point::new(300, y);
+        test_cx(&theme, |cx| {
+            if menu {
+                r.menu(cx);
+            }
+            r.on_gesture(Gesture::Down(p), cx);
+            r.on_gesture(Gesture::LongPress(p), cx);
+        });
+        match (&r.overlay, opens) {
+            (Overlay::Layout(view), Some(fixed)) => assert_eq!(view.fixed_page, fixed, "{case}"),
+            (Overlay::Layout(_), None) => panic!("{case}: opened the Layout panel"),
+            (_, Some(_)) => panic!("{case}: didn't open the Layout panel"),
+            (_, None) => {}
+        }
+        if opens.is_none() {
+            continue;
+        }
+        // The rest of the touch, slid into the panel, changes nothing there.
+        let Overlay::Layout(view) = &r.overlay else { unreachable!() };
+        let before = view.visual_state();
+        test_cx(&theme, |cx| {
+            for to in [Point::new(300, 400), Point::new(300, 200)] {
+                r.on_gesture(Gesture::Move(to), cx);
+            }
+            r.on_gesture(Gesture::End(Point::new(300, 200)), cx);
+        });
+        let Overlay::Layout(view) = &r.overlay else { panic!("{case}: the panel closed") };
+        assert_eq!(view.visual_state(), before, "{case}");
+    }
+    // A tap in the band still turns the page.
+    r.settings = with_bars(false, true);
+    r.pdf = None;
+    r.selection.selected = None;
+    r.overlay = Overlay::None;
+    place(&mut r, 5);
+    let edge = Point::new(500, r.screen.h - 1);
+    tap_at(&mut r, &theme, edge);
+    assert!(matches!(r.overlay, Overlay::None));
+    assert_eq!(r.target, 6);
+    remove_store("footer-hold");
+}
