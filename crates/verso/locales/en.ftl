@@ -944,6 +944,7 @@ about-system-cpu = System CPU
 about-verso-cpu = Verso CPU
 about-load = Load
 about-mib = { $value } MB
+about-with-share = { $value } · { $percent }%
 about-uptime-under-min = <1m
 about-uptime-min = { $minutes }m
 about-uptime-hours-min = { $hours }h { $minutes }m
