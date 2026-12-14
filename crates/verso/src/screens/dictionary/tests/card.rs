@@ -174,6 +174,22 @@ fn picker_and_typing_expand_temporarily_and_actions_are_direct() {
     tap(&mut lookup, back.center(), &t, screen);
     assert!(lookup.picker.is_none());
     assert_eq!(lookup.rect(&t), compact);
+    // Holding it opens Manage dictionaries with the active set (none while
+    // the set isn't known), and leaves it unpressed.
+    let switcher = lookup.switcher.rect().center();
+    let active = lookup.active_set.clone();
+    for known in [true, false] {
+        lookup.set_known = known;
+        let held = cx(&t, screen, |cx| {
+            [Gesture::Down(switcher), Gesture::LongPress(switcher), Gesture::End(switcher)]
+                .map(|g| lookup.on_gesture(&g, cx))
+        });
+        let want = known.then(|| active.clone());
+        assert!(matches!(&held, [None, Some(LookupEvent::Manage(set)), None] if *set == want), "known {known}");
+        assert!(lookup.picker.is_none() && !lookup.switcher.press.is_down());
+        lookup.returning = false;
+    }
+    lookup.set_known = true;
     // The header word opens the field and keyboard, also expanded.
     {
         let p = lookup.heading.center();
