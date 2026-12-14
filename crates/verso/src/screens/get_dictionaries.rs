@@ -248,6 +248,8 @@ pub struct GetDictionaries {
     pager: Pager,
     note: Rect,
     sheet: Option<PackSheet>,
+    #[cfg(test)]
+    row_rebuilds: usize,
 }
 
 impl GetDictionaries {
@@ -262,7 +264,7 @@ impl GetDictionaries {
         keyboard.place(screen, t);
         keyboard.visible = false;
         let (tx, rx) = mpsc::channel();
-        let (counter, wake) = (store.clone(), waker.clone());
+        let (counter, wake) = (store, waker.clone());
         let spawned = std::thread::Builder::new().name("verso-book-languages".into()).spawn(move || {
             let _ = tx.send(book_languages(&counter));
             wake.wake();
@@ -291,6 +293,8 @@ impl GetDictionaries {
             pager: Pager::new(1),
             note: Rect::default(),
             sheet: None,
+            #[cfg(test)]
+            row_rebuilds: 0,
         };
         this.reload(t);
         this
@@ -305,6 +309,7 @@ impl GetDictionaries {
             let id = open.pack.id.clone();
             self.sheet = self.packs.iter().find(|p| p.id == id).map(|pack| self.pack_sheet(pack.clone(), t, self.l10n));
         }
+        self.rebuild_rows();
         self.place(t);
     }
 
@@ -329,21 +334,10 @@ impl GetDictionaries {
         matches!(state, RowState::Available | RowState::Update) && pack.min_app > self.app
     }
 
-    /// The field under the top bar, the list below it down to the keyboard
-    /// or the pager, and the note at the bottom.
-    fn place(&mut self, t: &Theme) {
+    /// Rebuilds the list's rows from `self.items`, `self.packs` and
+    /// `self.status`, keeping a held press when the rows stay in place.
+    fn rebuild_rows(&mut self) {
         let l10n = self.l10n;
-        let s = self.screen;
-        let c = s.split_top(t.top_bar).1.inset_xy(t.margin, 0);
-        self.field.place(Rect::new(c.x, c.y + t.mm(2.0), c.w, t.target));
-        let top = self.field_rect_bottom(t) + t.mm(2.0);
-        let bottom = if self.keyboard.visible {
-            self.keyboard.rect().y
-        } else {
-            self.note = Rect::new(c.x, s.bottom() - t.margin - t.mm(13.0), c.w, t.mm(13.0));
-            self.pager.place(Rect::new(c.x, self.note.y - t.mm(12.0), c.w, t.mm(11.0)), t);
-            self.pager.rect().y
-        };
         let rows: Vec<Row> = self
             .items
             .iter()
@@ -376,6 +370,26 @@ impl GetDictionaries {
             self.list.cancel_press();
         }
         self.list.rows = rows;
+        #[cfg(test)]
+        {
+            self.row_rebuilds += 1;
+        }
+    }
+
+    /// The field under the top bar, the list below it down to the keyboard
+    /// or the pager, and the note at the bottom.
+    fn place(&mut self, t: &Theme) {
+        let s = self.screen;
+        let c = s.split_top(t.top_bar).1.inset_xy(t.margin, 0);
+        self.field.place(Rect::new(c.x, c.y + t.mm(2.0), c.w, t.target));
+        let top = self.field_rect_bottom(t) + t.mm(2.0);
+        let bottom = if self.keyboard.visible {
+            self.keyboard.rect().y
+        } else {
+            self.note = Rect::new(c.x, s.bottom() - t.margin - t.mm(13.0), c.w, t.mm(13.0));
+            self.pager.place(Rect::new(c.x, self.note.y - t.mm(12.0), c.w, t.mm(11.0)), t);
+            self.pager.rect().y
+        };
         self.list_rect = Rect::new(s.x, top, s.w, (bottom - top).max(0));
         self.list.place(self.list_rect, t.row2, t.margin);
         self.pager.set(self.list.page, self.list.paging().pages());
@@ -394,6 +408,7 @@ impl GetDictionaries {
             self.items = arrange(&self.packs, &self.book_languages, &self.query, self.l10n);
             self.list.page = 0;
             self.pager.page = 0;
+            self.rebuild_rows();
             self.place(t);
         }
     }
@@ -438,6 +453,7 @@ impl GetDictionaries {
                 self.counting = None;
                 self.book_languages = languages;
                 self.items = arrange(&self.packs, &self.book_languages, &self.query, self.l10n);
+                self.rebuild_rows();
                 self.place(t);
                 true
             }

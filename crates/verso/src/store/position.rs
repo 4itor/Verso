@@ -183,6 +183,12 @@ impl StoreBackend {
         self.cached = Some((state, generation));
         Ok(())
     }
+    /// Reads the current state, applies `edit`, and writes it back under the book lock.
+    fn edit_state(&mut self, edit: impl FnOnce(&mut BookState)) -> Result<()> {
+        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
+        edit(&mut state);
+        self.write(state, generation, lock)
+    }
 }
 impl Backend for StoreBackend {
     fn save(&mut self, p: &Presented) -> Result<()> {
@@ -231,47 +237,31 @@ impl Backend for StoreBackend {
         self.store.save_reading_speed(speed)
     }
     fn language(&mut self, detected: &DetectedLanguage) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.language = Some(detected.clone());
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.language = Some(detected.clone()))
     }
     fn seen(&mut self, seen: &crate::koreader::Seen) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.koreader_seen = Some(seen.clone());
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.koreader_seen = Some(seen.clone()))
     }
     fn sync_seen(&mut self, seen: &crate::sync::Seen) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.sync_seen = Some(seen.clone());
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.sync_seen = Some(seen.clone()))
     }
     fn pdf_view(&mut self, view: &PdfView) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.pdf = Some(view.clone());
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.pdf = Some(view.clone()))
     }
     fn choice(&mut self, choice: &Choice) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        match choice {
+        self.edit_state(|state| match choice {
             Choice::DictionarySet(set) => state.dictionary_set = Some(set.clone()),
             Choice::WikipediaLanguage(code) => state.wikipedia_language = Some(code.clone()),
-        }
-        self.write(state, generation, lock)
+        })
     }
     fn hide_notes(&mut self, hide: bool) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.hide_notes = Some(hide);
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.hide_notes = Some(hide))
     }
     fn hidden_sections(&mut self, sections: &[HiddenSection]) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.hidden_sections = sections.to_vec();
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.hidden_sections = sections.to_vec())
     }
     fn reading_mark(&mut self, mark: Option<&ReadingMark>) -> Result<()> {
-        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
-        state.reading_mark = mark.cloned();
-        self.write(state, generation, lock)
+        self.edit_state(|state| state.reading_mark = mark.cloned())
     }
     fn status(&mut self, status: Status) -> Result<()> {
         if self.guide {
@@ -325,6 +315,12 @@ impl Backend for StoreBackend {
         if let Err(e) = self.stats.write_derived() {
             log::warn!("saving the statistics summary: {e:#}");
         }
+    }
+}
+/// Logs a best-effort FIFO write failure without notifying the UI.
+fn best_effort(what: &str, result: Result<()>) {
+    if let Err(e) = result {
+        log::warn!("saving {what}: {e:#}");
     }
 }
 /// Writes statistics, keeping what failed (the latest snapshot of each
@@ -462,45 +458,21 @@ impl Writer {
                             let _ = done.send(result);
                         }
                         // Best effort: a missing seed only delays time left for a new book.
-                        Command::Seed(speed) => {
-                            if let Err(e) = backend.seed(&speed) {
-                                log::warn!("saving reading speed: {e:#}");
-                            }
-                        }
+                        Command::Seed(speed) => best_effort("reading speed", backend.seed(&speed)),
                         // Best effort: without it the book is detected again on its next open.
-                        Command::Language(detected) => {
-                            if let Err(e) = backend.language(&detected) {
-                                log::warn!("saving book language: {e:#}");
-                            }
-                        }
+                        Command::Language(detected) => best_effort("book language", backend.language(&detected)),
                         // Best effort: without it the same position is offered again.
-                        Command::Seen(seen) => {
-                            if let Err(e) = backend.seen(&seen) {
-                                log::warn!("saving the KOReader position seen: {e:#}");
-                            }
-                        }
-                        Command::SyncSeen(seen) => {
-                            if let Err(e) = backend.sync_seen(&seen) {
-                                log::warn!("saving the server position seen: {e:#}");
-                            }
-                        }
+                        Command::Seen(seen) => best_effort("the KOReader position seen", backend.seen(&seen)),
+                        Command::SyncSeen(seen) => best_effort("the server position seen", backend.sync_seen(&seen)),
                         Command::Stats(sittings) => write_stats(&mut backend, &mut failed_stats, sittings),
                         Command::Title(title) => backend.title(title),
                         // Best effort: without it the book opens in its last saved view.
-                        Command::PdfView(view) => {
-                            if let Err(e) = backend.pdf_view(&view) {
-                                log::warn!("saving the PDF view: {e:#}");
-                            }
-                        }
+                        Command::PdfView(view) => best_effort("the PDF view", backend.pdf_view(&view)),
                         Command::Choice(choice, done) => {
                             let _ = done.send(backend.choice(&choice));
                         }
                         // Best effort: without it the book opens with its previous switch value.
-                        Command::HideNotes(hide) => {
-                            if let Err(e) = backend.hide_notes(hide) {
-                                log::warn!("saving the hide-notes switch: {e:#}");
-                            }
-                        }
+                        Command::HideNotes(hide) => best_effort("the hide-notes switch", backend.hide_notes(hide)),
                         // Best effort: without it the book opens with its previous sections.
                         Command::HiddenSections(sections) => {
                             // A failed save's pruned list is older: its retry
@@ -508,15 +480,11 @@ impl Writer {
                             if let Some(p) = &mut failed {
                                 p.hidden_sections = None;
                             }
-                            if let Err(e) = backend.hidden_sections(&sections) {
-                                log::warn!("saving the sections left out of progress: {e:#}");
-                            }
+                            best_effort("the sections left out of progress", backend.hidden_sections(&sections));
                         }
                         // Best effort: temporary mid-page reading mark.
                         Command::ReadingMark(mark) => {
-                            if let Err(e) = backend.reading_mark(mark.as_ref()) {
-                                log::warn!("saving the reading mark: {e:#}");
-                            }
+                            best_effort("the reading mark", backend.reading_mark(mark.as_ref()));
                         }
                         Command::Stop => {
                             write_stats(&mut backend, &mut failed_stats, Vec::new());

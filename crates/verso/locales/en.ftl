@@ -944,6 +944,7 @@ about-system-cpu = System CPU
 about-verso-cpu = Verso CPU
 about-load = Load
 about-mib = { $value } MB
+about-with-share = { $value } · { $percent }%
 about-uptime-under-min = <1m
 about-uptime-min = { $minutes }m
 about-uptime-hours-min = { $hours }h { $minutes }m
@@ -2246,6 +2247,16 @@ web-folder-readonly = This folder is read-only.
 web-footer-source = Source code (AGPLv3)
 web-gone-body = Open Wi-Fi transfer on the { $device } again, then reload this page.
 web-gone-title = Wi-Fi transfer has stopped
+web-hl-all = All highlights
+web-hl-all-error = Couldn't load highlights.
+web-hl-all-filter-empty = No highlights match these filters.
+web-hl-all-results =
+    { $count ->
+        [one] { $count } result
+       *[other] { $count } results
+    }
+web-hl-all-search-label = Search all highlights
+web-hl-all-search-placeholder = Search all highlights…
 web-hl-books-count =
     { $count ->
         [one] { $count } book with highlights
@@ -2256,6 +2267,9 @@ web-hl-bookmarks-count =
         [one] { $count } bookmark
        *[other] { $count } bookmarks
     }
+web-hl-by-book = By book
+web-hl-chip-bookmarks = Bookmarks
+web-hl-chip-notes = Notes
 web-hl-color-blue = Blue
 web-hl-color-green = Green
 web-hl-color-orange = Orange
@@ -2266,9 +2280,12 @@ web-hl-count =
         [one] { $count } highlight
        *[other] { $count } highlights
     }
+web-hl-copy = Copy
+web-hl-copied = Copied
 web-hl-download-label = Download highlights for { $name }
 web-hl-download-title = Download Markdown highlights
 web-hl-empty = No highlights yet.
+web-hl-filter-label = Filter highlights
 web-hl-notes-count =
     { $count ->
         [one] { $count } note
@@ -2279,14 +2296,20 @@ web-hl-preview-error = Couldn't load this book's highlights.
 web-hl-preview-label = Preview highlights for { $name }
 web-hl-preview-loading = Loading highlights…
 web-hl-preview-note = Note
+web-hl-preview-search-empty = No highlights match “{ $query }”.
+web-hl-preview-search-label = Search this book's highlights
+web-hl-preview-search-placeholder = Search highlights…
 web-hl-preview-title = Preview highlights
 web-hl-preview-untitled = Untitled
 web-hl-preview-untitled-chapter = Untitled chapter
 web-hl-search-empty = No highlighted books match “{ $query }”.
+web-hl-show-more = Show more ({ $count } left)
 web-hl-style-highlight = Highlight
 web-hl-style-strikethrough = Strikethrough
 web-hl-style-underline = Underline
+web-hl-view-label = Highlights view
 web-kept-existing = Kept the file already there: { $name }.
+web-loading = Loading…
 web-login-busy = Wait a moment, then try again.
 web-login-locked = Too many wrong codes. Sign-in is locked: on the { $device }, tap Done, then open Wi-Fi transfer again for a new code.
 web-login-new-code = Too many tries. The { $device } now shows a new code.
@@ -2341,6 +2364,9 @@ web-shots-count =
        *[other] { $count } screenshots
     }
 web-shots-empty = No screenshots yet. On the { $device }, tap the Screenshot tile in the top drawer to capture after 3 seconds.
+web-shots-newest = Newest
+web-shots-oldest = Oldest
+web-shots-sort-label = Sort screenshots
 web-signin-code-label = Code
 web-signin-connect = Connect
 web-signin-prompt = Enter the code shown on your { $device }.

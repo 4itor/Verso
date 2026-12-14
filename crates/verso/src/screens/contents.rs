@@ -45,6 +45,8 @@ pub struct Contents {
     /// Per entry: its parent entry, and whether entries sit under it.
     parent: Vec<Option<usize>>,
     has_children: Vec<bool>,
+    /// Per entry: how many parents it has (0 at the top level).
+    depths: Vec<usize>,
     /// Per entry with children: shown unfolded.
     open: Vec<bool>,
     /// The entries shown, in order: one per list row.
@@ -110,7 +112,7 @@ impl Contents {
         list.place(area, t.row, pad);
         let per = (area.h / t.row).max(1) as usize;
 
-        let (parent, has_children) = tree(&toc);
+        let (parent, has_children, depths) = tree(&toc);
         let mut open = vec![toc.len() <= 2 * per; toc.len()];
         let current_entry = toc.iter().rposition(|e| e.page <= current);
         let mut ancestor = current_entry.and_then(|i| parent[i]);
@@ -141,6 +143,7 @@ impl Contents {
             labels,
             parent,
             has_children,
+            depths,
             open,
             shown: Vec::new(),
             current: current_entry,
@@ -270,10 +273,6 @@ impl Contents {
         true
     }
 
-    fn depth(&self, i: usize) -> usize {
-        std::iter::successors(self.parent[i], |&a| self.parent[a]).count()
-    }
-
     /// Recomputes the shown entries and their rows, keeping the page.
     fn rebuild(&mut self) {
         let step = self.list.slot;
@@ -285,7 +284,7 @@ impl Contents {
             .iter()
             .map(|&i| {
                 let e = &self.entries[i];
-                let depth = self.depth(i);
+                let depth = self.depths[i];
                 let indent = depth.min(MAX_INDENT_DEPTH) as i32 * step;
                 let mut row = Row::new(e.title.clone());
                 if let Some(label) = &self.labels[i] {
@@ -456,11 +455,13 @@ fn format_position(
         .map_or_else(String::new, |label| l10n.fmt("contents-page-position", &[("label", label.into())]))
 }
 
-/// Each entry's parent (the nearest earlier entry with a lower level) and
-/// whether any entry has it as parent. Levels may skip (1 → 3).
-fn tree(toc: &[TocEntry]) -> (Vec<Option<usize>>, Vec<bool>) {
+/// Each entry's parent (the nearest earlier entry with a lower level),
+/// whether any entry has it as parent, and its depth (how many parents it
+/// has). Levels may skip (1 → 3).
+fn tree(toc: &[TocEntry]) -> (Vec<Option<usize>>, Vec<bool>, Vec<usize>) {
     let mut parent = vec![None; toc.len()];
     let mut has_children = vec![false; toc.len()];
+    let mut depths = vec![0; toc.len()];
     let mut stack: Vec<usize> = Vec::new();
     for (i, e) in toc.iter().enumerate() {
         while stack.last().is_some_and(|&s| toc[s].level >= e.level) {
@@ -469,10 +470,11 @@ fn tree(toc: &[TocEntry]) -> (Vec<Option<usize>>, Vec<bool>) {
         if let Some(&p) = stack.last() {
             parent[i] = Some(p);
             has_children[p] = true;
+            depths[i] = depths[p] + 1;
         }
         stack.push(i);
     }
-    (parent, has_children)
+    (parent, has_children, depths)
 }
 
 #[cfg(test)]
@@ -535,6 +537,11 @@ mod tests {
         assert!(c.list.rows[0].bold && !c.list.rows[1].bold, "only the top level is bold");
         let step = c.list.slot;
         assert_eq!((c.list.rows[1].indent, c.list.rows[row].indent), (step, 3 * step), "one slot per level, past ▸");
+        let mut expected_depths = vec![0];
+        for _ in 0..20 {
+            expected_depths.extend([1, 2, 2, 2]);
+        }
+        assert_eq!(c.depths, expected_depths);
 
         // Folding Part 5 keeps it on this page and moves the mark onto it.
         let part5 = c.shown.iter().position(|&i| c.entries[i].title == "Part 5").unwrap();
@@ -551,6 +558,7 @@ mod tests {
         let y = c.list.row_rect(part6 % per).center().y;
         tap(&mut c, Point::new(5, y));
         assert_eq!(titles(&c)[part6 + 1], "Part 6 ch 0");
+        assert_eq!(c.list.rows[part6 + 1].indent, 3 * step, "unfolding a deep section indents as before");
         let jump = tap(&mut c, Point::new(600, y));
         assert!(matches!(jump, Some(ContentsEvent::Position(Position(p))) if p == "Part 6"));
 

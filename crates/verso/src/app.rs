@@ -297,21 +297,11 @@ impl App {
     /// Tells every screen about a saved dark mode switch, and shows it once
     /// the top one has re-rendered.
     fn switch_dark(&mut self, dark: bool) {
-        let mut cx = EventCx {
-            theme: &self.theme,
-            screen: self.canvas.bounds(),
-            l10n: self.l10n,
-            now: Instant::now(),
-            battery: self.battery,
-            toast: &mut self.toast,
-            forced: &mut self.forced,
-            needs_redraw: &mut self.needs_redraw,
-            swipe: &mut self.swipe,
-            dark,
-        };
-        for screen in &mut self.stack {
-            screen.set_dark(dark, &mut cx);
-        }
+        self.with_event_cx(dark, |cx, stack| {
+            for screen in stack {
+                screen.set_dark(dark, cx);
+            }
+        });
         if self.stack.last().is_some_and(|s| s.waiting_for_dark()) {
             self.dark_pending = Some((dark, Instant::now() + DARK_SWITCH_WAIT));
         } else {
@@ -893,11 +883,8 @@ impl App {
             return;
         }
         if let Some(mut prompt) = self.usb_prompt.take() {
-            let mut action = Action::None;
-            self.with_screen(|_, cx| {
-                action = prompt.on_gesture(g, cx);
-                Action::None
-            });
+            let dark = self.dark_mode();
+            let action = self.with_event_cx(dark, |cx, _stack| prompt.on_gesture(g, cx));
             match action {
                 Action::Exit => self.ask_exit(true),
                 Action::Pop => self.needs_redraw = true,
@@ -1593,20 +1580,7 @@ impl App {
             // The Books screen at the stack's bottom leaves its book and
             // opens the guide; a book that wouldn't save keeps Settings.
             let dark = self.dark_mode();
-            let bounds = self.canvas.bounds();
-            let mut cx = EventCx {
-                theme: &self.theme,
-                screen: bounds,
-                l10n: self.l10n,
-                now: Instant::now(),
-                battery: self.battery,
-                toast: &mut self.toast,
-                forced: &mut self.forced,
-                needs_redraw: &mut self.needs_redraw,
-                swipe: &mut self.swipe,
-                dark,
-            };
-            if !self.stack[0].open_user_guide(&mut cx) {
+            if !self.with_event_cx(dark, |cx, stack| stack[0].open_user_guide(cx)) {
                 return;
             }
         }
@@ -1632,22 +1606,7 @@ impl App {
         // The catalogue stays under Books while it tries, so a failure
         // leaves the stack as it was (its sheet still open).
         let dark = self.dark_mode();
-        let bounds = self.canvas.bounds();
-        let opened = {
-            let mut cx = EventCx {
-                theme: &self.theme,
-                screen: bounds,
-                l10n: self.l10n,
-                now: Instant::now(),
-                battery: self.battery,
-                toast: &mut self.toast,
-                forced: &mut self.forced,
-                needs_redraw: &mut self.needs_redraw,
-                swipe: &mut self.swipe,
-                dark,
-            };
-            self.stack[0].open_book(&book, &mut cx)
-        };
+        let opened = self.with_event_cx(dark, |cx, stack| stack[0].open_book(&book, cx));
         if opened {
             self.stack.truncate(1);
             self.with_screen(|screen, cx| {
@@ -1667,9 +1626,10 @@ impl App {
         }
     }
 
-    fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
-        let dark = self.dark_mode();
-        let Some(screen) = self.stack.last_mut() else { return };
+    /// Runs `f` with a fresh `EventCx` for `dark` and the screen stack, so
+    /// a closure can reach a stack screen while holding the context (the
+    /// fields the context borrows are disjoint from the stack).
+    fn with_event_cx<R>(&mut self, dark: bool, f: impl FnOnce(&mut EventCx, &mut Vec<Box<dyn Screen>>) -> R) -> R {
         let mut cx = EventCx {
             theme: &self.theme,
             screen: self.canvas.bounds(),
@@ -1682,8 +1642,15 @@ impl App {
             swipe: &mut self.swipe,
             dark,
         };
-        let action = f(screen.as_mut(), &mut cx);
-        self.apply(action);
+        f(&mut cx, &mut self.stack)
+    }
+
+    fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
+        let dark = self.dark_mode();
+        let action = self.with_event_cx(dark, |cx, stack| stack.last_mut().map(|screen| f(screen.as_mut(), cx)));
+        if let Some(action) = action {
+            self.apply(action);
+        }
     }
 
     fn apply(&mut self, action: Action) {

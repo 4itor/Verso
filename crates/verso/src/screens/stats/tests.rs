@@ -570,6 +570,29 @@ fn a_reload_under_a_held_row_drops_the_press() {
 }
 
 #[test]
+fn a_book_sheet_caches_its_books_session_indexes() {
+    let t = Theme::for_dpi(300);
+    let records: [(&str, &str, &[&str]); 2] = [("a", "Emma", &[]), ("b", "Kim", &[])];
+    let sessions = [("a", "2026-11-26", 30), ("b", "2026-11-26", 20), ("a", "2026-11-30", 15)];
+    let (_dir, mut s) = screen_of(&sessions, &records, &t, PORTRAIT);
+    s.books.open_book(&t, "a", &s.history, L10n::default());
+    let sheet = s.books.sheet.as_ref().unwrap();
+    assert_eq!(s.history.sessions_at(&sheet.sessions), s.history.sessions_of("a"));
+    // The files change under the open sheet; the reload that keeps it open
+    // refreshes the indexes it cached.
+    write_files(
+        &s.store,
+        &[("b", "2026-11-26", 20), ("a", "2026-11-26", 30), ("a", "2026-11-30", 15), ("a", "2026-12-01", 10)],
+        &records,
+    );
+    let today = s.today;
+    s.reloaded(read(&s.store, today), today);
+    let sheet = s.books.sheet.as_ref().unwrap();
+    assert_eq!(sheet.id, "a");
+    assert_eq!(s.history.sessions_at(&sheet.sessions), s.history.sessions_of("a"));
+}
+
+#[test]
 fn a_books_sessions_page_in_its_sheet() {
     let t = Theme::for_dpi(300);
     let days: Vec<String> = (1..=20).map(|d| format!("2026-11-{d:02}")).collect();

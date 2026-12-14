@@ -548,6 +548,14 @@ Reader Menu.
   - **Screenshot**, which saves a picture of the screen three seconds after
     you tap it (see below).
 
+Hold a tile for about half a second to open its settings instead of switching
+it. Dark mode opens **Dark mode**, and Wi-Fi, SSH and Transfer open **Wi-Fi &
+transfer**. Orientation and Animation open **Display**, Refresh opens **Full
+refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading** and Sync
+opens **Progress sync**. The settings open over the screen you are on, so Back
+returns you to it. You can lift your finger anywhere, and nothing on the
+settings page changes. The other tiles do nothing when held.
+
 Choose and order the tiles in **Settings → Display → Interface → Top Drawer**. Tap a tile's
 number to turn it off, ▲ or ▼ to move it, or a tile under **More tiles** to add
 it. **Settings** always stays last. **Reset to default** brings back the tiles
@@ -773,7 +781,9 @@ books reopen instantly.
   - **Crop margins** trims blank margins automatically.
   - **Contrast**, from `-3` to `+5`.
 - **Layout:** open it with **Layout** in the Reader Menu, or from **Settings →
-  Reading → Page layout**. It's a full-screen editor.
+  Reading → Page layout**. It's a full-screen editor. While reading, you can
+  also hold the bottom bar to open it. When the bottom bar is off, holding the
+  progress line at the bottom works too.
   - **Top bar** (off by default) and **Bottom bar** (on by default, showing the
     chapter title, page / total and percent) each have three slots: left,
     centre and right. Tap any slot to choose what goes there (such as chapter
@@ -1005,8 +1015,9 @@ headwords automatically:
 ### Using the lookup card
 
 Tap the word in the card's header to edit it. Use `‹` and `›`, or tap the
-dictionary's name, to switch between matches. In portrait, `⤢` expands the
-card. **Tap any word in a definition** to look that word up too, up to 24 levels
+dictionary's name, to switch between matches. Hold the dictionary's name to
+open **Manage dictionaries**; Back returns to the card. In portrait, `⤢`
+expands the card. **Tap any word in a definition** to look that word up too, up to 24 levels
 deep; `←` steps back.
 
 The card first opens expanded. After that, it opens at the size you last chose
@@ -1060,6 +1071,13 @@ already signed in keep working.
 
 The page uses the same language as Verso's interface.
 
+Each tab, open picture, highlights view and Files folder has its own place
+in the page address. The browser's **Back** and **Forward** move between
+them, so Back closes an open picture or preview instead of leaving the
+page. Back closes an open dialog first, without closing the picture or
+preview under it. Reloading the page, or opening an address you copied or
+bookmarked, takes you back to where you were.
+
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
 again afterwards (right away when Automatic Wi-Fi is off, or after 3 minutes
 when it's on). Transfer stops when you tap **Done**, when the Kindle sleeps,
@@ -1074,12 +1092,21 @@ when you exit to connect over USB, or after 10 minutes without activity.
 - **Highlights:** the books you highlighted in, with a search of their own.
   Tap a book's title or its eye button to preview its highlights, notes and
   bookmarks on the page, grouped by chapter and shown in each highlight's
-  style and colour. The preview has no page numbers. Chapters appear in the
-  order you first highlighted in them, which can differ from the book's order.
+  style and colour. The preview has no page numbers, and you can search
+  inside it. Chapters appear in the order you first highlighted in them,
+  which can differ from the book's order. **Copy** on a highlight card copies
+  its text, its note when it has one, and the book's title and author.
   Download one book's highlights as Markdown, or all of them with **Download
-  all (.zip)**.
-- **Screenshots:** the pictures taken with the Screenshot tile, newest first.
-  You can download or delete each one, or download them all as one zip.
+  all (.zip)**. The **All highlights** view searches the text of every
+  highlight and note in every book. You can filter it to notes, bookmarks or
+  one colour at a time, and each result names its book and opens that book's
+  preview.
+- **Screenshots:** the pictures taken with the Screenshot tile. **Newest**
+  shows them newest first and **Oldest** reverses the order. You can download
+  or delete each one, or download them all as one zip. Opening one shows it
+  full-screen, with **Download** and **Delete** buttons and buttons to step
+  to the previous and next picture. Long-press the picture to use your
+  phone's own menu for it, such as saving it to your photos or sharing it.
 - **Dictionaries:** upload StarDict archives or loose files, and remove
   installed dictionaries. Verso rescans its dictionaries when you tap **Done**.
 - **Files:** browse `/mnt/us`, with shortcuts to *Books*, *Fonts*,
@@ -1462,13 +1489,15 @@ shows no firmware version there yet.
 - **Resources:** **RAM free / total** is the memory still available to
   apps, then all the memory the Kindle has. **Verso RAM used** is how much
   of it Verso itself holds. **Storage free / total** is the space left for
-  your books and files, then the size of that storage. The processor rows
-  show how busy it is and how much of it Verso is using, and **Load** shows
-  the load average. Where the kernel is too old to report available memory
-  (the Paperwhite 2, Basic 1 and Voyage), Verso works out the free figure
-  itself and marks it *(est.)*. Auto-refresh re-reads the memory, processor
-  and load figures; storage is read when the page opens and when you tap
-  **Refresh**.
+  your books and files, then the size of that storage. The RAM and storage
+  rows also show the percentage that is free. **Verso RAM used** shows
+  Verso's percentage of all the memory. A percentage is left out when the
+  row has no room for it. The processor rows show how busy it is and how
+  much of it Verso is using, and **Load** shows the load average. Where
+  the kernel is too old to report available memory (the Paperwhite 2,
+  Basic 1 and Voyage), Verso works out the free figure itself and marks it
+  *(est.)*. Auto-refresh re-reads the memory, processor and load figures;
+  storage is read when the page opens and when you tap **Refresh**.
 - **Auto-refresh:** *Off* or *3s*. It starts Off every time the page opens,
   and again if you turn the screen. Verso does not remember it, because
   re-reading costs battery and a little screen wear, and the readings then

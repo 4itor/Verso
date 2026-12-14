@@ -429,21 +429,11 @@ impl Client {
         answer(request.header("Content-Type", "application/json").send(json), limit)
     }
 
-    /// GETs `url` with extra request headers without following redirects,
-    /// returning the answer whatever its status (a 3xx carries its
-    /// `Location`). Bodies longer than `limit` are refused. Callers that
-    /// must hold a credential to one origin follow redirects themselves:
-    /// ureq's `SameHost` compares hosts only, never ports.
+    /// Like [`Client::get_answer`] (no redirects, whatever its status):
+    /// callers that must hold a credential to one origin follow redirects
+    /// themselves (see `get_answer`).
     pub fn get_no_redirect(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
-        let response = call_get_with_retry(|| {
-            let mut request = self.configure(self.agent.get(url), false);
-            request = request.config().max_redirects(0).build();
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            request.call()
-        });
-        answer(response, limit)
+        self.get_answer(url, headers, limit)
     }
 
     /// Saves `url` like [`Client::save`] but for a file of unknown size:
@@ -453,6 +443,7 @@ impl Client {
     /// chunk. A body longer than `cap` stops with `TooLarge`.
     // ponytail: no Range resume — the size is unknown, and a download that
     // fails starts over, as the plan says.
+    #[allow(dead_code)] // exercised by tests; production saves go through `save_chunked`
     pub fn save_capped_headers(
         &self,
         url: &str,
@@ -461,67 +452,12 @@ impl Client {
         cap: u64,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<Answer, SaveError> {
-        let call = || {
-            // Redirects are the caller's to follow, one hop at a time, so a
-            // credential can be held to the origin it belongs to (see
-            // `get_no_redirect`).
-            let mut request = self.configure(self.agent.get(url), false).header("Accept-Encoding", "identity");
-            request = request.config().max_redirects(0).build();
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            request.call()
-        };
-        let result = call_get_with_retry(call);
-        let mut response = match result {
-            Ok(r) => r,
-            Err(e) => return Err(SaveError::Fetch(classify(e, cap))),
-        };
-        let status = response.status().as_u16();
-        if status != 200 {
-            // A 401 (or any other status) answers with its headers; the file
-            // is left alone. The body is not read.
-            return Ok(answer_head(&response, status));
-        }
-        // A stated length over the cap stops before the file is touched;
-        // without one, the body's limit stops it mid-stream.
-        if let Some(len) = header(response.headers(), "content-length").and_then(|v| v.parse::<u64>().ok())
-            && len > cap
-        {
-            return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
-        }
-        let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(path).map_err(SaveError::Io)?;
-        // The body's own limit stops an unstated (chunked) length at the cap
-        // mid-stream; the bytes past it are never read, and the part file the
-        // caller owns is left for its failure path to delete.
-        let mut body = response.body_mut().with_config().limit(cap).reader();
-        let mut buf = vec![0; 64 * 1024];
-        let mut length: u64 = 0;
-        loop {
-            let n = match body.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => return Err(SaveError::Fetch(classify(ureq::Error::from(e), cap))),
-            };
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(SaveError::Io)?;
-            length += n as u64;
-            if length > cap {
-                return Err(SaveError::Fetch(FetchError::TooLarge(cap)));
-            }
-            if !progress(length) {
-                return Err(SaveError::Cancelled);
-            }
-        }
-        file.sync_all().map_err(SaveError::Io)?;
-        let mut saved = answer_head(&response, status);
-        saved.body = Vec::new();
-        Ok(saved)
+        // The general chunked save, with a chunk check that always agrees.
+        self.save_chunked(url, headers, path, cap, &mut |_, _| true, progress)
     }
 
-    /// Saves `url` like [`Client::save_capped_headers`], but asks about
-    /// each chunk before writing it: `chunk` sees the chunk's bytes and
+    /// Saves `url` for an unknown size (see [`Client::save_capped_headers`]), but
+    /// asks about each chunk before writing it: `chunk` sees the chunk's bytes and
     /// the running total including it, and returns false to stop with
     /// [`SaveError::Stalled`] (the chunk is never written). It may hash
     /// the bytes and reserve their room there; whatever it holds for the

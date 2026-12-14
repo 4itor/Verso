@@ -163,6 +163,7 @@ impl Api {
                 let id = book_id_segment(p).unwrap();
                 self.books().map_or_else(not_found, |b| b.delete(id))
             }
+            (Method::Get, "/api/highlights") => self.books().map_or_else(not_found, |b| b.highlights_all(&body.stop())),
             (Method::Get, "/api/highlights.zip") => {
                 self.books().map_or_else(not_found, |b| b.highlights_zip(&body.stop()))
             }
@@ -389,6 +390,39 @@ mod tests {
             }
         }
         assert!(!PAGE_SOURCE.contains("innerHTML"), "lists are built with textContent");
+    }
+
+    /// Only `route()` reads the location's hash, and nothing assigns it:
+    /// routes are written with pushState and replaceState, so one Back
+    /// applies (and fetches) once.
+    #[test]
+    fn only_route_reads_the_hash() {
+        let (before, after) = PAGE_SOURCE.split_once("\nfunction route() {").expect("route()");
+        let (body, rest) = after.split_once("\n}\n").expect("route()'s body");
+        assert!(body.contains("location.hash"), "route() reads the hash");
+        assert!(!body.contains("location.hash ="), "route() only reads the hash");
+        for outside in [before, rest] {
+            assert!(!outside.contains("location.hash"), "only route() reads the hash");
+        }
+    }
+
+    /// Phase 6 polish: icon buttons are 44 px on coarse pointers, Screenshots
+    /// carries ?sort=oldest through its routes (the viewer follows the same
+    /// order), and a list that hasn't arrived yet shows a loading state
+    /// instead of its empty message.
+    #[test]
+    fn coarse_icon_buttons_screenshot_sort_and_loading_states() {
+        let at = PAGE_SOURCE.find("@media (pointer: coarse)").expect("coarse pointer rule");
+        let block = &PAGE_SOURCE[at..(at + 200).min(PAGE_SOURCE.len())];
+        assert!(block.contains(".icon-btn"), "icon buttons grow on coarse pointers: {block}");
+        assert!(block.contains("2.75rem"), "44 px at the page's 16 px root: {block}");
+        assert!(PAGE_SOURCE.contains("params.get(\"sort\")"), "route() reads ?sort=");
+        assert!(PAGE_SOURCE.contains("params.set(\"sort\", \"oldest\")"), "routeHash() writes ?sort=oldest");
+        assert!(PAGE_SOURCE.contains("orderedShots()"), "the viewer follows the grid's order");
+        for flag in ["booksLoaded", "shotsLoaded", "dictsLoaded"] {
+            assert!(PAGE_SOURCE.contains(&format!("if (!{flag})")), "{flag} guards its empty state");
+        }
+        assert!(PAGE_SOURCE.contains("tr(\"web-loading\")"), "lists show a loading state");
     }
 
     /// Regression: the preset picker fills an untouched address with

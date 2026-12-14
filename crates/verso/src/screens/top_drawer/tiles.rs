@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use crate::i18n::L10n;
+use crate::screens::settings::PageId;
 
 use super::*;
 
@@ -72,6 +73,23 @@ impl Tile {
             Tile::Sync => l10n.t("tile-sync"),
             Tile::Screenshot => l10n.t("tile-screenshot"),
             Tile::About => l10n.t("tile-about"),
+        }
+    }
+
+    /// The settings page a long press opens, if it has one of its own.
+    pub fn settings_page(self) -> Option<PageId> {
+        match self {
+            // Wi-Fi & transfer holds the SSH and transfer rows.
+            Tile::Wifi | Tile::Ssh | Tile::Transfer => Some(PageId::Wifi),
+            Tile::DarkMode => Some(PageId::DarkMode),
+            // Auto-rotate and Page turn animation rows.
+            Tile::Orientation | Tile::PageAnimation => Some(PageId::Display),
+            Tile::Refresh => Some(PageId::Refresh),
+            Tile::Sleep => Some(PageId::SleepScreen),
+            Tile::SwapPageButtons => Some(PageId::Reading),
+            Tile::Sync => Some(PageId::ProgressSync),
+            // Bluetooth pairs in Amazon's Settings, which Verso doesn't open.
+            Tile::Bluetooth | Tile::Screenshot | Tile::Report | Tile::About | Tile::Exit | Tile::Settings => None,
         }
     }
 

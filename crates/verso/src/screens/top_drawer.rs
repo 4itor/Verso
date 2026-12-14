@@ -19,6 +19,13 @@
 //! opening the drawer or tapping a tile never waits on `lipc` or the mDNS
 //! responder. Bluetooth switches on a thread of its own: it can take tens of
 //! seconds, and mustn't hold up the others.
+//!
+//! A long press on a tile (finger still down) opens the settings page behind
+//! it as `DrawerEvent::OpenSettings` (`Tile::settings_page`; Bluetooth, Screenshot,
+//! Report, About, Exit and Settings have none) instead of switching it. The
+//! page is pushed alone, so Back returns to the screen under the drawer, and
+//! the movements and lift that follow reach the new page, which ignores them
+//! because it saw no `Down`.
 
 mod draw;
 mod input;
@@ -162,8 +169,10 @@ pub enum DrawerEvent {
     Exit,
     /// Save a problem report.
     Report,
-    /// Open the About page over whatever is showing.
-    About,
+    /// Open a settings page alone over whatever is showing: the About tile,
+    /// or a long press on a tile with a page of its own
+    /// (`Tile::settings_page`).
+    OpenSettings(crate::screens::settings::PageId),
 }
 
 /// Where everything in the drawer goes, from the screen size alone.

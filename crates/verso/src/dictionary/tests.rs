@@ -1046,6 +1046,18 @@ fn split_gate_stops_after_the_covering_spans_when_none_is_a_word() {
 }
 
 #[test]
+fn split_gate_breaks_on_the_first_covering_word() {
+    // The whole 8-unit window is a word, and it is the gate's first probe
+    // (starting at 0, covering the anchor at 7): both splits reuse it from
+    // the memo, so nothing else is probed.
+    let text = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛"];
+    let whole: String = text.concat();
+    let (span, probed) = split_of(&han_window(&text, 7), &[&whole]);
+    assert_eq!(span, Some(0..8));
+    assert_eq!(probed, vec![whole]);
+}
+
+#[test]
 fn split_press_left_on_a_single_unit_returns_none() {
     // 研究生 covers 究, so the gate passes, but both directions split
     // 在研|究|生命 and leave 究 on a single unit, so none.

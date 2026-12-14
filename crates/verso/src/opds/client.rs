@@ -906,11 +906,11 @@ impl CatalogueClient {
             if answer.status == 401 {
                 // Off-origin or credential-less: never answer it, never let
                 // it rewrite the remembered login.
-                let challenge = answer.www_authenticate.clone().unwrap_or_default();
+                let challenge = answer.www_authenticate.as_deref().unwrap_or_default();
                 if !on_origin || !self.auth.has_credentials() {
                     return Err(ClientError::Login);
                 }
-                let parsed = Challenge::parse(&challenge).ok_or(ClientError::Login)?;
+                let parsed = Challenge::parse(challenge).ok_or(ClientError::Login)?;
                 if sent && !parsed.stale {
                     // Already answered on this request and refused again:
                     // the password is wrong, whatever nonce this names.
@@ -989,18 +989,8 @@ pub fn save_url(
     cap: u64,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<Answer, ClientError> {
-    client.run(url, &mut |current, auth| {
-        let mut headers: Vec<(String, String)> = Vec::new();
-        if let Some(header) = auth {
-            headers.push(("Authorization".into(), header));
-        }
-        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-        match client.client.save_capped_headers(current, &borrowed, path, cap, progress) {
-            Ok(answer) => Ok(answer),
-            Err(SaveError::Cancelled) => Err(ClientError::Save(SaveError::Cancelled)),
-            Err(e) => Err(ClientError::Save(e)),
-        }
-    })
+    // The chunked save, with a chunk check that always agrees.
+    save_url_chunked(client, url, path, cap, &mut |_, _| true, progress)
 }
 
 /// Like [`save_url`], but `chunk` is asked about each chunk (its bytes and
