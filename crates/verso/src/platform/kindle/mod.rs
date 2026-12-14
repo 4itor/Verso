@@ -617,7 +617,7 @@ impl Platform for Kindle {
         self.sleeping = false;
         self.sync_motion();
         self.sync_ambient();
-        self.battery_poll.reset(Instant::now());
+        self.battery_poll.wake(Instant::now());
         if let Some(writer) = &self.light_writer {
             writer.reset();
         }
@@ -763,10 +763,15 @@ impl Platform for Kindle {
             if let Some(e) = self.queue.pop_front() {
                 return Ok(Some(e));
             }
-            if !self.sleeping && self.battery_poll.take_due(Instant::now()) {
+            if !self.sleeping
+                && let Some(read) = self.battery_poll.take_due(Instant::now())
+            {
                 // The powerd snapshot is as old as the period: kept, the poll
                 // would read it again and ask powerd only every other time.
                 self.status = None;
+                if read == super::power::BatteryRead::WakeRecheck {
+                    self.battery_snapshot("wake recheck");
+                }
                 return Ok(Some(Event::PowerChanged));
             }
             if !self.sleeping && self.cable.take_due(Instant::now()) {

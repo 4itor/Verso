@@ -219,30 +219,53 @@ impl Cable {
 /// only a backstop for a missed one.
 const BATTERY_POLL: Duration = Duration::from_secs(300);
 
-/// When the backstop battery read is due: `BATTERY_POLL` after the last
-/// battery event, wake or poll.
+/// The extra reads after a wake. After a sleep of 15 h or more the PW3's
+/// `max77696-battery` `capacity` read 8-11 points low with `charge_now`
+/// unchanged, and came right 30-42 s later (a tester's log, 0.5.1). powerd's
+/// own level didn't move, so no `battLevelChanged` follows to correct it.
+const WAKE_RECHECKS: [Duration; 3] = [Duration::from_secs(15), Duration::from_secs(45), Duration::from_secs(90)];
+
+/// Which battery read is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatteryRead {
+    /// One of `WAKE_RECHECKS`.
+    WakeRecheck,
+    Poll,
+}
+
+/// When the backstop battery read is due: the next wake recheck, else
+/// `BATTERY_POLL` after the last battery event, wake or poll.
 pub struct BatteryPoll {
     due: Instant,
+    rechecks: VecDeque<Instant>,
 }
 impl BatteryPoll {
     pub fn new(now: Instant) -> Self {
-        Self { due: now + BATTERY_POLL }
+        Self { due: now + BATTERY_POLL, rechecks: VecDeque::new() }
     }
     pub fn due(&self) -> Instant {
         self.due
     }
-    /// The battery was just read for an event or a wake: the next poll waits
-    /// a full period.
+    /// The battery was just read for an event: the next poll waits a full
+    /// period. Wake rechecks still pending stay.
     pub fn reset(&mut self, now: Instant) {
-        self.due = now + BATTERY_POLL;
+        self.due = self.rechecks.front().copied().unwrap_or(now + BATTERY_POLL);
     }
-    /// Whether the poll is due; a due poll starts the next period.
-    pub fn take_due(&mut self, now: Instant) -> bool {
-        let due = now >= self.due;
-        if due {
-            self.reset(now);
+    /// The Kindle woke: read again at each of `WAKE_RECHECKS`.
+    pub fn wake(&mut self, now: Instant) {
+        self.rechecks = WAKE_RECHECKS.iter().map(|&d| now + d).collect();
+        self.reset(now);
+    }
+    /// Which read is due, if any; several overdue ones count as one.
+    pub fn take_due(&mut self, now: Instant) -> Option<BatteryRead> {
+        if now < self.due {
+            return None;
         }
-        due
+        let before = self.rechecks.len();
+        self.rechecks.retain(|&at| at > now);
+        let read = if self.rechecks.len() < before { BatteryRead::WakeRecheck } else { BatteryRead::Poll };
+        self.reset(now);
+        Some(read)
     }
 }
 
@@ -416,13 +439,28 @@ mod tests {
         let t0 = Instant::now();
         let at = |s| t0 + Duration::from_secs(s);
         let mut poll = BatteryPoll::new(t0);
-        assert!(!poll.take_due(at(299)));
+        assert_eq!(poll.take_due(at(299)), None);
         poll.reset(at(200));
-        assert!(!poll.take_due(at(300)), "an event restarts the period");
+        assert_eq!(poll.take_due(at(300)), None, "an event restarts the period");
         assert_eq!(poll.due(), at(500));
-        assert!(poll.take_due(at(900)), "an overdue poll counts once");
-        assert!(!poll.take_due(at(1100)));
-        assert!(poll.take_due(at(1200)));
+        assert_eq!(poll.take_due(at(900)), Some(BatteryRead::Poll), "an overdue poll counts once");
+        assert_eq!(poll.take_due(at(1100)), None);
+        assert_eq!(poll.take_due(at(1200)), Some(BatteryRead::Poll));
+    }
+
+    #[test]
+    fn a_wake_reads_the_battery_again_before_the_poll() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut poll = BatteryPoll::new(t0);
+        poll.wake(at(1000));
+        assert_eq!(poll.due(), at(1015));
+        poll.reset(at(1010));
+        assert_eq!(poll.due(), at(1015), "a battery event keeps the rechecks");
+        assert_eq!(poll.take_due(at(1015)), Some(BatteryRead::WakeRecheck));
+        assert_eq!(poll.take_due(at(1100)), Some(BatteryRead::WakeRecheck), "overdue rechecks count once");
+        assert_eq!(poll.due(), at(1400), "then the normal period");
+        assert_eq!(poll.take_due(at(1400)), Some(BatteryRead::Poll));
     }
 
     #[test]
