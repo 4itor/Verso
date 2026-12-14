@@ -164,7 +164,7 @@ details.group[open] summary::before { content: "▾"; }
 .drop-hint { margin: .55rem 0 0; color: var(--ink2); font-size: .88rem; }
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(29, 29, 27, .35);
-  display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 10;
+  display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 30; /* above the viewers (20) */
 }
 .modal {
   max-width: 26rem; width: 100%; background: #fff; border: 1px solid var(--line);
@@ -238,7 +238,10 @@ details.group[open] summary::before { content: "▾"; }
 }
 .shot-viewer-img {
   flex: 1; min-height: 0; width: 100%; object-fit: contain; touch-action: pan-y;
-  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  -webkit-user-select: none; user-select: none;
+  /* No `-webkit-touch-callout: none` here: the long-press menu (Save to
+     Photos, Share, Copy) is how iOS shares from this plain-HTTP page, where
+     navigator.share is unavailable. */
 }
 .shot-viewer-bar {
   display: flex; align-items: center; gap: .5rem;
@@ -250,6 +253,7 @@ details.group[open] summary::before { content: "▾"; }
   color: rgba(255, 255, 255, .75); font-size: .85rem;
 }
 .shot-viewer-count { flex: none; font-size: .9rem; font-variant-numeric: tabular-nums; }
+a.shot-viewer-btn { text-decoration: none; }
 .shot-viewer-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 2.75rem; height: 2.75rem; padding: 0; border-radius: .5rem;
@@ -645,6 +649,8 @@ footer a { color: inherit; }
   <div class="shot-viewer-bar">
     <span id="shot-viewer-name" class="shot-viewer-name"></span>
     <span id="shot-viewer-count" class="shot-viewer-count" aria-live="polite"></span>
+    <a id="shot-viewer-download" class="shot-viewer-btn" href="#" download data-i18n-title="web-download" data-i18n-aria="web-download" title="Download" aria-label="Download"></a>
+    <button type="button" id="shot-viewer-delete" class="shot-viewer-btn" data-i18n-title="web-delete" data-i18n-aria="web-delete" title="Delete" aria-label="Delete"></button>
     <button type="button" id="shot-viewer-prev" class="shot-viewer-btn" aria-label="Previous screenshot" data-i18n-aria="web-shot-prev"></button>
     <button type="button" id="shot-viewer-next" class="shot-viewer-btn" aria-label="Next screenshot" data-i18n-aria="web-shot-next"></button>
     <button type="button" id="shot-viewer-close" class="shot-viewer-btn" aria-label="Close preview" data-i18n-aria="web-shot-close"></button>
@@ -1511,6 +1517,15 @@ function renderShotViewer() {
   img.alt = shot.name;
   $("shot-viewer-name").textContent = shot.name;
   $("shot-viewer-name").title = shot.name + " · " + size(shot.size);
+  const dlLink = $("shot-viewer-download");
+  dlLink.href = shotUrl(shot.name) + "&download=1";
+  dlLink.setAttribute("download", shot.name);
+  const dlLabel = tr("web-download-label", { name: shot.name });
+  dlLink.title = dlLabel;
+  dlLink.setAttribute("aria-label", dlLabel);
+  const delLabel = tr("web-delete-label", { name: shot.name });
+  $("shot-viewer-delete").title = delLabel;
+  $("shot-viewer-delete").setAttribute("aria-label", delLabel);
   $("shot-viewer-count").textContent = (i + 1) + " / " + shotData.length;
   $("shot-viewer-prev").disabled = i === 0;
   $("shot-viewer-next").disabled = i === shotData.length - 1;
@@ -1546,12 +1561,20 @@ function closeShotViewer() {
 $("shot-viewer-prev").appendChild(svgIcon("icon-chevron-left"));
 $("shot-viewer-next").appendChild(svgIcon("icon-chevron-right"));
 $("shot-viewer-close").appendChild(svgIcon("icon-close"));
+$("shot-viewer-download").appendChild(svgIcon("icon-download"));
+$("shot-viewer-delete").appendChild(svgIcon("icon-trash"));
+$("shot-viewer-delete").addEventListener("click", () => {
+  const shot = shotData[shotViewIndex()];
+  if (shot) askDeleteShot(shot);
+});
 $("shot-viewer-prev").addEventListener("click", () => stepShotViewer(-1));
 $("shot-viewer-next").addEventListener("click", () => stepShotViewer(1));
 $("shot-viewer-close").addEventListener("click", closeShotViewer);
 
 document.addEventListener("keydown", (ev) => {
   if ($("shot-viewer").hidden) return;
+  // A dialog over the viewer owns the keyboard (its own handler closes it).
+  if (!$("confirm-backdrop").hidden || !$("dialog-backdrop").hidden) return;
   if (ev.target && ev.target.matches && ev.target.matches("input, textarea, select")) return;
   if (ev.key === "Escape") {
     ev.preventDefault();
@@ -1894,6 +1917,13 @@ $("confirm-ok").addEventListener("click", async () => {
     } else if (pending.kind === "shot") {
       if (response.ok) {
         addShotNotice(tr("web-deleted-item", { name: pending.item.name }), false);
+        // Deleted from the viewer: move it to the next screenshot (the
+        // previous at the end) before the reload, which would close it.
+        if (shotViewName === pending.item.name) {
+          const at = shotViewIndex();
+          const near = shotData[at + 1] || shotData[at - 1];
+          shotViewName = near ? near.name : null;
+        }
         await loadScreenshots();
       } else {
         addShotNotice(data.error || tr("web-delete-shot-failed"), true);

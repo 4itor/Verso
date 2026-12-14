@@ -44,6 +44,10 @@ def main():
             page.click('.shot-open')
             page.wait('document.getElementById("shot-viewer-img").complete')
             page.shot(OUT / f'screenshot-viewer-{width}.png')
+            page.click('#shot-viewer-delete')
+            page.wait('!document.getElementById("confirm-backdrop").hidden')
+            page.shot(OUT / f'screenshot-viewer-delete-{width}.png')
+            page.js('document.getElementById("confirm-cancel").click()')
             page.js('document.getElementById("shot-viewer-close").click()')
 
             page.click('#tab-highlights')
