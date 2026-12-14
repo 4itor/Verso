@@ -2011,7 +2011,7 @@ stats-daily-goal-heading = Meta diaria de lectura
 stats-daily-goal-label = Meta diaria
 stats-day-empty = Sin lectura registrada este día.
 stats-day-summary = { $duration } · { $pages } · { $sessions }
-stats-day-title = { $date }
+stats-day-title = { $weekday }, { $date }
 stats-days =
     { $count ->
         [one] { $count } día
@@ -2082,8 +2082,7 @@ stats-removed-tag = Eliminado
 stats-reset = Restablecer
 stats-reset-book = Restablecer
 stats-reset-book-title = ¿Restablecer estadísticas?
-stats-reset-book-message = Se borrarán el tiempo, páginas y sesiones de { $title }. Se mantienen las fechas de fin. No se puede deshacer.
-stats-reset-done = Estadísticas restablecidas
+stats-reset-book-message = Se eliminarán el tiempo de lectura, las páginas y las sesiones de { $title }. Se conservarán las fechas de finalización. Esta acción no se puede deshacer.
 stats-reset-error = Error al restablecer estadísticas
 stats-save-goal-error = No se pudo guardar la meta
 stats-save-setting-error = No se pudo guardar el ajuste
@@ -2853,7 +2852,7 @@ library-synopsis-empty-sheet = Este libro no tiene sinopsis.
 library-synopsis-error = No se pudo leer la sinopsis: { $error }
 library-synopsis-title = Sinopsis
 library-title = Biblioteca
-library-unpinned = Desfijado de Inicio
+library-unpinned = Quitar de Inicio
 library-updated = Biblioteca actualizada
 library-view-label = Vista
 library-view-list = Lista
