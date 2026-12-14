@@ -1068,6 +1068,9 @@ class Chrome:
         self.send('Emulation.setDeviceMetricsOverride', width=self.width, height=self.height,
                   deviceScaleFactor=2 if phone else 1, mobile=phone)
         self.send('Emulation.setTouchEmulationEnabled', enabled=phone)
+        # A phone reports a coarse pointer, so (pointer: coarse) CSS applies.
+        self.send('Emulation.setEmulatedMedia',
+                  features=[{'name': 'pointer', 'value': 'coarse'}] if phone else [])
 
     def goto(self, url, width=None):
         if width:

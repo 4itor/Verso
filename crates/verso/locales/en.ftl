@@ -2308,6 +2308,7 @@ web-hl-style-strikethrough = Strikethrough
 web-hl-style-underline = Underline
 web-hl-view-label = Highlights view
 web-kept-existing = Kept the file already there: { $name }.
+web-loading = Loading…
 web-login-busy = Wait a moment, then try again.
 web-login-locked = Too many wrong codes. Sign-in is locked: on the { $device }, tap Done, then open Wi-Fi transfer again for a new code.
 web-login-new-code = Too many tries. The { $device } now shows a new code.
@@ -2362,6 +2363,9 @@ web-shots-count =
        *[other] { $count } screenshots
     }
 web-shots-empty = No screenshots yet. On the { $device }, tap the Screenshot tile in the top drawer to capture after 3 seconds.
+web-shots-newest = Newest
+web-shots-oldest = Oldest
+web-shots-sort-label = Sort screenshots
 web-signin-code-label = Code
 web-signin-connect = Connect
 web-signin-prompt = Enter the code shown on your { $device }.

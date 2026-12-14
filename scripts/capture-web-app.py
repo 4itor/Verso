@@ -43,12 +43,39 @@ def main():
         for width in WIDTHS:
             page.goto(app.url, width)
             page.wait('!document.getElementById("app").hidden')
+            if width == 390:
+                # The phone emulation is coarse: icon buttons are 44 px.
+                page.wait("matchMedia('(pointer: coarse)').matches")
+                assert page.js("document.querySelector('.icon-btn')"
+                               ".getBoundingClientRect().width") >= 44
             page.shot(OUT / f'books-{width}.png')
 
             page.click('#tab-screenshots')
             page.wait('document.querySelectorAll(".shot img").length === %d' % len(SHOTS))
             page.wait('[...document.querySelectorAll(".shot img")].every((i) => i.complete)')
             page.shot(OUT / f'screenshots-{width}.png')
+
+            # Oldest first: the grid reverses and the viewer follows it,
+            # stepping from the oldest to the next-oldest.
+            page.click('#shot-sort-oldest')
+            page.wait(('location.hash === "#/screenshots?sort=oldest"'
+                       ' && document.querySelector(".shot-name").textContent === %r') % SHOTS[0])
+            page.shot(OUT / f'screenshots-oldest-{width}.png')
+            page.click('.shot-open')
+            page.wait(('document.getElementById("shot-viewer-img").complete'
+                       ' && document.getElementById("shot-viewer-count").textContent === "1 / %d"') % len(SHOTS)
+                      + (' && location.hash === "#/screenshots/" + encodeURIComponent(%r)'
+                         ' + "?sort=oldest"') % SHOTS[0])
+            page.shot(OUT / f'screenshot-viewer-oldest-{width}.png')
+            page.click('#shot-viewer-next')
+            page.wait(('document.getElementById("shot-viewer-count").textContent === "2 / %d"') % len(SHOTS)
+                      + (' && location.hash === "#/screenshots/" + encodeURIComponent(%r)'
+                         ' + "?sort=oldest"') % SHOTS[1])
+            page.js('document.getElementById("shot-viewer-close").click()')
+            page.click('#shot-sort-newest')
+            page.wait(('location.hash === "#/screenshots"'
+                       ' && document.querySelector(".shot-name").textContent === %r') % SHOTS[-1])
+
             page.click('.shot-open')
             page.wait('document.getElementById("shot-viewer-img").complete')
             page.shot(OUT / f'screenshot-viewer-{width}.png')

@@ -141,6 +141,10 @@ details.group[open] summary::before { content: "▾"; }
 .icon-btn:hover { background: var(--wash); color: var(--ink); border-color: var(--line); }
 .icon-btn.del:hover { color: var(--danger); }
 .icon-btn svg { width: 1.05rem; height: 1.05rem; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* On a phone every icon button is a 44 px touch target. */
+@media (pointer: coarse) {
+  .icon-btn, .shot-viewer-btn { width: 2.75rem; height: 2.75rem; }
+}
 .hl-head {
   display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; justify-content: space-between;
   margin-bottom: .75rem;
@@ -454,7 +458,7 @@ footer a { color: inherit; }
         </div>
       </div>
 
-      <div id="books-list"></div>
+      <div id="books-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
 
     <section role="tabpanel" id="highlights" aria-labelledby="tab-highlights" hidden>
@@ -477,7 +481,7 @@ footer a { color: inherit; }
           <span id="hl-summary" class="hl-summary"></span>
           <a class="btn" id="hl-zip" href="/api/highlights.zip" download="verso-highlights.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
         </div>
-        <div id="hl-list"></div>
+        <div id="hl-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
       </div>
 
       <div id="hl-all-view" hidden>
@@ -499,9 +503,13 @@ footer a { color: inherit; }
       <div id="shot-notices" class="notices" aria-live="polite"></div>
       <div id="shot-head" class="hl-head" hidden>
         <span id="shot-summary" class="hl-summary"></span>
+        <div class="seg" role="group" aria-label="Sort screenshots" data-i18n-aria="web-shots-sort-label">
+          <button type="button" id="shot-sort-newest" aria-pressed="true" data-i18n="web-shots-newest">Newest</button>
+          <button type="button" id="shot-sort-oldest" aria-pressed="false" data-i18n="web-shots-oldest">Oldest</button>
+        </div>
         <a class="btn" id="shot-zip" href="/api/screenshots.zip" download="verso-screenshots.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
       </div>
-      <div id="shot-list"></div>
+      <div id="shot-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
 
     <section role="tabpanel" id="dictionaries" aria-labelledby="tab-dictionaries" hidden>
@@ -535,7 +543,7 @@ footer a { color: inherit; }
         <span id="dict-count" class="hl-summary"></span>
       </div>
 
-      <div id="dict-list"></div>
+      <div id="dict-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
     <section role="tabpanel" id="files" aria-labelledby="tab-files" hidden>
       <div id="files-shortcuts" class="shortcuts"></div>
@@ -579,7 +587,7 @@ footer a { color: inherit; }
         <label class="switch"><input type="checkbox" id="files-hidden"> <span data-i18n="web-files-show-hidden">Show hidden files</span></label>
       </div>
 
-      <div id="files-list"></div>
+      <div id="files-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
     </section>
     <section role="tabpanel" id="settings" aria-labelledby="tab-settings" hidden>
       <h2 class="settings-title" data-i18n="web-settings-translation">Translation</h2>
@@ -641,7 +649,7 @@ footer a { color: inherit; }
       <p id="catalog-readonly" class="readonly-note" hidden></p>
       <div id="catalog-notices" class="notices" aria-live="polite"></div>
       <div class="settings-card">
-        <div id="catalog-list"></div>
+        <div id="catalog-list"><p class="settings-hint" data-i18n="web-loading">Loading…</p></div>
         <div class="key-form" id="catalog-add-row">
           <button type="button" class="primary" id="catalog-add" data-i18n="web-catalog-add">Add catalogue</button>
         </div>
@@ -930,7 +938,8 @@ $("form").addEventListener("submit", (event) => {
 //
 // Hash routes: #/books, #/highlights[/all|/<book id>], #/screenshots[/<name>],
 // #/dictionaries, #/files[/<path>], #/settings, with ?q= on the Books and
-// Highlights searches and chip filters on All highlights. route() parses the
+// Highlights searches, chip filters on All highlights and ?sort=oldest on
+// Screenshots. route() parses the
 // hash (nothing else reads it) and applyRoute() shows it. Routes are written
 // only with pushState and replaceState: push for navigation, replace for
 // searches, chips, stepping and the page's own fixes. Entries the page pushes
@@ -968,7 +977,10 @@ function route() {
     } else {
       r.id = rest[0];
     }
-  } else if (tab === "screenshots" && rest.length) r.name = rest[0];
+  } else if (tab === "screenshots") {
+    if (rest.length) r.name = rest[0];
+    if (params.get("sort") === "oldest") r.sort = "oldest";
+  }
   else if (tab === "files") r.path = rest.join("/");
   if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
   return r;
@@ -982,6 +994,7 @@ function routeHash(r) {
   if (r.path) hash += "/" + r.path.split("/").map(encodeURIComponent).join("/");
   const params = new URLSearchParams();
   if (r.q) params.set("q", r.q);
+  if (r.sort === "oldest") params.set("sort", "oldest");
   if (r.all) {
     if (r.note) params.set("note", "1");
     if (r.color) params.set("color", r.color);
@@ -996,13 +1009,14 @@ function routeHash(r) {
 function tabRoute(tab) {
   if (tab === "books") return { tab, q: $("book-search").value.trim() };
   if (tab === "highlights") return hlView === "all" ? allHighlightsRoute() : { tab, q: $("hl-search").value.trim() };
+  if (tab === "screenshots") return { tab, sort: shotSort };
   if (tab === "files") return { tab, path: filesPath };
   return { tab };
 }
 
 // An overlay's route without the overlay.
 function parentRoute(r) {
-  if (r.tab === "screenshots") return { tab: r.tab };
+  if (r.tab === "screenshots") return { tab: r.tab, sort: r.sort };
   if (r.tab === "highlights") return tabRoute("highlights");
   return r;
 }
@@ -1116,7 +1130,12 @@ async function applyRoute(r, load = false) {
     else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
     else renderPreviewCards();
   } else if (r.tab === "screenshots") {
+    const sort = r.sort === "oldest" ? "oldest" : "newest";
+    const sortChanged = sort !== shotSort;
+    shotSort = sort;
+    syncShotSortButtons();
     if (load) await loadScreenshots();
+    else if (sortChanged && shotsLoaded) renderScreenshots();
     if (serial !== routeSerial || $("app").hidden || !r.name) return;
     const shot = shotData.find((s) => s.name === r.name);
     if (!shot) {
@@ -1172,6 +1191,7 @@ showTab(route().tab);
 // ---- Books tab ----
 
 let libraryData = { default_folder: "", folders: [], books: [] };
+let booksLoaded = false;
 let chosenFolder = "";
 let openGroups = new Set();
 let hasRenderedGroups = false;
@@ -1221,6 +1241,7 @@ async function loadBooks() {
   }
   if (!response.ok) return;
   libraryData = await response.json();
+  booksLoaded = true;
   renderFolders();
   renderBooks();
   renderHighlights();
@@ -1272,6 +1293,10 @@ function matchesQuery(book, foldedQuery) {
 function renderBooks() {
   const list = $("books-list");
   list.replaceChildren();
+  if (!booksLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const q = fold($("book-search").value.trim());
   const filtered = q ? libraryData.books.filter((b) => matchesQuery(b, q)) : libraryData.books;
 
@@ -1640,6 +1665,10 @@ async function loadHighlights() {
 function renderHighlights() {
   const list = $("hl-list");
   list.replaceChildren();
+  if (!booksLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const all = libraryData.books.filter((b) => b.has_highlights);
   // The previewed book is gone (deleted on the Kindle meanwhile).
   if (hlPreviewId !== null && !all.some((b) => b.id === hlPreviewId)) {
@@ -2017,6 +2046,19 @@ document.addEventListener("keydown", (ev) => {
 // ---- Screenshots tab ----
 
 let shotData = [];
+let shotsLoaded = false;
+// The grid's order: the server's newest first, or reversed for oldest.
+// The viewer follows it (route ?sort=oldest).
+let shotSort = "newest";
+
+function orderedShots() {
+  return shotSort === "oldest" ? shotData.slice().reverse() : shotData;
+}
+
+function syncShotSortButtons() {
+  $("shot-sort-newest").setAttribute("aria-pressed", shotSort === "newest");
+  $("shot-sort-oldest").setAttribute("aria-pressed", shotSort === "oldest");
+}
 
 function addShotNotice(text, isError) {
   addNoticeTo("shot-notices", text, isError);
@@ -2030,6 +2072,7 @@ async function loadScreenshots() {
   }
   if (!response.ok) return;
   shotData = (await response.json()).screenshots || [];
+  shotsLoaded = true;
   renderScreenshots();
 }
 
@@ -2041,10 +2084,16 @@ function shotUrl(name) {
 function renderScreenshots() {
   const list = $("shot-list");
   list.replaceChildren();
-  $("shot-head").hidden = shotData.length === 0;
-  $("shot-summary").textContent = trCount("web-shots-count", shotData.length);
+  if (!shotsLoaded) {
+    $("shot-head").hidden = true;
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
+  const shots = orderedShots();
+  $("shot-head").hidden = shots.length === 0;
+  $("shot-summary").textContent = trCount("web-shots-count", shots.length);
 
-  if (shotData.length === 0) {
+  if (shots.length === 0) {
     const p = document.createElement("p");
     p.className = "empty";
     p.textContent = tr("web-shots-empty");
@@ -2056,7 +2105,7 @@ function renderScreenshots() {
 
   const ul = document.createElement("ul");
   ul.className = "shot-grid";
-  for (const s of shotData) {
+  for (const s of shots) {
     const li = document.createElement("li");
     li.className = "shot";
 
@@ -2074,7 +2123,7 @@ function renderScreenshots() {
     open.appendChild(img);
     open.addEventListener("click", () => {
       overlayOpener = open;
-      navigate({ tab: "screenshots", name: s.name }, "push");
+      navigate({ tab: "screenshots", name: s.name, sort: shotSort }, "push");
     });
 
     const bar = document.createElement("div");
@@ -2113,7 +2162,7 @@ function renderScreenshots() {
 }
 
 // Full-size screenshot viewer, opened from a grid thumbnail through its
-// route. It follows shotData in grid order (newest first) and stops at both
+// route. It follows orderedShots() in the grid's order and stops at both
 // ends; it tracks its screenshot by name, so a list reload keeps it in
 // place, and the route follows it (replaced, as a step is).
 let shotViewName = null;
@@ -2121,7 +2170,7 @@ let shotViewReturnFocus = null;
 let shotViewSwipe = null;
 
 function shotViewIndex() {
-  return shotData.findIndex((s) => s.name === shotViewName);
+  return orderedShots().findIndex((s) => s.name === shotViewName);
 }
 
 function openShotViewer(shot, opener) {
@@ -2135,14 +2184,15 @@ function openShotViewer(shot, opener) {
 }
 
 function renderShotViewer() {
-  const i = shotViewIndex();
-  const shot = shotData[i];
+  const shots = orderedShots();
+  const i = shots.findIndex((s) => s.name === shotViewName);
+  const shot = shots[i];
   if (!shot) {
     closeShotViewer();
     dropOverlayRoute("screenshots");
     return;
   }
-  const here = { tab: "screenshots", name: shot.name };
+  const here = { tab: "screenshots", name: shot.name, sort: shotSort };
   if (routeHash(here) !== appliedHash) writeRoute(here, "replace");
   const img = $("shot-viewer-img");
   img.src = shotUrl(shot.name);
@@ -2158,22 +2208,23 @@ function renderShotViewer() {
   const delLabel = tr("web-delete-label", { name: shot.name });
   $("shot-viewer-delete").title = delLabel;
   $("shot-viewer-delete").setAttribute("aria-label", delLabel);
-  $("shot-viewer-count").textContent = (i + 1) + " / " + shotData.length;
+  $("shot-viewer-count").textContent = (i + 1) + " / " + shots.length;
   $("shot-viewer-prev").disabled = i === 0;
-  $("shot-viewer-next").disabled = i === shotData.length - 1;
+  $("shot-viewer-next").disabled = i === shots.length - 1;
   // Warm the neighbours, so stepping feels instant on this network.
   for (const step of [-1, 1]) {
-    const neighbour = shotData[i + step];
+    const neighbour = shots[i + step];
     if (neighbour) new Image().src = shotUrl(neighbour.name);
   }
 }
 
 function stepShotViewer(delta) {
-  const i = shotViewIndex();
+  const shots = orderedShots();
+  const i = shots.findIndex((s) => s.name === shotViewName);
   if (i < 0) return;
-  const next = Math.min(shotData.length - 1, Math.max(0, i + delta));
+  const next = Math.min(shots.length - 1, Math.max(0, i + delta));
   if (next === i) return;
-  shotViewName = shotData[next].name;
+  shotViewName = shots[next].name;
   renderShotViewer();
 }
 
@@ -2202,6 +2253,12 @@ $("shot-viewer-delete").addEventListener("click", () => {
 $("shot-viewer-prev").addEventListener("click", () => stepShotViewer(-1));
 $("shot-viewer-next").addEventListener("click", () => stepShotViewer(1));
 $("shot-viewer-close").addEventListener("click", leaveOverlay);
+$("shot-sort-newest").addEventListener("click", () => {
+  if (shotSort !== "newest") navigate({ tab: "screenshots", sort: "newest" }, "replace");
+});
+$("shot-sort-oldest").addEventListener("click", () => {
+  if (shotSort !== "oldest") navigate({ tab: "screenshots", sort: "oldest" }, "replace");
+});
 
 document.addEventListener("keydown", (ev) => {
   if ($("shot-viewer").hidden) return;
@@ -2554,7 +2611,8 @@ $("confirm-ok").addEventListener("click", async () => {
         // reload replaces the route with the one now shown.
         if (shotViewName === pending.item.name) {
           const at = shotViewIndex();
-          const near = shotData[at + 1] || shotData[at - 1];
+          const shots = orderedShots();
+          const near = shots[at + 1] || shots[at - 1];
           shotViewName = near ? near.name : null;
         }
         await loadScreenshots();
@@ -2577,6 +2635,7 @@ $("confirm-ok").addEventListener("click", async () => {
 // ---- Dictionaries tab ----
 
 let dictData = { dictionaries: [] };
+let dictsLoaded = false;
 let dictQueue = [];
 let activeDictXhr = null;
 
@@ -2592,12 +2651,17 @@ async function loadDictionaries() {
   }
   if (!response.ok) return;
   dictData = await response.json();
+  dictsLoaded = true;
   renderDictionaries();
 }
 
 function renderDictionaries() {
   const list = $("dict-list");
   list.replaceChildren();
+  if (!dictsLoaded) {
+    list.appendChild(previewEmpty(tr("web-loading")));
+    return;
+  }
   const dicts = dictData.dictionaries || [];
   $("dict-count").textContent = dicts.length === 0 ? "" : trCount("web-dicts-installed", dicts.length);
 
@@ -3703,6 +3767,7 @@ $("sync-form").addEventListener("submit", async (ev) => {
 // ---- Settings tab: Catalogs ----
 
 let catalogData = { catalogs: [], presets: [], max: 50, restart: false };
+let catalogsLoaded = false;
 // The catalogue being edited's id, or null while adding one.
 let editingCatalog = null;
 
@@ -3727,6 +3792,7 @@ async function loadCatalogs() {
   }
   if (!response.ok) return;
   catalogData = await response.json();
+  catalogsLoaded = true;
   // The catalogue being edited may have been removed on the device.
   if (editingCatalog && !catalogData.catalogs.some((c) => c.id === editingCatalog)) editingCatalog = null;
   closeCatalogForm();
@@ -3741,7 +3807,12 @@ function renderCatalogs() {
 
   const list = $("catalog-list");
   list.replaceChildren();
-  if (catalogData.catalogs.length === 0) {
+  if (!catalogsLoaded) {
+    const loading = document.createElement("p");
+    loading.className = "settings-hint";
+    loading.textContent = tr("web-loading");
+    list.appendChild(loading);
+  } else if (catalogData.catalogs.length === 0) {
     const empty = document.createElement("p");
     empty.className = "settings-hint";
     empty.textContent = tr("web-catalog-empty");
