@@ -145,6 +145,38 @@ details.group[open] summary::before { content: "▾"; }
   display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; justify-content: space-between;
   margin-bottom: .75rem;
 }
+.hl-switch { margin: 0 0 .85rem; }
+#highlights .toolbar { margin-top: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .9rem; }
+.chip {
+  display: inline-flex; align-items: center; gap: .38rem; padding: .32rem .7rem; border-radius: 999px;
+  border: 1px solid var(--line); background: #fff; color: var(--ink2); font-size: .88rem; cursor: pointer;
+}
+.chip:hover { border-color: var(--ink2); color: var(--ink); }
+.chip[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); font-weight: 600; }
+.chip-dot {
+  width: .62rem; height: .62rem; border-radius: 50%; background: var(--mark); flex: none;
+  border: 1px solid rgba(0, 0, 0, .18);
+}
+.chip[aria-pressed="true"] .chip-dot { border-color: rgba(255, 255, 255, .6); }
+.chip-dot[data-color="yellow"] { --mark: #e5b800; }
+.chip-dot[data-color="orange"] { --mark: #e66e00; }
+.chip-dot[data-color="blue"] { --mark: #1e64dc; }
+.chip-dot[data-color="pink"] { --mark: #d23282; }
+.chip-dot[data-color="green"] { --mark: #28963c; }
+.hl-all-source {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .45rem;
+  margin: 0 0 .55rem; font-size: .86rem; color: var(--ink2);
+}
+.hl-all-book { color: var(--ink); font-weight: 600; text-decoration: none; word-break: break-word; }
+.hl-all-book:hover { text-decoration: underline; }
+.hl-all-chapter { word-break: break-word; }
+.hl-all-list .hlp-bookmark {
+  flex-wrap: wrap; padding: .75rem 1rem; background: #fff;
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+.hl-all-list .hlp-bookmark .hl-all-source { flex-basis: 100%; margin: 0 0 .25rem; }
+.hl-more-wrap { margin-top: 1rem; text-align: center; }
 .hl-summary { color: var(--ink2); font-size: .92rem; }
 .hl-open {
   border: 0; background: none; padding: 0; border-radius: .2rem; text-align: left;
@@ -426,18 +458,41 @@ footer a { color: inherit; }
     </section>
 
     <section role="tabpanel" id="highlights" aria-labelledby="tab-highlights" hidden>
-      <div class="toolbar">
-        <div class="search-wrap">
-          <input type="search" id="hl-search" placeholder="Search books…" aria-label="Search highlighted books"
-                 data-i18n-placeholder="web-search-books-placeholder" data-i18n-aria="web-search-highlighted-label">
+      <div class="hl-switch">
+        <div class="seg" role="group" aria-label="Highlights view" data-i18n-aria="web-hl-view-label">
+          <button type="button" id="hl-mode-books" aria-pressed="true" data-i18n="web-hl-by-book">By book</button>
+          <button type="button" id="hl-mode-all" aria-pressed="false" data-i18n="web-hl-all">All highlights</button>
         </div>
       </div>
 
-      <div id="hl-head" class="hl-head" hidden>
-        <span id="hl-summary" class="hl-summary"></span>
-        <a class="btn" id="hl-zip" href="/api/highlights.zip" download="verso-highlights.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
+      <div id="hl-books-view">
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="hl-search" placeholder="Search books…" aria-label="Search highlighted books"
+                   data-i18n-placeholder="web-search-books-placeholder" data-i18n-aria="web-search-highlighted-label">
+          </div>
+        </div>
+
+        <div id="hl-head" class="hl-head" hidden>
+          <span id="hl-summary" class="hl-summary"></span>
+          <a class="btn" id="hl-zip" href="/api/highlights.zip" download="verso-highlights.zip" data-i18n="web-download-all-zip">Download all (.zip)</a>
+        </div>
+        <div id="hl-list"></div>
       </div>
-      <div id="hl-list"></div>
+
+      <div id="hl-all-view" hidden>
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="hl-all-search" placeholder="Search all highlights…" aria-label="Search all highlights"
+                   data-i18n-placeholder="web-hl-all-search-placeholder" data-i18n-aria="web-hl-all-search-label">
+          </div>
+        </div>
+        <div id="hl-all-chips" class="chips" role="group" aria-label="Filter highlights" data-i18n-aria="web-hl-filter-label" hidden></div>
+        <div id="hl-all-head" class="hl-head" hidden>
+          <span id="hl-all-summary" class="hl-summary"></span>
+        </div>
+        <div id="hl-all-list"></div>
+      </div>
     </section>
 
     <section role="tabpanel" id="screenshots" aria-labelledby="tab-screenshots" hidden>
@@ -873,15 +928,16 @@ $("form").addEventListener("submit", (event) => {
 
 // ---- Routing ----
 //
-// Hash routes: #/books, #/highlights[/<book id>], #/screenshots[/<name>],
+// Hash routes: #/books, #/highlights[/all|/<book id>], #/screenshots[/<name>],
 // #/dictionaries, #/files[/<path>], #/settings, with ?q= on the Books and
-// Highlights searches. route() parses the hash (nothing else reads it) and
-// applyRoute() shows it. Routes are written only with pushState and
-// replaceState: push for navigation, replace for searches, stepping and the
-// page's own fixes. Entries the page pushes carry {verso: 1}, so closing an
-// overlay it opened goes back over that entry. Route strings end up in
-// bookmarks: keep the grammar stable.
+// Highlights searches and chip filters on All highlights. route() parses the
+// hash (nothing else reads it) and applyRoute() shows it. Routes are written
+// only with pushState and replaceState: push for navigation, replace for
+// searches, chips, stepping and the page's own fixes. Entries the page pushes
+// carry {verso: 1}, so closing an overlay it opened goes back over that entry.
+// Route strings end up in bookmarks: keep the grammar stable.
 const TABS = ["books", "highlights", "screenshots", "dictionaries", "files", "settings"];
+const HL_COLORS = ["yellow", "orange", "blue", "pink", "green"];
 let activeTab = "books";
 let appliedHash = null; // the route last applied or written, as routeHash() puts it
 let appliedState = null; // its history entry's state
@@ -902,8 +958,17 @@ function route() {
   const tab = TABS.includes(parts[0]) ? parts[0] : "books";
   const rest = tab === parts[0] ? parts.slice(1) : [];
   const r = { tab };
-  if (tab === "highlights" && rest.length) r.id = rest[0];
-  else if (tab === "screenshots" && rest.length) r.name = rest[0];
+  if (tab === "highlights" && rest.length) {
+    if (rest[0] === "all") {
+      r.all = true;
+      if (params.get("note") === "1") r.note = true;
+      const color = params.get("color") || "";
+      if (HL_COLORS.includes(color)) r.color = color;
+      if (params.get("bookmark") === "1") r.bookmark = true;
+    } else {
+      r.id = rest[0];
+    }
+  } else if (tab === "screenshots" && rest.length) r.name = rest[0];
   else if (tab === "files") r.path = rest.join("/");
   if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
   return r;
@@ -911,17 +976,26 @@ function route() {
 
 function routeHash(r) {
   let hash = "#/" + r.tab;
+  if (r.all) hash += "/all";
   if (r.id) hash += "/" + encodeURIComponent(r.id);
   if (r.name) hash += "/" + encodeURIComponent(r.name);
   if (r.path) hash += "/" + r.path.split("/").map(encodeURIComponent).join("/");
-  if (r.q) hash += "?" + new URLSearchParams({ q: r.q }).toString();
+  const params = new URLSearchParams();
+  if (r.q) params.set("q", r.q);
+  if (r.all) {
+    if (r.note) params.set("note", "1");
+    if (r.color) params.set("color", r.color);
+    if (r.bookmark) params.set("bookmark", "1");
+  }
+  const qs = params.toString();
+  if (qs) hash += "?" + qs;
   return hash;
 }
 
 // Where a tab button goes: the tab as the reader left it.
 function tabRoute(tab) {
   if (tab === "books") return { tab, q: $("book-search").value.trim() };
-  if (tab === "highlights") return { tab, q: $("hl-search").value.trim() };
+  if (tab === "highlights") return hlView === "all" ? allHighlightsRoute() : { tab, q: $("hl-search").value.trim() };
   if (tab === "files") return { tab, path: filesPath };
   return { tab };
 }
@@ -1001,16 +1075,43 @@ async function applyRoute(r, load = false) {
     }
     if (load) await loadStatus();
   } else if (r.tab === "highlights") {
-    if (!r.id && $("hl-search").value.trim() !== r.q) {
-      $("hl-search").value = r.q;
-      renderHighlights();
+    if (r.all) {
+      const entering = load || hlView !== "all";
+      setHighlightsView("all");
+      const nextNote = !!r.note;
+      const nextColor = r.color || "";
+      const nextBookmark = !!r.bookmark;
+      const changed = $("hl-all-search").value.trim() !== r.q
+        || hlAllFilter.note !== nextNote
+        || hlAllFilter.color !== nextColor
+        || hlAllFilter.bookmark !== nextBookmark;
+      if (changed) {
+        $("hl-all-search").value = r.q;
+        hlAllFilter = { note: nextNote, color: nextColor, bookmark: nextBookmark };
+        hlAllLimit = HL_ALL_PAGE;
+        syncAllChips();
+        if (hlAllState === "ready") renderAllHighlights();
+      }
+      if (entering || hlAllState === "idle") await loadAllHighlights();
+      return;
+    }
+    if (!r.id) {
+      const entering = load || hlView !== "books";
+      setHighlightsView("books");
+      if ($("hl-search").value.trim() !== r.q) {
+        $("hl-search").value = r.q;
+        renderHighlights();
+      }
+      if (entering) await loadHighlights();
+      return;
     }
     if (load) await loadHighlights();
     // A 401 meanwhile shows sign-in: keep the route for after it.
-    if (serial !== routeSerial || $("app").hidden || !r.id) return;
+    if (serial !== routeSerial || $("app").hidden) return;
     const previewQ = r.q || "";
     if ($("hl-preview-search").value !== previewQ) $("hl-preview-search").value = previewQ;
-    const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights);
+    const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights)
+      || hlAllBooks.find((b) => b.id === r.id);
     if (!book) writeRoute(parentRoute(r), "replace");
     else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
     else renderPreviewCards();
@@ -1040,7 +1141,7 @@ async function applyRoute(r, load = false) {
 async function startApp() {
   const r = route();
   const tasks = [applyRoute(r, r.tab !== "books")];
-  if (r.tab !== "highlights") tasks.push(loadBooks());
+  if (r.tab !== "highlights" || r.all) tasks.push(loadBooks());
   if (r.tab !== "dictionaries") tasks.push(loadDictionaries());
   await Promise.all(tasks);
 }
@@ -1284,7 +1385,254 @@ function renderBooks() {
 }
 
 // The Highlights tab shares the Books tab's library (with a search of its
-// own), fetched again on opening.
+// own), fetched again on opening. The All highlights view fetches
+// /api/highlights on each visit and visibilitychange.
+let hlView = "books";
+let hlAllFilter = { note: false, color: "", bookmark: false };
+let hlAllRecords = [];
+let hlAllBooks = [];
+let hlAllState = "idle"; // idle | loading | ready | error
+let hlAllError = "";
+let hlAllSerial = 0;
+const HL_ALL_PAGE = 200;
+let hlAllLimit = HL_ALL_PAGE;
+
+function setHighlightsView(view) {
+  hlView = view;
+  const all = view === "all";
+  $("hl-mode-books").setAttribute("aria-pressed", !all);
+  $("hl-mode-all").setAttribute("aria-pressed", all);
+  $("hl-books-view").hidden = all;
+  $("hl-all-view").hidden = !all;
+}
+
+function allHighlightsRoute() {
+  const r = { tab: "highlights", all: true, q: $("hl-all-search").value.trim() };
+  if (hlAllFilter.note) r.note = true;
+  if (hlAllFilter.color) r.color = hlAllFilter.color;
+  if (hlAllFilter.bookmark) r.bookmark = true;
+  return r;
+}
+
+function sortableCreated(created) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(created || "");
+  if (!m) return "";
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  if (isNaN(d)) return "";
+  return `${m[1]}-${m[2]}-${m[3]} ${m[4] || "00"}:${m[5] || "00"}:${m[6] || "00"}`;
+}
+
+async function loadAllHighlights() {
+  const serial = ++hlAllSerial;
+  if (hlAllState !== "ready") {
+    hlAllState = "loading";
+    renderAllHighlights();
+  }
+  const response = await call("/api/highlights");
+  if (serial !== hlAllSerial) return;
+  if (response.status === 401) {
+    show("signin");
+    return;
+  }
+  const data = await response.json().catch(() => null);
+  if (serial !== hlAllSerial) return;
+  if (!response.ok || !data || !Array.isArray(data.books)) {
+    hlAllState = "error";
+    hlAllError = (data && data.error) || tr("web-hl-all-error");
+    renderAllHighlights();
+    return;
+  }
+  hlAllBooks = data.books.map((b) => ({
+    id: b.id,
+    title: b.title || "",
+    author: b.author || "",
+    filename: b.filename || "",
+  }));
+  const flat = [];
+  let order = 0;
+  for (const b of data.books) {
+    const book = { id: b.id, title: b.title || "", author: b.author || "", filename: b.filename || "" };
+    const bookLabel = book.title || book.filename;
+    for (const r of b.records || []) {
+      flat.push(Object.assign({}, r, {
+        _book: book,
+        _bookLabel: bookLabel,
+        _fold: fold([r.quotation || "", r.note || "", r.chapter || "", book.title, book.author].join("\n")),
+        _sort: sortableCreated(r.created),
+        _order: order++,
+      }));
+    }
+  }
+  // Newest first by created; empty or unparsable dates go last, in saved order.
+  flat.sort((a, b) => {
+    if (a._sort && b._sort) {
+      if (a._sort !== b._sort) return a._sort > b._sort ? -1 : 1;
+      return a._order - b._order;
+    }
+    if (a._sort !== b._sort) return a._sort ? -1 : 1;
+    return a._order - b._order;
+  });
+  hlAllRecords = flat;
+  hlAllState = "ready";
+  hlAllError = "";
+  hlAllLimit = HL_ALL_PAGE;
+  renderAllHighlights();
+}
+
+function buildAllChips() {
+  const wrap = $("hl-all-chips");
+  wrap.replaceChildren();
+  const makeChip = (kind, value, label) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip";
+    btn.dataset.chipKind = kind;
+    if (value) btn.dataset.chipValue = value;
+    btn.setAttribute("aria-pressed", "false");
+    if (kind === "color") {
+      const dot = document.createElement("span");
+      dot.className = "chip-dot";
+      dot.dataset.color = value;
+      dot.setAttribute("aria-hidden", "true");
+      btn.appendChild(dot);
+    }
+    btn.appendChild(document.createTextNode(label));
+    btn.addEventListener("click", () => {
+      if (kind === "note") {
+        hlAllFilter.note = !hlAllFilter.note;
+      } else if (kind === "color") {
+        hlAllFilter.color = hlAllFilter.color === value ? "" : value;
+        if (hlAllFilter.color) hlAllFilter.bookmark = false;
+      } else if (kind === "bookmark") {
+        hlAllFilter.bookmark = !hlAllFilter.bookmark;
+        if (hlAllFilter.bookmark) hlAllFilter.color = "";
+      }
+      hlAllLimit = HL_ALL_PAGE;
+      syncAllChips();
+      renderAllHighlights();
+      writeRoute(allHighlightsRoute(), "replace");
+    });
+    return btn;
+  };
+  wrap.appendChild(makeChip("note", "", tr("web-hl-chip-notes")));
+  for (const c of HL_COLORS) {
+    wrap.appendChild(makeChip("color", c, tr(COLOR_KEYS[c])));
+  }
+  wrap.appendChild(makeChip("bookmark", "", tr("web-hl-chip-bookmarks")));
+}
+
+function syncAllChips() {
+  for (const btn of $("hl-all-chips").querySelectorAll(".chip")) {
+    const kind = btn.dataset.chipKind;
+    const on = kind === "note"
+      ? hlAllFilter.note
+      : kind === "color"
+        ? hlAllFilter.color === btn.dataset.chipValue
+        : hlAllFilter.bookmark;
+    btn.setAttribute("aria-pressed", on);
+  }
+}
+
+function allCardSource(r) {
+  const src = document.createElement("div");
+  src.className = "hl-all-source";
+  const link = document.createElement("a");
+  link.className = "hl-all-book";
+  link.href = routeHash({ tab: "highlights", id: r._book.id });
+  link.textContent = r._bookLabel || tr("web-hl-preview-untitled");
+  link.addEventListener("click", (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+    ev.preventDefault();
+    openPreviewRoute(r._book, link);
+  });
+  src.appendChild(link);
+  const chapter = (r.chapter || "").replace(/\s+/g, " ").trim();
+  if (chapter) {
+    const ch = document.createElement("span");
+    ch.className = "hl-all-chapter";
+    ch.textContent = "· " + chapter;
+    src.appendChild(ch);
+  }
+  return src;
+}
+
+function renderAllHighlights() {
+  const list = $("hl-all-list");
+  const head = $("hl-all-head");
+  const chips = $("hl-all-chips");
+  list.replaceChildren();
+
+  if (hlAllState === "loading" || hlAllState === "idle") {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(tr("web-hl-preview-loading")));
+    return;
+  }
+  if (hlAllState === "error") {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(hlAllError || tr("web-hl-all-error")));
+    return;
+  }
+  if (hlAllRecords.length === 0) {
+    head.hidden = true;
+    chips.hidden = true;
+    list.appendChild(previewEmpty(tr("web-hl-empty")));
+    return;
+  }
+
+  chips.hidden = false;
+  syncAllChips();
+  const rawQ = $("hl-all-search").value.trim();
+  const q = fold(rawQ);
+  const shown = hlAllRecords.filter((r) => {
+    if (hlAllFilter.note && !r.note) return false;
+    if (hlAllFilter.bookmark && r.kind !== "bookmark") return false;
+    if (hlAllFilter.color && (r.kind === "bookmark" || (r.color || "yellow") !== hlAllFilter.color)) return false;
+    if (q && !r._fold.includes(q)) return false;
+    return true;
+  });
+
+  head.hidden = false;
+  $("hl-all-summary").textContent = trCount("web-hl-all-results", shown.length);
+
+  if (shown.length === 0) {
+    list.appendChild(previewEmpty(
+      rawQ && !hlAllFilter.note && !hlAllFilter.color && !hlAllFilter.bookmark
+        ? tr("web-hl-preview-search-empty", { query: rawQ })
+        : tr("web-hl-all-filter-empty")
+    ));
+    return;
+  }
+
+  const ul = document.createElement("ul");
+  ul.className = "hlp-list hl-all-list";
+  const slice = shown.slice(0, hlAllLimit);
+  for (const r of slice) {
+    const source = allCardSource(r);
+    ul.appendChild(
+      r.kind === "bookmark"
+        ? previewBookmark(r, source)
+        : previewHighlight(r, r._book.title, r._book.author, source)
+    );
+  }
+  list.appendChild(ul);
+
+  if (shown.length > hlAllLimit) {
+    const wrap = document.createElement("div");
+    wrap.className = "hl-more-wrap";
+    const more = document.createElement("button");
+    more.type = "button";
+    more.textContent = tr("web-hl-show-more", { count: shown.length - hlAllLimit });
+    more.addEventListener("click", () => {
+      hlAllLimit += HL_ALL_PAGE;
+      renderAllHighlights();
+    });
+    wrap.appendChild(more);
+    list.appendChild(wrap);
+  }
+}
+
 async function loadHighlights() {
   await loadBooks();
 }
@@ -1374,6 +1722,19 @@ $("book-search").addEventListener("input", () => {
 $("hl-search").addEventListener("input", () => {
   renderHighlights();
   writeRoute(tabRoute("highlights"), "replace");
+});
+$("hl-all-search").addEventListener("input", () => {
+  hlAllLimit = HL_ALL_PAGE;
+  renderAllHighlights();
+  writeRoute(allHighlightsRoute(), "replace");
+});
+$("hl-mode-books").addEventListener("click", () => {
+  if (hlView === "books") return;
+  navigate({ tab: "highlights", q: $("hl-search").value.trim() }, "push", true);
+});
+$("hl-mode-all").addEventListener("click", () => {
+  if (hlView === "all") return;
+  navigate(allHighlightsRoute(), "push", true);
 });
 
 function openPreviewRoute(book, opener) {
@@ -1520,7 +1881,7 @@ function renderPreviewCards() {
   body.replaceChildren(...parts);
 }
 
-function previewHighlight(r, bookTitle, bookAuthor) {
+function previewHighlight(r, bookTitle, bookAuthor, source) {
   const li = document.createElement("li");
   const fig = document.createElement("figure");
   fig.className = "hlp-quote";
@@ -1528,6 +1889,7 @@ function previewHighlight(r, bookTitle, bookAuthor) {
   const color = COLOR_KEYS[r.color] ? r.color : "yellow";
   fig.dataset.style = style;
   fig.dataset.color = color;
+  if (source) fig.appendChild(source);
   const quote = document.createElement("blockquote");
   for (const para of (r.quotation || "").trim().split(/\n\s*\n/)) {
     const p = document.createElement("p");
@@ -1564,9 +1926,10 @@ function previewHighlight(r, bookTitle, bookAuthor) {
   return li;
 }
 
-function previewBookmark(r) {
+function previewBookmark(r, source) {
   const li = document.createElement("li");
   li.className = "hlp-bookmark";
+  if (source) li.appendChild(source);
   const label = document.createElement("span");
   label.className = "hlp-bookmark-label";
   label.textContent = tr("web-hl-preview-bookmark");
@@ -1603,6 +1966,7 @@ function closeHighlightPreview() {
 }
 
 $("hl-preview-close").appendChild(svgIcon("icon-close"));
+buildAllChips();
 $("hl-preview-close").addEventListener("click", leaveOverlay);
 $("hl-preview-search").addEventListener("input", () => {
   renderPreviewCards();
@@ -3579,6 +3943,7 @@ document.addEventListener("visibilitychange", () => {
     loadStatus().then((ok) => {
       if (!ok) return;
       loadBooks().catch(() => {});
+      if (activeTab === "highlights" && hlView === "all") loadAllHighlights().catch(() => {});
       if (activeTab === "dictionaries") loadDictionaries().catch(() => {});
       if (activeTab === "files") loadFiles().catch(() => {});
       if (activeTab === "screenshots") loadScreenshots().catch(() => {});

@@ -21,6 +21,12 @@ RECORDS = [
     {'quotation': 'She counted the lamps twice, as if one might have slipped away overnight.',
      'chapter': 'Chapter 2', 'style': 'underline', 'created': '2026-11-05 22:31:00'},
 ]
+MORE_RECORDS = [
+    {'quotation': 'A lantern burned above the gate until dawn.', 'chapter': 'Chapter 3',
+     'color': 'green', 'created': '2026-11-06 19:20:00'},
+    {'quotation': 'Every lighthouse keeper keeps a spare wick in the drawer.', 'chapter': 'Chapter 4',
+     'note': 'Echoes the harbour passage.', 'color': 'blue', 'created': '2026-11-07 09:15:00'},
+]
 
 
 def main():
@@ -31,7 +37,9 @@ def main():
     sim.screenshots(data, SHOTS, OUT / 'state' / 'home.png')
     with sim.WebApp(data, books) as app, sim.Chrome() as page:
         reader = next(b for b in app.books() if b['path'].endswith('reader.epub'))
+        search = next(b for b in app.books() if b['path'].endswith('search.epub'))
         sim.highlights(data, reader['annotation_id'], RECORDS)
+        sim.highlights(data, search['annotation_id'], MORE_RECORDS)
         for width in WIDTHS:
             page.goto(app.url, width)
             page.wait('!document.getElementById("app").hidden')
@@ -51,17 +59,29 @@ def main():
             page.js('document.getElementById("shot-viewer-close").click()')
 
             page.click('#tab-highlights')
-            page.wait('document.querySelector(".hl-open")')
+            page.wait('document.querySelectorAll(".hl-open").length === 2')
             page.shot(OUT / f'highlights-{width}.png')
-            page.click('.hl-open')
+            page.js(f'{{ const b = [...document.querySelectorAll(".hl-open")]'
+                    f'.find((el) => el.textContent.includes({reader["metadata"]["title"]!r})); b.click(); }}')
             page.wait('document.querySelector("#hl-preview-body .hlp-list")')
             page.shot(OUT / f'highlights-preview-{width}.png')
-            page.js('const s = document.getElementById("hl-preview-search");'
-                    ' s.value = "lighthouse"; s.dispatchEvent(new Event("input", { bubbles: true }))')
+            page.js('{ const s = document.getElementById("hl-preview-search");'
+                    ' s.value = "lighthouse"; s.dispatchEvent(new Event("input", { bubbles: true })); }')
             page.wait('document.querySelector("#hl-preview-body").textContent.includes("lighthouse")'
                       ' && !document.querySelector("#hl-preview-body").textContent.includes("wind had dropped")')
             page.shot(OUT / f'highlights-preview-search-{width}.png')
             page.js('document.getElementById("hl-preview-close").click()')
+
+            page.click('#hl-mode-all')
+            page.wait('document.querySelectorAll("#hl-all-list .hl-all-book").length === 6')
+            page.shot(OUT / f'highlights-all-{width}.png')
+            page.js('{ const s = document.getElementById("hl-all-search");'
+                    ' s.value = "lighthouse"; s.dispatchEvent(new Event("input", { bubbles: true })); }')
+            page.click('#hl-all-chips .chip[data-chip-value="blue"]')
+            page.wait('document.querySelectorAll("#hl-all-list .hl-all-book").length === 2'
+                      ' && location.hash === "#/highlights/all?q=lighthouse&color=blue"')
+            page.shot(OUT / f'highlights-all-search-{width}.png')
+            page.click('#hl-mode-books')
     print(OUT)
 
 
