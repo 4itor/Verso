@@ -931,9 +931,11 @@ function writeRoute(r, how) {
   appliedState = history.state;
 }
 
-function navigate(r, how) {
+// `load` only for a tab button: opening an overlay from its tab's list
+// fetches nothing, so the list (and the opener to focus on close) stays.
+function navigate(r, how, load = false) {
   writeRoute(r, how);
-  return applyRoute(r, true).catch(() => {});
+  return applyRoute(r, load).catch(() => {});
 }
 
 // The reader closes an overlay (its close button or Escape): back over the
@@ -978,23 +980,28 @@ async function applyRoute(r, load = false) {
   load = load || r.tab !== activeTab;
   showTab(r.tab);
   if ($("app").hidden) return;
+  // A search re-renders its list only when the route changes it: Back from
+  // the preview would otherwise drop the focus closing gave its opener.
   if (r.tab === "books") {
-    $("book-search").value = r.q;
-    renderBooks();
+    if ($("book-search").value.trim() !== r.q) {
+      $("book-search").value = r.q;
+      renderBooks();
+    }
     if (load) await loadStatus();
   } else if (r.tab === "highlights") {
-    if (!r.id) {
+    if (!r.id && $("hl-search").value.trim() !== r.q) {
       $("hl-search").value = r.q;
       renderHighlights();
     }
     if (load) await loadHighlights();
-    if (serial !== routeSerial || !r.id) return;
+    // A 401 meanwhile shows sign-in: keep the route for after it.
+    if (serial !== routeSerial || $("app").hidden || !r.id) return;
     const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights);
     if (!book) writeRoute(parentRoute(r), "replace");
     else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
   } else if (r.tab === "screenshots") {
     if (load) await loadScreenshots();
-    if (serial !== routeSerial || !r.name) return;
+    if (serial !== routeSerial || $("app").hidden || !r.name) return;
     const shot = shotData.find((s) => s.name === r.name);
     if (!shot) {
       writeRoute(parentRoute(r), "replace");
@@ -1013,17 +1020,18 @@ async function applyRoute(r, load = false) {
   }
 }
 
-// Signed in: show the route, and load the lists every tab needs.
+// Signed in: show the route, and load the lists every tab needs. Every
+// caller has just loaded the status, which is all Books would fetch.
 async function startApp() {
   const r = route();
-  const tasks = [applyRoute(r, true)];
+  const tasks = [applyRoute(r, r.tab !== "books")];
   if (r.tab !== "highlights") tasks.push(loadBooks());
   if (r.tab !== "dictionaries") tasks.push(loadDictionaries());
   await Promise.all(tasks);
 }
 
 for (const tab of document.querySelectorAll("[role=tab]")) {
-  tab.addEventListener("click", () => navigate(tabRoute(tab.id.slice(4)), "push"));
+  tab.addEventListener("click", () => navigate(tabRoute(tab.id.slice(4)), "push", true));
 }
 window.addEventListener("popstate", () => {
   // Back with a dialog open closes only the dialog, and puts back the entry
