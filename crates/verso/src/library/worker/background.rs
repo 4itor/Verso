@@ -2,6 +2,8 @@
 //! `pass` (scan, covers, identities), finished-state batches, recursive counts
 //! and deletes, sleep pictures and one-shot sleep covers, queued `change_paths`, and publishing
 //! (`changed`, `publish`, `save`, `set_status`) and Home (`rebuild_home`, `add_to_home`, `refresh_home_metadata`).
+//! Identity work an interrupted `pass` left is finished by the idle cover
+//! branches, which end like `pass` does (`finish_identities`).
 //! `hierarchy` and `groups` build the cached Collections hierarchy and groups
 //! each publication ships.
 use super::cover_work::{cover_key, stale_cover_keys};
@@ -162,13 +164,23 @@ impl Background {
                 let mut errors = self.last_errors.clone();
                 self.set_status(false, true, &errors);
                 let mut interrupted = self.covers(&mut errors);
+                let mut identities = None;
                 if !interrupted {
                     self.pending_covers.clear();
                     // Identity work a scan-free edit interrupted resumes here.
-                    interrupted = self.fingerprint_books(&mut errors).0;
+                    let identity_started = (Instant::now(), self.channel.waited.get());
+                    let (stopped, fingerprinted) = self.fingerprint_books(&mut errors);
+                    interrupted = stopped;
+                    if !stopped && !self.channel.stopped() && std::mem::take(&mut self.identities_owed) {
+                        identities = Some((identity_started, fingerprinted));
+                    }
                 }
                 if interrupted && !self.channel.stopped() {
                     self.covers_needed = true;
+                }
+                if let Some((started, fingerprinted)) = identities {
+                    self.finish_identities(errors, started, fingerprinted);
+                    continue;
                 }
                 self.save(&mut errors, "covers");
                 if std::mem::take(&mut self.home_stale) {
@@ -183,9 +195,15 @@ impl Background {
                 self.set_status(false, true, &errors);
                 let mut interrupted = self.covers_for_pending(&mut errors);
                 if !interrupted {
-                    interrupted = self.fingerprint_books(&mut errors).0;
+                    let identity_started = (Instant::now(), self.channel.waited.get());
+                    let (stopped, fingerprinted) = self.fingerprint_books(&mut errors);
+                    interrupted = stopped;
                     if interrupted && !self.channel.stopped() {
                         self.covers_needed = true;
+                    }
+                    if !interrupted && !self.channel.stopped() && std::mem::take(&mut self.identities_owed) {
+                        self.finish_identities(errors, identity_started, fingerprinted);
+                        continue;
                     }
                 }
                 self.save(&mut errors, "covers");
@@ -364,7 +382,7 @@ impl Background {
             self.sleep_pictures(true);
         }
 
-        let (identity_started, waited) = (Instant::now(), self.channel.waited.get());
+        let identity_started = (Instant::now(), self.channel.waited.get());
         // Fingerprinting new additions is deferred until metadata and covers are
         // visible. Only possible moves need it before identity assignment. Identity
         // is persisted but not displayed, so it changes no UI publication.
@@ -380,11 +398,22 @@ impl Background {
             // leave the remaining identity work to the idle cover branch.
             self.covers_needed = true;
             self.sleep_needed = true;
+            self.identities_owed = true;
             self.publish();
             self.set_status(false, true, &errors);
             return true;
         }
-        let took = working_time(identity_started, self.channel.waited.get() - waited);
+        self.finish_identities(errors, identity_started, fingerprinted);
+        true
+    }
+
+    /// What follows identity work that ran to the end, in the startup pass or
+    /// in the idle branch that resumes it after an interruption: saves and
+    /// publishes, marks startup complete (once), and names the books in the
+    /// statistics. `started` is when the identity step began and how long the
+    /// channel had waited then.
+    fn finish_identities(&mut self, mut errors: Vec<String>, started: (Instant, Duration), fingerprinted: usize) {
+        let took = working_time(started.0, self.channel.waited.get() - started.1);
         log::info!("library identities: {fingerprinted} fingerprinted in {took}");
         self.save(&mut errors, "library");
         if std::mem::take(&mut self.home_stale) {
@@ -393,12 +422,16 @@ impl Background {
         self.publish();
         self.set_status(false, false, &errors);
         self.last_errors = errors;
-        log::info!("startup stage: background complete elapsed_us={}", self.startup.elapsed().as_micros());
+        if let Some(startup) = self.startup.take() {
+            log::info!("startup stage: background complete elapsed_us={}", startup.elapsed().as_micros());
+        }
         let channel = &self.channel;
-        if !unread && let Err(e) = crate::stats::store::sync_books(&self.store, &self.index, &|| channel.stopped()) {
+        // An index that couldn't be read holds ids never matched to the file.
+        if self.index_unread.is_none()
+            && let Err(e) = crate::stats::store::sync_books(&self.store, &self.index, &|| channel.stopped())
+        {
             log::warn!("naming books in the statistics: {e:#}");
         }
-        true
     }
 
     /// Renders one open or last-read book's sleep cover. Unlike the ordinary
