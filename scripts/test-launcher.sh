@@ -710,6 +710,30 @@ absent "${R}/verso/running"
 [ "$(cat "${W}/fb")" = abcdefghijkl ] || fail "screen not restored as saved: $(cat "${W}/fb")"
 absent "${W}/tmp/verso-fb.dump"
 
+# How much of the framebuffer is saved, for sysfs files as real screens give
+# them: "name|saved bytes|stride|virtual_size|mode|modes". A mode of "none"
+# leaves that file out, "empty" makes it empty; "\n" splits the modes' lines.
+begin "saved screen size from sysfs"
+while IFS='|' read -r name want stride vsize mode modes; do
+    fresh
+    echo "${stride}" >"${W}/sysfs/stride"
+    echo "${vsize}" >"${W}/sysfs/virtual_size"
+    rm -f "${W}/sysfs/modes"
+    [ "${modes}" = none ] || printf '%b\n' "${modes}" >"${W}/sysfs/modes"
+    case "${mode}" in none) ;; empty) : >"${W}/sysfs/mode" ;; *) echo "${mode}" >"${W}/sysfs/mode" ;; esac
+    head -c $((stride * ${vsize#*,})) /dev/zero >"${W}/fb"
+    launch
+    [ "$(wc -c <"${W}/fb" | tr -d ' ')" = "${want}" ] || fail "${name}: saved $(wc -c <"${W}/fb") bytes, expected ${want}"
+done <<'TABLE'
+the active mode wins over modes|3000|1000|1000,4000|U:1000x3p-0|U:1000x2p-0
+exact-width modes, no mode file|2000|1000|1000,4000|none|U:1000x2p-0\nU:1200x1p-0
+Paperwhite 2: padded stride, empty mode file|786432|768|768,4096|empty|U:758x1024p-0\nU:1024x758p-0
+padded landscape: the widest mode that fits, not the first|782256|1032|1032,4096|empty|U:758x1024p-0\nU:1024x758p-0
+a mode taller than the buffer is skipped|2000|1000|1000,3000|none|U:950x9000p-0\nU:900x2p-0
+no mode files: the whole buffer|4000000|1000|1000,4000|none|none
+modes that only give height 0: the whole buffer|4000000|1000|1000,4000|none|U:1000x0p-0
+TABLE
+
 begin "Amazon's screensaver unloaded while Verso runs"
 fresh
 echo "screensaver langpicker blankwindow usb" >"${W}/prop-load"

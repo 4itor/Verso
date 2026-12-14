@@ -34,6 +34,13 @@ KUAL: **5.16.2.1.1** on the Paperwhite 3, Basic 2, Oasis 1 and Oasis 2,
 2. Eject the Kindle and tap **Verso** in your Kindle library (with the
    Universal Hotfix), or start it with KUAL or KPM below.
 
+**If an "Application Error" dialog appears after you quit Verso:** this can
+happen on firmware 5.12.2.2, the last firmware for older Kindles such as the
+Paperwhite 2, when you start Verso from the Kindle library with an old
+Universal Hotfix. Versions before v2.3.5 show the dialog. Update the Universal
+Hotfix to v2.3.7 or newer to fix it. You can also start Verso from KUAL
+instead.
+
 **Other ways to install and start Verso:**
 
 - **KPM:** use this on 5.19.4 and later if `.sh` items don't show up in your
