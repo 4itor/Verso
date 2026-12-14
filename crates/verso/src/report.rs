@@ -215,7 +215,7 @@ mod tests {
                 "hostname": "my-private-kindle",
                 "translate_provider": "deepl",
                 "deepl_api_key": "12345678-1234-1234-1234-1234567890ab:fx",
-                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "other", "address": "http://sync.example.lan:3000", "username": "shelf-owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "other": true}},
+                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "other", "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "other": true}},
                 "orientation": "portrait",
                 "sleep_show": "pictures"
             }"#,
@@ -268,6 +268,7 @@ mod tests {
             "[2026-11-22T08:00:02.000Z INFO  verso] frame check 2.0 s after the launch frame: framebuffer intact",
             "[2026-11-22T08:00:03.000Z INFO  verso] screen: Library",
             "2026-11-22T08:00:04Z launcher: Verso ended: bye (code 0) (after 3s, 100B logged)",
+            "2026-11-22T08:00:09Z launcher: Nickel is still running after 4 s; not starting Verso (pid 1234)",
             "deleted /mnt/us/documents/Tolkien/The Hobbit.epub",
             "deleting /mnt/us/Secret Shelf/Война и мир.epub: Permission denied",
             "open book removed: Some(\"/mnt/us/documents/Tolkien/The Hobbit.epub\")",
@@ -375,7 +376,7 @@ mod tests {
             ("debug key 12345678-1234-1234-1234-1234567890ab:fx leaked", "debug key <redacted> leaked"),
             // So does the progress sync login.
             (
-                "sync: shelf-owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
+                "sync: shelf}owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
                 "sync: <redacted> at <redacted> key <redacted>",
             ),
             // So do catalogue addresses (with a Kavita key), usernames and
@@ -486,12 +487,13 @@ mod tests {
 
         // The summary has the sessions' key lines and nothing else.
         let summary: Vec<_> = text[sessions..s1].lines().filter(|l| !l.is_empty()).skip(1).collect();
-        assert_eq!(summary.len(), 4, "{summary:?}");
+        assert_eq!(summary.len(), 5, "{summary:?}");
         for (line, part) in summary.iter().zip([
             "launched from library",
             "battery: launch percent=85 charging=false charge_now=1234000",
             "frame check",
             "Verso ended: bye",
+            "not starting Verso",
         ]) {
             assert!(line.contains(part), "{line}");
         }
@@ -518,7 +520,7 @@ mod tests {
             ),
             "{text}"
         );
-        for login in ["sync.example.lan", "shelf-owner", "0123456789abcdef"] {
+        for login in ["sync.example.lan", "shelf}owner", "0123456789abcdef"] {
             assert!(!text.contains(login), "progress sync login leaked into report:\n{text}");
         }
         assert!(!text.contains("12345678-1234-1234-1234-1234567890ab"), "DeepL API key leaked into report:\n{text}");

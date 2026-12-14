@@ -330,6 +330,26 @@ stored_secrets() {
             } else { cur = cur c }
         }
     }
+    # The JSON object after the first match of pattern (a key, its colon and
+    # the opening brace) in s, up to its matching brace: braces inside
+    # strings are skipped. Unterminated, the rest of s.
+    function object_at(s, pattern,    rest, n, i, c, depth, in_s, esc) {
+        if (!match(s, pattern)) return ""
+        rest = substr(s, RSTART + RLENGTH)
+        depth = 1; in_s = 0; esc = 0
+        n = length(rest)
+        for (i = 1; i <= n; i++) {
+            c = substr(rest, i, 1)
+            if (in_s) {
+                if (esc) esc = 0
+                else if (c == "\\") esc = 1
+                else if (c == "\"") in_s = 0
+            } else if (c == "\"") in_s = 1
+            else if (c == "{") depth++
+            else if (c == "}") { depth--; if (depth == 0) break }
+        }
+        return substr(rest, 1, i)
+    }
     {
         if (FILENAME == catalogs_path) catalogs = catalogs "\n" $0
         else if (FILENAME == settings_path) settings = settings "\n" $0
@@ -344,9 +364,11 @@ stored_secrets() {
         if (settings != "") {
             value_at(settings, "\"deepl_api_key\"[ \t\r\n]*:[ \t\r\n]*\"", 1)
             # The progress sync login. Values shorter than 4 characters are
-            # left: they would blank out common words in every log line.
-            if (match(settings, /"progress_sync"[ \t\r\n]*:[ \t\r\n]*[{][^}]*[}]/)) {
-                login = substr(settings, RSTART, RLENGTH)
+            # left: they would blank out common words in every log line. The
+            # address or username may hold a brace, so the object is scanned,
+            # not matched.
+            login = object_at(settings, "\"progress_sync\"[ \t\r\n]*:[ \t\r\n]*[{]")
+            if (login != "") {
                 value_at(login, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
@@ -1044,7 +1066,7 @@ combined_log_tail() {
 # The lines that tell sessions apart and how each went, from both logs.
 session_lines() {
     for f in "${LOG_OLD}" "${LOG}"; do
-        [ -r "${f}" ] && grep -E ' launcher: (request from|launched from|the last session|active app|starting Verso|Verso ended)|\] (perf:|battery:|first frame on screen|frame check|first touch|(remote|page buttons) [^:]*: ([0-9]+ forward|first |left to ))' "${f}" 2>/dev/null
+        [ -r "${f}" ] && grep -E ' launcher: (request from|launched from|the last session|active app|starting Verso|Verso ended|.*not starting)|\] (perf:|battery:|first frame on screen|frame check|first touch|(remote|page buttons) [^:]*: ([0-9]+ forward|first |left to ))' "${f}" 2>/dev/null
     done | tail -n 60
 }
 
