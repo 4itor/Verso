@@ -214,13 +214,16 @@ impl ContextWindow {
         let (anchor, count) = (self.anchor, self.units.len());
         // Gate: probe the spans of two or more units covering the anchor
         // that start at most SPLIT_BEFORE before it. None being a word, a
-        // dictionary without the word costs no more probes.
+        // dictionary without the word costs no more probes; the first hit
+        // breaks, and spans the split still needs are probed below, through
+        // the same memo.
         let start_gate = anchor.saturating_sub(Self::SPLIT_BEFORE);
         let mut gate = false;
-        for start in start_gate..=anchor {
+        'gate: for start in start_gate..=anchor {
             for end in (anchor + 1).max(start + 2)..=count.min(start + Self::MAX_CLUSTERS) {
                 if self.probe_span(start..end, memo, is_word)? {
                     gate = true;
+                    break 'gate;
                 }
             }
         }
@@ -321,7 +324,7 @@ impl Probe {
     /// same `memo` where the split already probed them. Each probe checks
     /// `current()` once. Returns the matched units and its hits. `split`
     /// reports the split's own time and the probes it made (the `is_word`
-    /// closure's calls into `Index::find`), for the caller's debug line.
+    /// closure's calls into `Index::contains`), for the caller's debug line.
     fn find_span(
         &mut self,
         context: Option<&ContextWindow>,
@@ -335,7 +338,7 @@ impl Probe {
             let mut is_word = |text: &str| -> Result<bool> {
                 ensure!(current(), "Lookup cancelled");
                 probes += 1;
-                Ok(!self.find(text, current)?.records.is_empty())
+                self.index.contains(text, current)
             };
             let splitting = std::time::Instant::now();
             let span = context.split_span(memo, &mut is_word)?;

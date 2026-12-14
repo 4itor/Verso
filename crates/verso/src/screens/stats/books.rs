@@ -122,7 +122,7 @@ impl BooksTab {
     pub fn open_book(&mut self, t: &Theme, id: &str, history: &History, l10n: L10n) {
         let Some(book) = history.book(id) else { return };
         let removed = !self.is_kept(id);
-        let sessions = history.sessions_of(id).len();
+        let sessions = history.session_indices(id);
         self.sheet = Some(BookSheet::new(t, self.screen, book, sessions, removed, l10n));
     }
 
@@ -138,7 +138,9 @@ impl BooksTab {
             match history.book(&id) {
                 Some(_) => {
                     let removed = !self.is_kept(&id);
-                    self.sheet.as_mut().unwrap().removed = removed;
+                    let sheet = self.sheet.as_mut().unwrap();
+                    sheet.removed = removed;
+                    sheet.sessions = history.session_indices(&id);
                 }
                 None => self.sheet = None,
             }
@@ -162,6 +164,27 @@ impl BooksTab {
             Some(sheet) => sheet.pager.on_key(key).is_some(),
             None => self.pager.on_key(key).is_some(),
         }
+    }
+
+    /// What shows pressed or open: the filters, the pager, the held row,
+    /// and the open book sheet.
+    #[allow(clippy::type_complexity)]
+    pub fn visual_state(
+        &self,
+    ) -> (
+        usize,
+        (usize, usize, bool, bool, bool),
+        Option<usize>,
+        bool,
+        Option<(bool, (usize, usize, bool, bool, bool), bool)>,
+    ) {
+        (
+            self.filters.selected,
+            self.pager.visual_state(),
+            self.pressed,
+            self.press.is_down(),
+            self.sheet.as_ref().map(|s| s.visual_state()),
+        )
     }
 
     /// The book whose Reset button was tapped, if one was.
@@ -392,6 +415,8 @@ pub(super) struct BookSheet {
     /// Beside the sessions' label; None without time recorded.
     pub(super) reset: Option<Button>,
     per_page: usize,
+    /// Indexes into the history's sessions, newest first.
+    pub(super) sessions: Vec<usize>,
     removed: bool,
     compact: bool,
 }
@@ -404,7 +429,14 @@ enum SheetEvent {
 }
 
 impl BookSheet {
-    pub(super) fn new(t: &Theme, screen: Rect, book: &BookLine, sessions: usize, removed: bool, l10n: L10n) -> Self {
+    pub(super) fn new(
+        t: &Theme,
+        screen: Rect,
+        book: &BookLine,
+        sessions: Vec<usize>,
+        removed: bool,
+        l10n: L10n,
+    ) -> Self {
         let compact = compact(t, screen);
         let landscape = screen.w > screen.h;
         let z = Sizes::new(t, compact);
@@ -427,7 +459,8 @@ impl BookSheet {
         let row = session_h(t);
         let most = if landscape { screen.h } else { screen.h * if compact { 80 } else { 75 } / 100 };
         let mut per_page = ((most - above - pad - pager_h) / row).max(1) as usize;
-        let height = match sessions {
+        let count = sessions.len();
+        let height = match count {
             _ if !timed => header + sub_h + note_h + pad,
             n if n <= per_page => {
                 per_page = n.max(1);
@@ -462,12 +495,17 @@ impl BookSheet {
             None => r,
         };
         let label = if landscape { label } else { beside(label) };
-        let mut pager = Pager::new(sessions.div_ceil(per_page));
+        let mut pager = Pager::new(count.div_ceil(per_page));
         pager.compact = true;
         let pager_rect = Rect { y: pager_y, h: pager_h, ..c };
         pager.place(if landscape { beside(pager_rect) } else { pager_rect }, t);
         let l = SheetLayout { sub, kpis, dates, label, list, note: Rect { y: c.y + sub_h, h: note_h, ..c } };
-        Self { id: book.id.clone(), sheet, pager, l, reset, per_page, removed, compact }
+        Self { id: book.id.clone(), sheet, pager, l, reset, per_page, sessions, removed, compact }
+    }
+
+    /// What shows pressed in the book sheet.
+    fn visual_state(&self) -> (bool, (usize, usize, bool, bool, bool), bool) {
+        (self.sheet.is_pressed(), self.pager.visual_state(), self.reset.as_ref().is_some_and(Button::is_pressed))
     }
 
     fn on_gesture(&mut self, g: &Gesture) -> Option<SheetEvent> {
@@ -529,13 +567,13 @@ impl BookSheet {
             dates.push(l10n.fmt("stats-finished-date", &[("date", long_date(last, l10n).into())]));
         }
         cx.line(&dates.join(" · "), t.small.gray(INK2), self.l.dates, HAlign::Left);
-        let sessions = history.sessions_of(&self.id);
-        cx.section_label(&l10n.fmt("stats-reading-sessions", &[("count", sessions.len().into())]), self.l.label);
-        self.pager.set(self.pager.page, sessions.len().div_ceil(self.per_page));
-        let first = (self.pager.page * self.per_page).min(sessions.len());
-        let shown = &sessions[first..(first + self.per_page).min(sessions.len())];
+        let count = self.sessions.len();
+        cx.section_label(&l10n.fmt("stats-reading-sessions", &[("count", count.into())]), self.l.label);
+        self.pager.set(self.pager.page, count.div_ceil(self.per_page));
+        let first = (self.pager.page * self.per_page).min(count);
+        let shown = history.sessions_at(&self.sessions[first..(first + self.per_page).min(count)]);
         let today = history.today();
-        super::draw_sessions(cx, self.l.list, shown, |e| short_date(e.day, today, l10n));
+        super::draw_sessions(cx, self.l.list, &shown, |e| short_date(e.day, today, l10n));
         self.pager.draw(cx);
         if let Some(reset) = &self.reset {
             reset.draw(cx);
@@ -583,7 +621,7 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
         finished_dates: vec![],
         finished: false,
     };
-    let sheet = BookSheet::new(t, screen, &book, 40, true, l10n);
+    let sheet = BookSheet::new(t, screen, &book, (0..40).collect(), true, l10n);
     let title = sheet.sheet.title_rect(t).unwrap();
     parts.push(
         Parts::new(
@@ -608,7 +646,7 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
         parts.push(Parts::new("Reading stats book sheet total", panel, []).title(*cell, value));
     }
     let untimed = BookLine { totals: Totals::default(), finished: true, ..book };
-    let sheet = BookSheet::new(t, screen, &untimed, 0, false, l10n);
+    let sheet = BookSheet::new(t, screen, &untimed, Vec::new(), false, l10n);
     let note =
         l10n.fmt("stats-untimed-finished-on", &[("date", long_date(Day::parse("2026-09-30").unwrap(), l10n).into())]);
     let needed = crate::ui::fit::text_h(&mut text, &note, t.body, sheet.l.note.w - 2 * t.mm(2.8)) + 2 * t.mm(2.8);

@@ -693,6 +693,15 @@ impl Response {
         }
     }
 
+    /// Streams a JSON scratch file (`len` bytes), removing `scratch` once sent.
+    pub fn scratch_json(file: std::fs::File, len: u64, scratch: ScratchPath) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("Content-Type", "application/json".into())],
+            body: ResponseBody::File { file, len, _scratch: Some(scratch) },
+        }
+    }
+
     /// Streams `file` (`len` bytes) shown inline as a PNG: the one exception
     /// to "everything is an attachment". Safety is in the response, not the
     /// file: a fixed `image/png` with `nosniff` and `sandbox` can't run its

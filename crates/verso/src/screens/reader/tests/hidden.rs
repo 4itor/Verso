@@ -389,7 +389,7 @@ fn notes_reader(name: &str, saved: BookState) -> Reader {
             Reply::Opened {
                 generation: 1,
                 metadata: Metadata::default(),
-                toc: Vec::new(),
+                toc: Default::default(),
                 page_map: Default::default(),
                 pages: 8,
                 current: 0,
@@ -534,7 +534,7 @@ fn contents_the_way_back_and_the_koreader_card_show_main_page_numbers() {
     r.rebuild_hidden();
     let entry =
         |title: &str, page| TocEntry { title: title.into(), level: 1, page, position: Position(title.into()), y: None };
-    r.toc = vec![entry("One", 0), entry("Notes", 1), entry("Two", 3)];
+    r.toc = vec![entry("One", 0), entry("Notes", 1), entry("Two", 3)].into();
     place(&mut r, 4);
     r.open_contents(&t);
     let contents = |r: &Reader| match &r.overlay {
@@ -596,7 +596,8 @@ fn sections_reader(name: &str, saved: BookState) -> Reader {
                     entry("appendix", 8),
                     // Not in the text map: an entry with no place in the text.
                     TocEntry { level: 2, ..entry("nowhere", 9) },
-                ],
+                ]
+                .into(),
                 page_map: Default::default(),
                 pages: 10,
                 current: 4,
@@ -668,6 +669,57 @@ fn a_left_out_chapter_is_out_of_the_counts_until_counted_in_again() {
         (saved.hidden_sections, saved.progress, saved.raw_progress),
         (vec![appendix.clone()], 5_000, Some(4_000))
     );
+
+    // On a relayout whose Reply::Page arrives and presents before a pending
+    // Contents, Reply::Contents refreshes an open menu slider and re-arms
+    // save_pending so main progress replaces the raw save.
+    let t = Theme::for_dpi(150);
+    let toc = r.toc.clone();
+    r.relayout();
+    test_cx(&t, |cx| {
+        r.menu(cx);
+        r.receive(
+            Reply::Opened {
+                generation: r.cache.generation,
+                metadata: Metadata::default(),
+                toc: Default::default(),
+                page_map: Default::default(),
+                pages: 10,
+                current: 4,
+                part: 0,
+                pdf: None,
+                lost: false,
+                contents_pending: true,
+                flows: Vec::new(),
+                starts: vec![],
+            },
+            cx,
+        );
+        let mut page = (*page_at(4, 4_000, Some(4_000))).clone();
+        page.generation = r.cache.generation;
+        r.receive(Reply::Page(Arc::new(page)), cx);
+    });
+    r.after_present();
+    r.flush_position().unwrap();
+    assert_eq!(r.store.book("book").progress, 4_000, "raw progress saved while Contents were pending");
+    assert!(!r.save_pending);
+    if let Overlay::Menu(menu) = &r.overlay {
+        assert_eq!((menu.progress.value, menu.progress.max), (4.0, 9.0));
+    } else {
+        panic!("expected the menu");
+    }
+    test_cx(&t, |cx| {
+        r.receive(Reply::Contents { generation: r.cache.generation, toc }, cx);
+    });
+    assert!(r.save_pending, "Reply::Contents must re-save main progress");
+    if let Overlay::Menu(menu) = &r.overlay {
+        assert_eq!((menu.progress.value, menu.progress.max), (4.0, 7.0));
+    }
+    r.overlay = Overlay::None;
+    r.after_present();
+    r.flush_position().unwrap();
+    let saved = r.store.book("book");
+    assert_eq!((saved.progress, saved.raw_progress), (5_000, Some(4_000)));
 
     assert!(r.set_section_hidden(&appendix, false));
     assert_eq!(counts(&r), (40, "5 / 10".into(), Some(6_000)));

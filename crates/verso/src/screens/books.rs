@@ -49,7 +49,6 @@ use crate::ui::widgets::{
     BusyDots, Button, ButtonKind, Grid, GridEvent, IconButton, Keyboard, KeyboardLayout, MenuEvent, Pager, PagerEvent,
     PopupMenu, Segmented, Sheet, Slider, SliderEvent, TextField,
 };
-use crate::update::Job;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -217,6 +216,48 @@ enum Overlay {
     Crash(CrashSheet),
 }
 
+/// The books currently shown in the grid: Home holds its summary's copies,
+/// while Library and Search index `Books::index.books` without cloning.
+///
+/// Any write to `Books::index` clears `Indexed` via [`ShownBooks::clear_indexed`]
+/// so stale positions are never read before `refresh()` rebuilds them.
+enum ShownBooks {
+    Home(Vec<Book>),
+    Indexed(Vec<usize>),
+}
+
+impl Default for ShownBooks {
+    fn default() -> Self {
+        Self::Home(Vec::new())
+    }
+}
+
+impl ShownBooks {
+    fn len(&self) -> usize {
+        match self {
+            Self::Home(books) => books.len(),
+            Self::Indexed(indices) => indices.len(),
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn clear_indexed(&mut self) {
+        if let Self::Indexed(indices) = self {
+            indices.clear();
+        }
+    }
+    fn get<'a>(&'a self, index: &'a [Book], i: usize) -> Option<&'a Book> {
+        match self {
+            Self::Home(books) => books.get(i),
+            Self::Indexed(indices) => indices.get(i).and_then(|&idx| index.get(idx)),
+        }
+    }
+    fn iter<'a>(&'a self, index: &'a [Book]) -> impl DoubleEndedIterator<Item = &'a Book> + 'a {
+        (0..self.len()).filter_map(move |i| self.get(index, i))
+    }
+}
+
 pub struct Books {
     screen: Rect,
     worker: Rc<Worker>,
@@ -234,7 +275,7 @@ pub struct Books {
     home: Summary,
     pending_home: Option<Summary>,
     pending_home_revision: u64,
-    books: Vec<Book>,
+    books: ShownBooks,
     /// Shared with the library worker, which builds it (see `use_collections`).
     collections: Arc<Collections>,
     /// Preview picks for folder tiles shown so far.
@@ -377,8 +418,8 @@ pub struct Books {
     updates: Arc<crate::update::Updates>,
     /// `Updates::revision` when the notice and dot were last taken.
     update_revision: u64,
-    /// The update Home's notice offers.
-    notice: Option<Offer>,
+    /// The update Home's notice offers, and the file it comes from, if any.
+    notice: Option<(Offer, Option<Arc<crate::update::FileOffer>>)>,
     /// An update is available, even if skipped or postponed.
     update_dot: bool,
     /// Unseen crash report from the previous run, shown in Home's notice spot.
@@ -557,7 +598,7 @@ impl Books {
             home,
             pending_home: None,
             pending_home_revision: 0,
-            books: Vec::new(),
+            books: ShownBooks::default(),
             collections: Arc::default(),
             previews: Previews::default(),
             folder_preview: settings.folder_preview,
@@ -636,7 +677,7 @@ impl Books {
             reader_path: None,
             generation: 0,
             engine_error: None,
-            notice: update_status.notice().cloned(),
+            notice: update_status.notice_with_file().map(|(offer, file)| (offer.clone(), file)),
             update_dot: update_status.update().is_some(),
             update_revision: update_status.revision,
             updates,

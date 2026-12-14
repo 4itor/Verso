@@ -1,13 +1,12 @@
 //! Settings → Library → Catalogs: the user's OPDS catalogues and where
 //! downloaded books go. The list page (`CatalogsPage`) shows one link
 //! row per catalogue and Add catalogue; each catalogue opens the editor
-//! page (`CatalogPage`), a `Page` in a screen of its own
-//! (`CatalogScreen`) because it needs the catalogue's id. The editor
-//! holds its preset, name, address, username and password (each typed
-//! in a panel above the keyboard, the password never shown), the
-//! plain-HTTP warning, *Test connection* on a short-lived thread, and
-//! *Remove*. *Save books to* (`CatalogFolderScreen`) is a choice of the
-//! library folders built from Books' index snapshot.
+//! page (`CatalogPage`), a `Page` whose `relayout_screen` carries the
+//! catalogue's id. The editor holds its preset, name, address, username
+//! and password (each typed in a panel above the keyboard, the password
+//! never shown), the plain-HTTP warning, *Test connection* on a
+//! short-lived thread, and *Remove*. *Save books to* (`CatalogFolderScreen`)
+//! is a choice of the library folders built from Books' index snapshot.
 //!
 //! Everything saves through `Store::update_catalogs` /
 //! `update_settings`, so the web app's edits and these share one file.
@@ -32,10 +31,12 @@ use crate::sync::parse_address;
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{Button, ButtonKind, List, ListEvent, Pager, PagerEvent, TextField, TopBar, list};
+use crate::ui::widgets::{Button, ButtonKind, TextField, list};
 
 use super::input_panel::{InputPanel, PanelEvent};
 use super::model::{Page, Row, RowEvent, RowId, Section, Window};
+use super::picker::{ChecklistEvent, PagedChecklist};
+use super::screen::SettingsPage;
 use super::{Env, PageId, SettingsScreen, save};
 
 #[cfg(test)]
@@ -533,7 +534,7 @@ impl Page for CatalogsPage {
         match (id, event) {
             ("add", RowEvent::Tap) => {
                 if let Some(new_id) = self.add() {
-                    return Action::Push(Box::new(CatalogScreen::new(cx.theme, cx.screen, self.env.clone(), new_id)));
+                    return Action::Push(Box::new(CatalogPage::screen(cx.theme, cx.screen, self.env.clone(), new_id)));
                 }
             }
             ("save_to", RowEvent::Tap) => {
@@ -542,7 +543,7 @@ impl Page for CatalogsPage {
             _ if id.starts_with("catalog-") && matches!(event, RowEvent::Tap) => {
                 let index: usize = id.trim_start_matches("catalog-").parse().unwrap_or(usize::MAX);
                 if let Some(catalog) = self.env.store.catalogs().get(index).cloned() {
-                    return Action::Push(Box::new(CatalogScreen::new(
+                    return Action::Push(Box::new(CatalogPage::screen(
                         cx.theme,
                         cx.screen,
                         self.env.clone(),
@@ -570,9 +571,8 @@ impl Page for CatalogsPage {
 }
 
 // ---------------------------------------------------------------------------
-// One catalogue's editor page: the `Page` (its rows and fields), wrapped
-// below in `CatalogScreen` so the screen can carry the catalogue's id
-// through a turn.
+// One catalogue's editor page: its `relayout_screen` carries the
+// catalogue's id through a screen turn.
 
 /// A login field the panel is typing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -607,6 +607,25 @@ pub(super) struct CatalogPage {
 }
 
 impl CatalogPage {
+    pub(super) fn screen(t: &Theme, screen: Rect, env: Env, id: String) -> SettingsPage<Self> {
+        Self::screen_with_service(t, screen, env, id, None)
+    }
+
+    fn screen_with_service(
+        t: &Theme,
+        screen: Rect,
+        env: Env,
+        id: String,
+        service: Option<Arc<TestService>>,
+    ) -> SettingsPage<Self> {
+        let store = env.store.clone();
+        let page = Self::with_service(t, screen, env, id, service);
+        let mut wrapped = SettingsPage::new(t, screen, store.clone(), page);
+        wrapped.title = Some(store.l10n().t("settings-page-catalog-one"));
+        wrapped
+    }
+
+    #[cfg(test)]
     pub(super) fn new(t: &Theme, screen: Rect, env: Env, id: String) -> Self {
         Self::with_service(t, screen, env, id, None)
     }
@@ -858,9 +877,17 @@ fn halves(rect: Rect, t: &Theme) -> (Rect, Rect) {
 
 impl Page for CatalogPage {
     fn id(&self) -> PageId {
-        // The editor is a screen of its own (`CatalogScreen`), noted by
-        // its catalogue's id; its page id only names it for the top bar.
+        // The editor carries its catalogue's id in `relayout_screen`; its
+        // `PageId` only names it for fallback titles.
         PageId::Catalogs
+    }
+
+    fn screen_name(&self) -> &'static str {
+        "Catalogue"
+    }
+
+    fn relayout_screen(&self) -> SettingsScreen {
+        SettingsScreen::Catalog(self.catalog.id.clone())
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -1072,105 +1099,6 @@ impl Page for CatalogPage {
     }
 }
 
-/// The editor as a screen: the page's rows drawn by `SettingsPage`, with
-/// the catalogue's id kept for the rebuild (`SettingsScreen::Catalog`).
-pub(super) struct CatalogScreen {
-    page: super::screen::SettingsPage<CatalogPage>,
-}
-
-impl CatalogScreen {
-    pub(super) fn new(t: &Theme, screen: Rect, env: Env, id: String) -> Self {
-        let store = env.store.clone();
-        let page = CatalogPage::new(t, screen, env, id);
-        let mut wrapped = super::screen::SettingsPage::new(t, screen, store.clone(), page);
-        wrapped.title = Some(store.l10n().t("settings-page-catalog-one"));
-        Self { page: wrapped }
-    }
-
-    #[cfg(test)]
-    fn with_service(t: &Theme, screen: Rect, env: Env, id: String, service: Option<Arc<TestService>>) -> Self {
-        let store = env.store.clone();
-        let page = CatalogPage::with_service(t, screen, env, id, service);
-        let mut wrapped = super::screen::SettingsPage::new(t, screen, store.clone(), page);
-        wrapped.title = Some(store.l10n().t("settings-page-catalog-one"));
-        Self { page: wrapped }
-    }
-}
-
-impl Screen for CatalogScreen {
-    fn name(&self) -> &'static str {
-        "Catalogue"
-    }
-
-    fn relayout_state(&self, state: &mut RelayoutState) {
-        state.settings.push(SettingsScreen::Catalog(self.page.page.catalog.id.clone()));
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        self.page.draw(cx);
-    }
-
-    fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        self.page.on_gesture(g, cx)
-    }
-
-    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        self.page.on_text_input(input, cx)
-    }
-
-    fn on_background(&mut self, cx: &mut EventCx) {
-        self.page.on_background(cx);
-    }
-
-    fn busy(&self) -> bool {
-        self.page.busy()
-    }
-
-    fn can_auto_turn(&self) -> bool {
-        self.page.can_auto_turn()
-    }
-
-    fn on_return(&mut self, cx: &mut EventCx) {
-        self.page.on_return(cx);
-    }
-
-    fn on_sleep(&mut self) {
-        self.page.on_sleep();
-    }
-
-    fn on_wake(&mut self, now: std::time::Instant) {
-        self.page.on_wake(now);
-    }
-
-    fn deadline(&self) -> Option<std::time::Instant> {
-        self.page.deadline()
-    }
-
-    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        self.page.on_tick(cx)
-    }
-
-    fn after_present(&mut self) {
-        self.page.after_present();
-    }
-
-    fn set_covered(&mut self, covered: bool) {
-        self.page.set_covered(covered);
-    }
-
-    fn has_pending_work(&self) -> bool {
-        self.page.has_pending_work()
-    }
-
-    fn run_pending_work(&mut self, cx: &mut EventCx) -> Action {
-        self.page.run_pending_work(cx)
-    }
-
-    fn exit_refused(&mut self) {
-        self.page.exit_refused();
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The preset picker: a list of the presets with a check on the
 // catalogue's, like the Language screen. Choosing one saves the
@@ -1178,13 +1106,10 @@ impl Screen for CatalogScreen {
 // and pops back to the editor.
 
 pub(super) struct CatalogPresetScreen {
-    top: TopBar,
     env: Env,
-    screen: Rect,
     /// The catalogue whose preset is being chosen.
     id: String,
-    list: List,
-    pager: Pager,
+    picker: PagedChecklist,
 }
 
 impl CatalogPresetScreen {
@@ -1194,10 +1119,8 @@ impl CatalogPresetScreen {
         // for the first catalogue, as the editor does.
         let id =
             if id.is_empty() { env.store.catalogs().first().map(|c| c.id.clone()).unwrap_or_default() } else { id };
-        let mut top = TopBar::new(l10n.t("settings-page-catalog-preset"), true);
-        top.show_battery = true;
-        top.place(screen, t);
-        let mut this = Self { top, env, screen, id, list: List::new(Vec::new()), pager: Pager::new(1) };
+        let picker = PagedChecklist::new(l10n.t("settings-page-catalog-preset"), t, screen);
+        let mut this = Self { env, id, picker };
         this.reload(t);
         this
     }
@@ -1212,18 +1135,7 @@ impl CatalogPresetScreen {
                 if preset.key == current { row.check() } else { row }
             })
             .collect();
-        let page = self.list.page;
-        self.list = List::new(rows);
-        self.list.page = page;
-        let below = self.screen.split_top(t.top_bar).1;
-        let pager_h = t.button_h + t.margin;
-        let (list_rect, pager_rect) = (
-            Rect { h: below.h - pager_h, ..below },
-            Rect::new(below.x + t.margin, below.bottom() - pager_h, below.w - 2 * t.margin, t.button_h),
-        );
-        self.list.place(list_rect, t.row, t.margin);
-        self.pager.place(pager_rect, t);
-        self.pager.set(self.list.page, self.list.paging().pages());
+        self.picker.set_rows(rows, t);
     }
 
     /// Saves preset `index` for this catalogue and pops, filling an
@@ -1271,40 +1183,19 @@ impl Screen for CatalogPresetScreen {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        self.top.draw(cx);
-        self.list.draw(cx);
-        if self.pager.visible() {
-            self.pager.draw(cx);
-        }
+        self.picker.draw(cx);
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
-        if self.top.on_gesture(&g) {
-            return Action::Pop;
+        match self.picker.on_gesture(&g, cx) {
+            ChecklistEvent::Back => Action::Pop,
+            ChecklistEvent::Tapped(i) => self.choose(i, cx),
+            ChecklistEvent::None => Action::None,
         }
-        if let Gesture::Swipe { dir, from, .. } = g
-            && self.list.rect().contains(from)
-            && let Some(page) = self.pager.on_swipe(dir)
-        {
-            self.list.page = page;
-            return Action::None;
-        }
-        if let Some(PagerEvent::Changed(page)) = self.pager.on_gesture(&g) {
-            self.list.page = page;
-            return Action::None;
-        }
-        if let Some(ListEvent::Tapped(i)) = self.list.on_gesture(&g) {
-            return self.choose(i, cx);
-        }
-        Action::None
     }
 
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
-        if let Some(page) = self.pager.on_key(key) {
-            self.list.page = page;
-            cx.redraw();
-        }
+        self.picker.on_key(key, cx);
         Action::None
     }
 }
@@ -1318,16 +1209,12 @@ impl Screen for CatalogPresetScreen {
 // first.
 
 pub(super) struct CatalogFolderScreen {
-    top: TopBar,
     store: Store,
     /// Books' index snapshot (`Env::library`), shared as-is; the
     /// subfolders it names are the ones offered. Held for the screen's
     /// life, so a reload after `on_return` offers the same folders.
     library: Option<Arc<crate::library::LibraryIndex>>,
-    /// The screen's size, for placing the list.
-    screen: Rect,
-    list: List,
-    pager: Pager,
+    picker: PagedChecklist,
     /// The offered folders in row order (the default row is first and
     /// has no entry here).
     folders: Vec<PathBuf>,
@@ -1343,20 +1230,9 @@ impl CatalogFolderScreen {
         library: Option<Arc<crate::library::LibraryIndex>>,
     ) -> Self {
         let l10n = store.l10n();
-        let mut top = TopBar::new(PageId::CatalogFolder.title(l10n), true);
-        top.show_battery = true;
-        top.place(screen, t);
-        let mut this = Self {
-            top,
-            store,
-            library,
-            screen,
-            list: List::new(Vec::new()),
-            pager: Pager::new(1),
-            folders: Vec::new(),
-            settings_seen: 0,
-        };
-        this.settings_seen = this.store.settings_saves();
+        let picker = PagedChecklist::new(PageId::CatalogFolder.title(l10n), t, screen);
+        let settings_seen = store.settings_saves();
+        let mut this = Self { store, library, picker, folders: Vec::new(), settings_seen };
         this.reload(t);
         this
     }
@@ -1418,18 +1294,7 @@ impl CatalogFolderScreen {
             }
             rows.push(row);
         }
-        let page = self.list.page;
-        self.list = List::new(rows);
-        self.list.page = page;
-        let below = self.screen.split_top(t.top_bar).1;
-        let pager_h = t.button_h + t.margin;
-        let (list_rect, pager_rect) = (
-            Rect { h: below.h - pager_h, ..below },
-            Rect::new(below.x + t.margin, below.bottom() - pager_h, below.w - 2 * t.margin, t.button_h),
-        );
-        self.list.place(list_rect, t.row, t.margin);
-        self.pager.place(pager_rect, t);
-        self.pager.set(self.list.page, self.list.paging().pages());
+        self.picker.set_rows(rows, t);
     }
 
     /// Saves the choice and pops back to the Catalogs list.
@@ -1443,7 +1308,7 @@ impl CatalogFolderScreen {
 
     #[cfg(test)]
     fn row_rect(&self, i: usize) -> Rect {
-        self.list.row_rect(i)
+        self.picker.list.row_rect(i)
     }
 
     #[cfg(test)]
@@ -1471,40 +1336,19 @@ impl Screen for CatalogFolderScreen {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        self.top.draw(cx);
-        self.list.draw(cx);
-        if self.pager.visible() {
-            self.pager.draw(cx);
-        }
+        self.picker.draw(cx);
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
-        if self.top.on_gesture(&g) {
-            return Action::Pop;
+        match self.picker.on_gesture(&g, cx) {
+            ChecklistEvent::Back => Action::Pop,
+            ChecklistEvent::Tapped(i) => self.choose(i, cx),
+            ChecklistEvent::None => Action::None,
         }
-        if let Gesture::Swipe { dir, from, .. } = g
-            && self.list.rect().contains(from)
-            && let Some(page) = self.pager.on_swipe(dir)
-        {
-            self.list.page = page;
-            return Action::None;
-        }
-        if let Some(PagerEvent::Changed(page)) = self.pager.on_gesture(&g) {
-            self.list.page = page;
-            return Action::None;
-        }
-        if let Some(ListEvent::Tapped(i)) = self.list.on_gesture(&g) {
-            return self.choose(i, cx);
-        }
-        Action::None
     }
 
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
-        if let Some(page) = self.pager.on_key(key) {
-            self.list.page = page;
-            cx.redraw();
-        }
+        self.picker.on_key(key, cx);
         Action::None
     }
 

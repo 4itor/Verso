@@ -223,6 +223,12 @@ impl PopupMenu {
         self.pressed.filter(|_| self.press.is_down())
     }
 
+    /// What shows pressed or paged: the held item, the page, and the
+    /// choice segment picked.
+    pub fn visual_state(&self) -> (Option<usize>, usize, Option<usize>) {
+        (self.is_pressed(), self.page(), self.choice.as_ref().map(|c| c.control.selected))
+    }
+
     /// The area the menu covers, including its shadow.
     pub fn bounds(&self, theme: &Theme) -> Rect {
         self.rect.union(&self.rect.moved(theme.mm(1.0), theme.mm(1.0)))

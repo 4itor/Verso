@@ -29,9 +29,11 @@
 //! layout where the book allows it; the next full layout ends it, and any other
 //! command for that layout gets that full layout first. A prefetched page
 //! yields to a turn queued behind it (dropped; the reader asks again) and
-//! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Position` or `Panel` (a long-press's
-//! panel query) waiting behind the prefetches (see `schedule`); a `Position`
-//! drops the prefetches it overtook.
+//! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Hide`, `Position` or `Panel` (a
+//! long-press's panel query) waiting behind the prefetches, and to what
+//! answers about the shown page: `Select`, `Link`, `Image`, `Opening` and
+//! the start of a `Search` (see `schedule`). A `Position` drops the
+//! prefetches it overtook; the others leave them queued.
 //!
 //! This file holds `Worker`, `Command`, `Reply` and the command loop
 //! (`EngineLoop`, with `schedule` picking what runs next);
@@ -194,9 +196,8 @@ pub enum Command {
         part: usize,
         dark: bool,
         /// A neighbour drawn ahead of a turn. It yields to a turn queued
-        /// behind it (dropped, with `Reply::PrefetchDropped`) and to
-        /// `Close`, `Layout`, `Contrast` and `Position` (they go first;
-        /// a `Position` drops it).
+        /// behind it (dropped, with `Reply::PrefetchDropped`) and to the
+        /// commands `schedule` lets go first (a `Position` drops it).
         prefetch: bool,
     },
     /// Draws the following pages at this `Typography::contrast`, in the
@@ -277,7 +278,7 @@ pub enum Reply {
     Opened {
         generation: u64,
         metadata: Metadata,
-        toc: Vec<TocEntry>,
+        toc: Arc<[TocEntry]>,
         /// The publisher's; empty when the book has none.
         page_map: PageMap,
         pages: usize,
@@ -302,7 +303,7 @@ pub enum Reply {
     /// pages are worked out (empty if that failed).
     Contents {
         generation: u64,
-        toc: Vec<TocEntry>,
+        toc: Arc<[TocEntry]>,
     },
     /// Sent once per open, after the first page: the book's text length and
     /// the text offsets of chapter starts, by position.
@@ -424,7 +425,7 @@ impl Worker {
                     hidden_annotation: None,
                     checked_fingerprint: String::new(),
                     search: None,
-                    contents: Vec::new(),
+                    contents: Arc::default(),
                     contents_task: None,
                     text_map_owed: false,
                 }
@@ -560,8 +561,8 @@ struct EngineLoop {
     checked_fingerprint: String,
     search: Option<SearchTask>,
     /// The open book's contents: a PDF's page numbers don't change with its
-    /// view, so its relayouts reuse them.
-    contents: Vec<TocEntry>,
+    /// view, so its relayouts reuse them. Shared with the replies.
+    contents: Arc<[TocEntry]>,
     contents_task: Option<ContentsTask>,
     /// A layout overtook the open's contents task: its text map is still owed.
     text_map_owed: bool,
@@ -600,7 +601,7 @@ impl EngineLoop {
                     // The book closes: its partial layout was never saved,
                     // and a PDF relayout must not reuse its contents.
                     self.partial = None;
-                    self.contents.clear();
+                    self.contents = Arc::default();
                     self.annotations = Painted::default();
                     self.annotation_revision = 0;
                     self.checked_fingerprint.clear();
@@ -643,20 +644,20 @@ impl EngineLoop {
     fn step_contents(&mut self) -> bool {
         let (Some(task), Some(d)) = (&self.contents_task, self.doc.as_mut()) else { return false };
         let generation = task.generation;
-        let toc = match d.doc().resolve_toc(false, CONTENTS_SLICE).and_then(|done| match done {
+        let toc: Arc<[TocEntry]> = match d.doc().resolve_toc(false, CONTENTS_SLICE).and_then(|done| match done {
             true => d.doc().toc().map(Some),
             false => Ok(None),
         }) {
             Ok(None) => return true,
-            Ok(Some(toc)) => toc,
+            Ok(Some(toc)) => Arc::from(toc),
             Err(e) => {
                 log::warn!("contents: {e:#}");
-                Vec::new()
+                Arc::default()
             }
         };
         let task = self.contents_task.take().expect("stepped above");
         log::info!("contents after the first page: {:?} ({} entries)", task.started.elapsed(), toc.len());
-        self.contents = toc.clone();
+        self.contents = Arc::clone(&toc);
         self.out.send(Reply::Contents { generation, toc });
         if task.text_map {
             send_text_map(d, &self.out, generation, &self.contents, self.annotations.records());
@@ -1194,13 +1195,13 @@ impl EngineLoop {
             // A huge book's contents pages take seconds on the Kindle: past
             // a short wait they follow the first page (`step_contents`).
             if d.doc().resolve_toc(true, CONTENTS_BEFORE_PAGE)? {
-                self.contents = d.doc().toc()?;
+                self.contents = d.doc().toc()?.into();
             } else {
-                self.contents.clear();
+                self.contents = Arc::default();
                 contents_pending = true;
             }
         }
-        let toc = self.contents.clone();
+        let toc = Arc::clone(&self.contents);
         let toc_took = started.elapsed();
         log::info!("toc() {toc_took:?} ({} entries, pending {contents_pending})", toc.len());
         let started = Instant::now();
@@ -1292,12 +1293,12 @@ fn send_text_map(d: &mut Book, out: &Replies, generation: u64, contents: &[TocEn
 /// Picks what runs next, given the command taken off the queue (`pending`,
 /// then `rx`), or None: skips intermediate layouts, stale-polarity pages and
 /// page maps of an old layout; a prefetch yields to a newer turn (dropped,
-/// added to `dropped`) and to a `Close`, `Layout`, `Contrast` or
-/// `Position` right behind the queued prefetches (it goes first; a
+/// added to `dropped`) and to the first other command behind the queued
+/// prefetches when it is one of those matched below (it goes first; a
 /// `Position` drops the prefetches of this layout it overtook, as its page
-/// moves the reader elsewhere). Partial layout serves only previews: any
-/// other command about this layout first gets the full layout a closing
-/// preview would.
+/// moves the reader elsewhere, while the others leave them queued). Partial
+/// layout serves only previews: any other command about this layout first
+/// gets the full layout a closing preview would.
 fn schedule(
     c: Command,
     rx: &mpsc::Receiver<Command>,
@@ -1327,6 +1328,13 @@ fn schedule(
                     | Command::Hide { .. }
                     | Command::Position { .. }
                     | Command::Panel(_)
+                    // Answers about the shown page: they don't move the
+                    // reader, so the prefetches they overtake stay useful.
+                    | Command::Select { .. }
+                    | Command::Link(_)
+                    | Command::Image(_)
+                    | Command::Opening(_)
+                    | Command::Search { .. }
             )
         });
         if let Some(i) = yields_to {

@@ -50,19 +50,14 @@ pub struct TransferScreen {
     /// Try again, or Start again after a stop.
     again: Button,
     /// Shown when Done is tapped while an upload is still being received.
-    confirm_stop: Option<ConfirmStop>,
+    confirm_stop: Option<TwoButtonSheet>,
     /// Shown on Done after Verso's live data was edited (developer mode).
     restart_sheet: Option<RestartSheet>,
     /// The launcher can start Verso again (protocol 2). Otherwise the
     /// Restart sheet offers Exit, and the person opens Verso again.
     can_restart: bool,
-    /// Done was tapped: "Stopping…" is on screen, then the session closes.
-    closing: bool,
-    /// Restart (or Exit) was chosen on the Restart sheet: closing leaves
-    /// Verso without saving.
-    restarting: bool,
-    /// The Restart sheet was shown since Done was tapped.
-    restart_offered: bool,
+    /// How the screen is being left, if it is.
+    leaving: Leaving,
     /// The name this session advertises, from `Settings::hostname`.
     asked_hostname: String,
     /// The QR code and the link it holds.
@@ -74,52 +69,101 @@ fn stop_message(l10n: L10n) -> Cow<'static, str> {
     l10n.t("transfer-stop-message")
 }
 
-struct ConfirmStop {
-    sheet: Sheet,
-    text: Rect,
-    keep: Button,
-    stop: Button,
+/// How the screen is being left. Done was tapped once the screen leaves
+/// `Serving`; the cases past it name what was chosen on the way out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaving {
+    /// Still serving; Done has not been accepted yet.
+    Serving,
+    /// Done was tapped: "Stopping…" is on screen, then the session closes.
+    /// The Restart sheet has not been offered on this way out yet.
+    Stopping,
+    /// Stopping, after the Restart sheet was offered and declined
+    /// ([`RestartChoice::Later`]): it is not offered again before closing.
+    StoppingRestartOffered,
+    /// Restart (or Exit) was chosen on the Restart sheet: closing leaves
+    /// Verso without saving.
+    Restarting,
 }
 
-impl ConfirmStop {
-    fn new(t: &Theme, screen: Rect, l10n: L10n) -> Self {
-        let sheet = Sheet::open(l10n.t("transfer-stop-title"), t.mm(58.0).min(screen.h - t.top_bar), screen, t);
+impl Leaving {
+    fn is_closing(self) -> bool {
+        !matches!(self, Leaving::Serving)
+    }
+
+    fn is_restarting(self) -> bool {
+        matches!(self, Leaving::Restarting)
+    }
+
+    fn label_key(self) -> &'static str {
+        if self.is_restarting() { "transfer-restarting" } else { "transfer-stopping" }
+    }
+}
+
+/// A sheet with a message and two buttons at its foot: the left one
+/// (`Secondary`) and the right one (`Primary`). Closing the sheet counts
+/// as the left button.
+struct TwoButtonSheet {
+    sheet: Sheet,
+    text: Rect,
+    left: Button,
+    right: Button,
+}
+
+impl TwoButtonSheet {
+    fn new(
+        t: &Theme,
+        screen: Rect,
+        l10n: L10n,
+        title: &str,
+        height_mm: f32,
+        left_label: &str,
+        right_label: &str,
+    ) -> Self {
+        let sheet = Sheet::open(l10n.t(title), t.mm(height_mm).min(screen.h - t.top_bar), screen, t);
         let c = sheet.content(t);
         let buttons_y = c.bottom() - t.margin - t.button_h;
         let text = Rect { h: buttons_y - c.y - t.mm(3.0), ..c };
         let w = (c.w - t.mm(3.0)) / 2;
-        let mut keep = Button::new(l10n.t("transfer-keep-waiting"), ButtonKind::Secondary);
-        keep.place(Rect::new(c.x, buttons_y, w, t.button_h), t);
-        let mut stop = Button::new(l10n.t("transfer-stop-button"), ButtonKind::Primary);
-        stop.place(Rect::new(c.right() - w, buttons_y, w, t.button_h), t);
-        Self { sheet, text, keep, stop }
+        let mut left = Button::new(l10n.t(left_label), ButtonKind::Secondary);
+        left.place(Rect::new(c.x, buttons_y, w, t.button_h), t);
+        let mut right = Button::new(l10n.t(right_label), ButtonKind::Primary);
+        right.place(Rect::new(c.right() - w, buttons_y, w, t.button_h), t);
+        Self { sheet, text, left, right }
     }
 
-    fn draw(&self, cx: &mut DrawCx) {
+    /// The confirm-stop sheet: Done tapped while an upload is received.
+    fn confirm_stop(t: &Theme, screen: Rect, l10n: L10n) -> Self {
+        Self::new(t, screen, l10n, "transfer-stop-title", 58.0, "transfer-keep-waiting", "transfer-stop-button")
+    }
+
+    fn draw(&self, cx: &mut DrawCx, message: &str) {
         self.sheet.draw(cx);
-        let msg = stop_message(cx.l10n);
-        let height = cx.text.measure(&msg, cx.theme.body, Some(self.text.w as f32)).1.ceil() as i32;
-        cx.paragraph(&msg, cx.theme.body, Rect { h: height.min(self.text.h), ..self.text }, HAlign::Left);
-        self.keep.draw(cx);
-        self.stop.draw(cx);
+        let height = cx.text.measure(message, cx.theme.body, Some(self.text.w as f32)).1.ceil() as i32;
+        cx.paragraph(message, cx.theme.body, Rect { h: height.min(self.text.h), ..self.text }, HAlign::Left);
+        self.left.draw(cx);
+        self.right.draw(cx);
     }
 
-    /// `Some(true)` to stop and cancel the upload, `Some(false)` to keep waiting.
+    /// What shows pressed: the close and the two buttons.
+    fn visual_state(&self) -> [bool; 3] {
+        [self.sheet.is_pressed(), self.left.is_pressed(), self.right.is_pressed()]
+    }
+
+    /// `Some(true)` for the right button, `Some(false)` for the left one
+    /// or closing the sheet.
     fn on_gesture(&mut self, g: &Gesture) -> Option<bool> {
-        if self.sheet.on_gesture(g) || self.keep.on_gesture(g) {
+        if self.sheet.on_gesture(g) || self.left.on_gesture(g) {
             return Some(false);
         }
-        self.stop.on_gesture(g).then_some(true)
+        self.right.on_gesture(g).then_some(true)
     }
 }
 
 /// "Restart Verso to apply changes": Done after a developer wrote into
 /// Verso's live data, which Verso holds in memory and saves over on exit.
 struct RestartSheet {
-    sheet: Sheet,
-    text: Rect,
-    later: Button,
-    restart: Button,
+    sheet: TwoButtonSheet,
     can_restart: bool,
 }
 
@@ -133,19 +177,16 @@ enum RestartChoice {
 
 impl RestartSheet {
     fn new(t: &Theme, screen: Rect, can_restart: bool, l10n: L10n) -> Self {
-        let sheet = Sheet::open(l10n.t("transfer-restart-title"), t.mm(52.0).min(screen.h - t.top_bar), screen, t);
-        let c = sheet.content(t);
-        let buttons_y = c.bottom() - t.margin - t.button_h;
-        let text = Rect { h: buttons_y - c.y - t.mm(3.0), ..c };
-        let w = (c.w - t.mm(3.0)) / 2;
-        let mut later = Button::new(l10n.t("update-later"), ButtonKind::Secondary);
-        later.place(Rect::new(c.x, buttons_y, w, t.button_h), t);
-        let mut restart = Button::new(
-            l10n.t(if can_restart { "transfer-restart-button" } else { "transfer-exit-button" }),
-            ButtonKind::Primary,
+        let sheet = TwoButtonSheet::new(
+            t,
+            screen,
+            l10n,
+            "transfer-restart-title",
+            52.0,
+            "update-later",
+            if can_restart { "transfer-restart-button" } else { "transfer-exit-button" },
         );
-        restart.place(Rect::new(c.right() - w, buttons_y, w, t.button_h), t);
-        Self { sheet, text, later, restart, can_restart }
+        Self { sheet, can_restart }
     }
 
     fn message(&self, l10n: L10n) -> Cow<'static, str> {
@@ -153,22 +194,25 @@ impl RestartSheet {
     }
 
     fn draw(&self, cx: &mut DrawCx) {
-        self.sheet.draw(cx);
         let message = self.message(cx.l10n);
-        let height = cx.text.measure(&message, cx.theme.body, Some(self.text.w as f32)).1.ceil() as i32;
-        cx.paragraph(&message, cx.theme.body, Rect { h: height.min(self.text.h), ..self.text }, HAlign::Left);
-        self.later.draw(cx);
-        self.restart.draw(cx);
+        self.sheet.draw(cx, &message);
+    }
+
+    /// What shows pressed: the close, later and restart buttons.
+    fn visual_state(&self) -> [bool; 3] {
+        self.sheet.visual_state()
     }
 
     fn on_gesture(&mut self, g: &Gesture) -> Option<RestartChoice> {
-        if self.sheet.on_gesture(g) {
+        // The sheet's left side is Later; closing it dismisses instead,
+        // which the shared sheet reports as the left button.
+        if self.sheet.sheet.on_gesture(g) {
             return Some(RestartChoice::Dismiss);
         }
-        if self.later.on_gesture(g) {
+        if self.sheet.left.on_gesture(g) {
             return Some(RestartChoice::Later);
         }
-        self.restart.on_gesture(g).then_some(RestartChoice::Restart)
+        self.sheet.right.on_gesture(g).then_some(RestartChoice::Restart)
     }
 }
 
@@ -250,9 +294,7 @@ impl TransferScreen {
             confirm_stop: None,
             restart_sheet: None,
             can_restart: launcher::protocol() >= 2,
-            closing: false,
-            restarting: false,
-            restart_offered: false,
+            leaving: Leaving::Serving,
             asked_hostname: settings.hostname,
             qr: None,
         };
@@ -269,7 +311,7 @@ impl TransferScreen {
     fn finish(&mut self) {
         self.session.close();
         self.cover_pause = None;
-        if self.restarting {
+        if self.leaving.is_restarting() {
             return;
         }
         if self.session.library_changed() {
@@ -286,9 +328,12 @@ impl TransferScreen {
     }
 
     fn begin_closing(&mut self) {
-        self.closing = true;
-        self.done.label =
-            self.l10n.t(if self.restarting { "transfer-restarting" } else { "transfer-stopping" }).into_owned();
+        // The choice on the Restart sheet, if any, was recorded in
+        // `leaving` before this is called; Serving becomes Stopping.
+        if self.leaving == Leaving::Serving {
+            self.leaving = Leaving::Stopping;
+        }
+        self.done.label = self.l10n.t(self.leaving.label_key()).into_owned();
         self.done.enabled = false;
     }
 
@@ -296,7 +341,6 @@ impl TransferScreen {
     /// when Verso's live data was edited.
     fn leave(&mut self, cx: &mut EventCx) {
         if self.store.live_data_edited() {
-            self.restart_offered = true;
             self.restart_sheet = Some(RestartSheet::new(cx.theme, self.screen, self.can_restart, cx.l10n));
         } else {
             self.begin_closing();
@@ -572,7 +616,7 @@ impl Screen for TransferScreen {
         self.draw_activity(cx);
         self.done.draw(cx);
         if let Some(sheet) = &self.confirm_stop {
-            sheet.draw(cx);
+            sheet.draw(cx, &stop_message(cx.l10n));
         }
         if let Some(sheet) = &self.restart_sheet {
             sheet.draw(cx);
@@ -580,54 +624,15 @@ impl Screen for TransferScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        if self.closing {
-            return Action::None;
+        let before = self.visual_state();
+        let closing = self.leaving.is_closing();
+        let action = self.gesture(g, cx);
+        if !closing
+            && (!matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before)
+        {
+            cx.redraw();
         }
-        cx.redraw();
-        if let Some(sheet) = &mut self.restart_sheet {
-            match sheet.on_gesture(&g) {
-                Some(RestartChoice::Dismiss) => self.restart_sheet = None,
-                Some(RestartChoice::Later) => {
-                    self.restart_sheet = None;
-                    cx.toast(cx.l10n.t("transfer-later-toast"), None);
-                    self.begin_closing();
-                }
-                Some(RestartChoice::Restart) => {
-                    self.restart_sheet = None;
-                    self.restarting = true;
-                    self.begin_closing();
-                }
-                None => {}
-            }
-            return Action::None;
-        }
-        if let Some(sheet) = &mut self.confirm_stop {
-            match sheet.on_gesture(&g) {
-                Some(true) => {
-                    self.confirm_stop = None;
-                    self.leave(cx);
-                }
-                Some(false) => self.confirm_stop = None,
-                None => {}
-            }
-            return Action::None;
-        }
-        if self.top.on_gesture(&g) || self.done.on_gesture(&g) {
-            if self.session.receiving() {
-                self.confirm_stop = Some(ConfirmStop::new(cx.theme, self.screen, cx.l10n));
-            } else {
-                self.leave(cx);
-            }
-            return Action::None;
-        }
-        if self.has_again() && self.again.on_gesture(&g) {
-            match self.snapshot.phase {
-                Phase::NoNetwork => self.session.retry(),
-                _ => self.session.restart(),
-            }
-            self.refresh();
-        }
-        Action::None
+        action
     }
 
     fn on_background(&mut self, cx: &mut EventCx) {
@@ -639,7 +644,7 @@ impl Screen for TransferScreen {
 
     /// The idle stop, IDLE after the last request.
     fn deadline(&self) -> Option<Instant> {
-        if self.closing { None } else { self.session.idle_deadline() }
+        if self.leaving.is_closing() { None } else { self.session.idle_deadline() }
     }
 
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
@@ -676,13 +681,12 @@ impl Screen for TransferScreen {
     }
 
     fn has_pending_work(&self) -> bool {
-        self.closing
+        self.leaving.is_closing()
     }
 
     /// The server is already stopped; the screen shows that and offers Done again.
     fn exit_refused(&mut self) {
-        self.closing = false;
-        self.restarting = false;
+        self.leaving = Leaving::Serving;
         self.done.label = self.l10n.t("action-done").into_owned();
         self.done.enabled = true;
     }
@@ -695,22 +699,86 @@ impl Screen for TransferScreen {
         // A Files tab delete notes its live-data edit only once it ends,
         // which can be as the session closes, after Done looked.
         self.session.close();
-        if !self.restarting && !self.restart_offered && self.store.live_data_edited() {
+        if self.leaving == Leaving::Stopping && self.store.live_data_edited() {
             self.exit_refused();
-            self.restart_offered = true;
             self.restart_sheet = Some(RestartSheet::new(cx.theme, self.screen, self.can_restart, cx.l10n));
             self.refresh();
             cx.redraw();
             return Action::None;
         }
         self.finish();
-        if !self.restarting {
+        if !self.leaving.is_restarting() {
             return Action::Pop;
         }
         self.store.freeze();
         let code = if self.can_restart { EXIT_RESTART } else { 0 };
         log::info!("Wi-Fi transfer: leaving to apply edits to Verso's data (exit code {code})");
         Action::ExitWith(code)
+    }
+}
+
+impl TransferScreen {
+    /// What shows pressed: the open sheet, the back arrow, Done and Try
+    /// again.
+    fn visual_state(&self) -> (Option<[bool; 3]>, Option<[bool; 3]>, bool, bool, bool) {
+        (
+            self.restart_sheet.as_ref().map(|s| s.visual_state()),
+            self.confirm_stop.as_ref().map(|s| s.visual_state()),
+            self.top.is_pressed(),
+            self.done.is_pressed(),
+            self.again.is_pressed(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        if self.leaving.is_closing() {
+            return Action::None;
+        }
+        if let Some(sheet) = &mut self.restart_sheet {
+            match sheet.on_gesture(&g) {
+                Some(RestartChoice::Dismiss) => self.restart_sheet = None,
+                Some(RestartChoice::Later) => {
+                    self.restart_sheet = None;
+                    cx.toast(cx.l10n.t("transfer-later-toast"), None);
+                    self.leaving = Leaving::StoppingRestartOffered;
+                    self.begin_closing();
+                }
+                Some(RestartChoice::Restart) => {
+                    self.restart_sheet = None;
+                    self.leaving = Leaving::Restarting;
+                    self.begin_closing();
+                }
+                None => {}
+            }
+            return Action::None;
+        }
+        if let Some(sheet) = &mut self.confirm_stop {
+            match sheet.on_gesture(&g) {
+                Some(true) => {
+                    self.confirm_stop = None;
+                    self.leave(cx);
+                }
+                Some(false) => self.confirm_stop = None,
+                None => {}
+            }
+            return Action::None;
+        }
+        if self.top.on_gesture(&g) || self.done.on_gesture(&g) {
+            if self.session.receiving() {
+                self.confirm_stop = Some(TwoButtonSheet::confirm_stop(cx.theme, self.screen, cx.l10n));
+            } else {
+                self.leave(cx);
+            }
+            return Action::None;
+        }
+        if self.has_again() && self.again.on_gesture(&g) {
+            match self.snapshot.phase {
+                Phase::NoNetwork => self.session.retry(),
+                _ => self.session.restart(),
+            }
+            self.refresh();
+        }
+        Action::None
     }
 }
 
@@ -723,17 +791,21 @@ pub(super) fn fit_samples(
     l10n: L10n,
 ) -> Vec<crate::ui::fit::Parts> {
     use crate::ui::fit::{Parts, text_h};
-    let stop = ConfirmStop::new(t, screen, l10n);
+    let stop = TwoButtonSheet::confirm_stop(t, screen, l10n);
     let mut samples = vec![
-        Parts::new("ConfirmStop", stop.sheet.rect(), [stop.keep.rect(), stop.stop.rect()])
+        Parts::new("ConfirmStop", stop.sheet.rect(), [stop.left.rect(), stop.right.rect()])
             .body(stop.text, text_h(text, &stop_message(l10n), t.body, stop.text.w)),
     ];
     for can_restart in [true, false] {
         let restart = RestartSheet::new(t, screen, can_restart, l10n);
-        let needed = text_h(text, &restart.message(l10n), t.body, restart.text.w);
+        let needed = text_h(text, &restart.message(l10n), t.body, restart.sheet.text.w);
         samples.push(
-            Parts::new("RestartSheet", restart.sheet.rect(), [restart.later.rect(), restart.restart.rect()])
-                .body(restart.text, needed),
+            Parts::new(
+                "RestartSheet",
+                restart.sheet.sheet.rect(),
+                [restart.sheet.left.rect(), restart.sheet.right.rect()],
+            )
+            .body(restart.sheet.text, needed),
         );
     }
     samples
@@ -838,21 +910,21 @@ mod tests {
         let done_pt = screen.done.rect().center();
         tap(&mut screen, done_pt, &mut cx);
         assert!(screen.confirm_stop.is_some());
-        assert!(!screen.closing);
+        assert_eq!(screen.leaving, Leaving::Serving);
         assert!(part.exists());
 
         // Keep waiting dismisses the sheet and leaves the upload running.
-        let keep_pt = screen.confirm_stop.as_ref().unwrap().keep.rect().center();
+        let keep_pt = screen.confirm_stop.as_ref().unwrap().left.rect().center();
         tap(&mut screen, keep_pt, &mut cx);
         assert!(screen.confirm_stop.is_none());
-        assert!(!screen.closing);
+        assert_eq!(screen.leaving, Leaving::Serving);
         assert!(screen.session.receiving());
 
         // Done → Stop cancels the upload, deletes its part file, and pops.
         tap(&mut screen, done_pt, &mut cx);
-        let stop_pt = screen.confirm_stop.as_ref().unwrap().stop.rect().center();
+        let stop_pt = screen.confirm_stop.as_ref().unwrap().right.rect().center();
         tap(&mut screen, stop_pt, &mut cx);
-        assert!(screen.closing);
+        assert_eq!(screen.leaving, Leaving::Stopping);
         assert!(matches!(screen.run_pending_work(&mut cx), Action::Pop));
         assert!(!part.exists(), "confirmed stop deletes the part file");
         assert!(!books_dir.join("Stalled.epub").exists());
@@ -929,7 +1001,7 @@ mod tests {
         let (_dir, _store, mut plain) = idle_screen(false, true);
         let done = plain.done.rect().center();
         tap(&mut plain, done, &mut cx);
-        assert!(plain.restart_sheet.is_none() && plain.closing);
+        assert!(plain.restart_sheet.is_none() && plain.leaving == Leaving::Stopping);
         assert!(matches!(plain.run_pending_work(&mut cx), Action::Pop));
 
         // With edits: the sheet; closing it goes back to the screen.
@@ -937,15 +1009,15 @@ mod tests {
         assert!(store.live_data_edited());
         tap(&mut screen, done, &mut cx);
         let sheet = screen.restart_sheet.as_ref().expect("the Restart sheet");
-        assert_eq!(sheet.restart.label, "Restart");
+        assert_eq!(sheet.sheet.right.label, "Restart");
         tap(&mut screen, Point::new(bounds.w / 2, 40), &mut cx);
-        assert!(screen.restart_sheet.is_none() && !screen.closing, "dismissed");
+        assert!(screen.restart_sheet.is_none() && screen.leaving == Leaving::Serving, "dismissed");
 
         // Restart: nothing more is saved, and the launcher starts Verso again.
         tap(&mut screen, done, &mut cx);
-        let restart = screen.restart_sheet.as_ref().unwrap().restart.rect().center();
+        let restart = screen.restart_sheet.as_ref().unwrap().sheet.right.rect().center();
         tap(&mut screen, restart, &mut cx);
-        assert!(screen.closing && screen.restarting);
+        assert_eq!(screen.leaving, Leaving::Restarting);
         assert_eq!(screen.done.label, "Restarting…");
         assert!(matches!(screen.run_pending_work(&mut cx), Action::ExitWith(EXIT_RESTART)));
         let settings = dir.path().join("data/settings.json");
@@ -962,28 +1034,28 @@ mod tests {
         // still gets the sheet, and Restart still leaves without saving.
         let (_dir, store, mut late) = idle_screen(false, true);
         tap(&mut late, done, &mut cx);
-        assert!(late.closing && late.restart_sheet.is_none());
+        assert!(late.leaving == Leaving::Stopping && late.restart_sheet.is_none());
         store.note_live_data_edit();
         assert!(matches!(late.run_pending_work(&mut cx), Action::None));
-        assert!(!late.closing);
-        let restart = late.restart_sheet.as_ref().expect("the Restart sheet").restart.rect().center();
+        assert_eq!(late.leaving, Leaving::Serving);
+        let restart = late.restart_sheet.as_ref().expect("the Restart sheet").sheet.right.rect().center();
         tap(&mut late, restart, &mut cx);
         assert!(matches!(late.run_pending_work(&mut cx), Action::ExitWith(EXIT_RESTART)));
 
         // Under an older launcher: Exit, with code 0.
         let (_dir, _store, mut old) = idle_screen(true, false);
         tap(&mut old, done, &mut cx);
-        assert_eq!(old.restart_sheet.as_ref().unwrap().restart.label, "Exit");
-        let exit = old.restart_sheet.as_ref().unwrap().restart.rect().center();
+        assert_eq!(old.restart_sheet.as_ref().unwrap().sheet.right.label, "Exit");
+        let exit = old.restart_sheet.as_ref().unwrap().sheet.right.rect().center();
         tap(&mut old, exit, &mut cx);
         assert!(matches!(old.run_pending_work(&mut cx), Action::ExitWith(0)));
 
         // Later: closes as usual, with a warning, and saves still happen.
         let (dir, store, mut later) = idle_screen(true, true);
         tap(&mut later, done, &mut cx);
-        let button = later.restart_sheet.as_ref().unwrap().later.rect().center();
+        let button = later.restart_sheet.as_ref().unwrap().sheet.left.rect().center();
         tap(&mut later, button, &mut cx);
-        assert!(later.closing && !later.restarting);
+        assert_eq!(later.leaving, Leaving::StoppingRestartOffered);
         assert!(matches!(later.run_pending_work(&mut cx), Action::Pop));
         assert!(cx.toast.is_some(), "Later warns");
         store.save_settings(&store.settings()).unwrap();

@@ -115,7 +115,22 @@ impl Screen for UsbPrompt {
         self.stay.draw(cx);
     }
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+}
+
+impl UsbPrompt {
+    /// What shows pressed: the sheet's close button and both choices.
+    fn visual_state(&self) -> (bool, bool, bool) {
+        (self.sheet.is_pressed(), self.exit.is_pressed(), self.stay.is_pressed())
+    }
+
+    fn gesture(&mut self, g: Gesture, _cx: &mut EventCx) -> Action {
         if self.exit.on_gesture(&g) {
             Action::Exit
         } else if self.stay.on_gesture(&g) || self.sheet.on_gesture(&g) {

@@ -155,9 +155,15 @@ impl Lookup {
             self.start_editing();
             return None;
         }
-        if self.on_dictionary() && self.switcher.on_gesture(g) {
-            self.open_picker(t);
-            return None;
+        if self.on_dictionary() {
+            match self.switcher.on_gesture_or_hold(g) {
+                Some(PressEvent::LongPress) => return Some(self.manage_event()),
+                Some(_) => {
+                    self.open_picker(t);
+                    return None;
+                }
+                None => {}
+            }
         }
         if self.other_matches.on_gesture(g) {
             self.choose_match();

@@ -85,15 +85,27 @@ cmd_publish() {
     [ -f "$out/latest.json" ] || die "downloaded draft has no latest.json"
     echo "==> signing and verifying $version"
     scripts/sign-release.sh "$version"
-    echo "==> uploading signatures and publishing $tag"
-    local sigs=("$out/latest.json.minisig") tmp
+    echo "==> uploading signatures and the zips that now carry them, and publishing $tag"
+    # The signatures first, in one call, then the zips (sign-release.sh
+    # appended the signature to each). With the signatures up, a failed zip
+    # upload leaves a draft whose zips lack the embed, so the retry's
+    # sign-release.sh re-signs and embeds cleanly: signatures never have to
+    # repeat byte for byte. (A zip upload that fails after --clobber removed
+    # the old asset leaves the draft without that zip, and a signature upload
+    # that fails after it removed the old one, over a zip that already holds
+    # an embed, leaves a zip without its signature: re-run the release
+    # workflow.)
+    local sigs=("$out/latest.json.minisig") zips=("$out/verso-$version.zip") tmp
     if [ -d "$out/kobo" ]; then
         tmp="$(mktemp -d)"
+        # Expanded now: $tmp is local, and gone by the time EXIT runs.
+        trap "rm -rf -- $(printf %q "$tmp")" EXIT
         cp "$out/kobo/latest.json.minisig" "$tmp/kobo-latest.json.minisig"
         sigs+=("$tmp/kobo-latest.json.minisig")
+        zips+=("$out/kobo/verso-$version-kobo.zip")
     fi
     gh release upload "$tag" "${sigs[@]}" --clobber
-    [ -z "${tmp:-}" ] || rm -rf "$tmp"
+    gh release upload "$tag" "${zips[@]}" --clobber
     gh release edit "$tag" --draft=false "${CHANNEL[@]}"
     echo "==> published $tag: $(gh release view "$tag" --json url -q .url)"
     [ "$pre" = 1 ] || watch_mirror "$tag"
@@ -119,6 +131,7 @@ cmd_publish_local() {
         for d in "${dirs[@]}"; do
             local platform=()
             [ "$d" = "$out/kobo" ] && platform=(--kobo)
+            target/release/verso-release embed-signature --release "$d" "${platform[@]}"
             target/release/verso-release verify --release "$d" "${platform[@]}"
         done
     fi

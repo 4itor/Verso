@@ -65,6 +65,9 @@ impl Opened {
             .iter()
             .position(|(other_id, other)| *other < at || (*other == at && other_id.as_str() < id))
             .unwrap_or(self.books.len());
+        if old.is_none() && place >= MAX_OPENED {
+            return false;
+        }
         let changed = old != Some(place) || entry.is_none();
         self.books.insert(place, (id.to_owned(), at));
         self.books.truncate(MAX_OPENED);
@@ -445,6 +448,7 @@ mod tests {
         assert_eq!(full.books.len(), MAX_OPENED);
         assert_eq!(full.leader(), Some("1004"));
         assert!(full.record("new", 5000));
+        assert!(!full.record("older", 1), "entry past the 1,000-book cap changes nothing");
         assert_eq!((full.books.len(), full.leader()), (MAX_OPENED, Some("new")));
         let mut invalid = full.clone();
         invalid.books.push(("new".into(), 1));

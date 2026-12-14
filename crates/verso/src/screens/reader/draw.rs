@@ -17,27 +17,7 @@ impl Reader {
             let layout = &self.settings.page_layout;
             if layout.top.on || layout.bottom.on || layout.progress != crate::page_layout::ProgressLine::Off {
                 let started = Instant::now();
-                if layout.chapter_marks && self.bars.ticks.is_none() {
-                    let ticks = bar_data(
-                        &self.toc,
-                        &self.metadata,
-                        &self.page_map,
-                        Some(page),
-                        self.target,
-                        self.pages,
-                        &self.bars,
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                        cx.l10n,
-                    )
-                    .chapter_starts();
-                    self.bars.ticks = Some(ticks);
-                }
-                let data = bar_data(
+                let mut data = bar_data(
                     &self.toc,
                     &self.metadata,
                     &self.page_map,
@@ -45,10 +25,18 @@ impl Reader {
                     self.target,
                     self.pages,
                     &self.bars,
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
+                    stable_pages(&self.bars, self.settings.page_chars(), self.pdf.is_some()),
                     cx.l10n,
                 );
+                let mut ticks = None;
+                if layout.chapter_marks && self.bars.ticks.is_none() {
+                    ticks = Some(data.chapter_starts());
+                    data.ticks = ticks.as_deref();
+                }
                 bars::draw(cx, layout, &geometry, &data, self.is_rtl());
+                if let Some(ticks) = ticks {
+                    self.bars.ticks = Some(ticks);
+                }
                 log::debug!("bars drawn in {} us", started.elapsed().as_micros());
             }
         } else if let Some(error) = &self.error {

@@ -67,6 +67,66 @@ fn highlights_export_one_book_and_zip_in_saved_order() {
     assert_eq!(env.req("GET", &format!("/api/highlights/{id2}"), b"").0, 404, "no highlights");
     assert_eq!(env.req("GET", &format!("/api/highlights/{id3}"), b"").0, 404, "deleted books aren't listed");
 
+    // A book whose annotation_id differs from its library id: replacing a
+    // file at the same path with different content keeps the old
+    // annotation_id while assigning a new library id.
+    let (_, b_split) = env.upload(&env.library_dir, "Split.epub", &epub_bytes("Old", "Nobody", &[]));
+    let old_split_id = b_split["id"].as_str().unwrap().to_owned();
+    let old_split_ann = annotation_id(&old_split_id);
+    let mut replacement = env.worker.current().books.iter().find(|b| b.id == old_split_id).unwrap().clone();
+    replacement.legacy_id = "new-split-legacy-id".into();
+    replacement.fingerprint = "different-fingerprint".into();
+    replacement.metadata.identifier = "different-identifier".into();
+    replacement.metadata.title = "Alpha".into();
+    replacement.metadata.authors = "Author A".into();
+    env.worker.apply_sync(vec![PathChange::Add(Box::new(replacement))]);
+    let split_book =
+        env.worker.current().books.iter().find(|b| b.path == env.library_dir.join("Split.epub")).unwrap().clone();
+    assert_ne!(split_book.id, split_book.annotation_id, "library id and annotation id differ");
+    assert_eq!(split_book.annotation_id, old_split_ann);
+    add(&split_book.annotation_id, &[("s", "Under another annotation id")]);
+
+    // An unavailable book with highlights (file removed on disk, rescanned):
+    // stays in the index as an unavailable tombstone, left out of /api/highlights.
+    let (_, b_unavail) = env.upload(&env.library_dir, "Unavail.epub", &epub_bytes("Unavail", "Ghost", &[]));
+    let unavail_id = b_unavail["id"].as_str().unwrap().to_owned();
+    let unavail_ann = annotation_id(&unavail_id);
+    add(&unavail_ann, &[("u", "From an unavailable book")]);
+    std::fs::remove_file(env.library_dir.join("Unavail.epub")).unwrap();
+    env.worker.rescan();
+    let started = Instant::now();
+    loop {
+        if env.worker.current().books.iter().any(|b| b.id == unavail_id && !b.available) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "rescan didn't mark book unavailable");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // GET /api/highlights: JSON list of every available book's highlights in
+    // title order, keyed by library id (even when annotation_id differs),
+    // records equal to /preview, omitting deleted and unavailable books.
+    let (status, head, body) = env.req("GET", "/api/highlights", b"");
+    assert_eq!(status, 200);
+    assert!(head.contains("Content-Type: application/json"), "{head}");
+    assert!(!head.contains("Content-Disposition"), "JSON response is not an attachment: {head}");
+    let all: Value = serde_json::from_slice(&body).unwrap();
+    let all_books = all["books"].as_array().unwrap();
+    assert_eq!(all_books.len(), 2, "only available books with highlights: {all}");
+    assert_eq!(all_books[0]["id"], split_book.id, "listed under library id, not annotation id");
+    assert_eq!(all_books[0]["title"], "Alpha");
+    assert_eq!(all_books[0]["author"], "Author A");
+    assert_eq!(all_books[0]["filename"], "Split.epub");
+    assert_eq!(all_books[0]["records"][0]["quotation"], "Under another annotation id");
+    assert_eq!(all_books[1]["id"], id1);
+    assert_eq!(all_books[1]["title"], "Война и мир");
+    assert_eq!(all_books[1]["author"], "Лев Толстой");
+    assert_eq!(all_books[1]["filename"], "Marked.epub");
+    assert_eq!(all_books[1]["records"], preview["records"]);
+
+    // Remove the synthetic split book before checking the single-entry zip below.
+    env.worker.apply_sync(vec![PathChange::Remove(env.library_dir.join("Split.epub"))]);
+
     let (status, head, body) = env.req("GET", "/api/highlights.zip", b"");
     assert_eq!(status, 200);
     assert!(head.contains("verso-highlights.zip"));
@@ -96,12 +156,17 @@ fn highlights_export_one_book_and_zip_in_saved_order() {
     // A stopping server ends the build between books, leaving no scratch file.
     let books = Books::new(env.store.clone(), env.worker.clone(), env.activity.clone());
     assert_eq!(books.highlights_zip(&crate::transfer::http::Stop::stopped()).status, 503);
+    assert_eq!(books.highlights_all(&crate::transfer::http::Stop::stopped()).status, 503);
     assert_eq!(scratch(), 0);
     env.free_bytes.store(FREE_SPACE_RESERVE - 1, Ordering::SeqCst);
     assert_eq!(env.req("GET", "/api/highlights.zip", b"").0, 507);
+    assert_eq!(env.req("GET", "/api/highlights", b"").0, 507);
     env.free_bytes.store(500 * 1024 * 1024, Ordering::SeqCst);
     assert_eq!(env.json("DELETE", &format!("/api/books/{id1}"), b"").0, 200);
     assert_eq!(env.req("GET", "/api/highlights.zip", b"").0, 404, "nothing to zip");
+    let (status, empty_all) = env.json("GET", "/api/highlights", b"");
+    assert_eq!(status, 200);
+    assert_eq!(empty_all["books"], json!([]));
     assert_eq!(scratch(), 0);
     // One a crash left is swept as the server starts.
     std::fs::write(env.store.root().join(".verso-scratch-1-0.tmp"), b"x").unwrap();

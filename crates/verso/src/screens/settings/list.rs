@@ -184,16 +184,21 @@ impl Screen for SettingsList {
         cx.battery(Rect { w: self.search.rect().x - t.mm(1.0) - bar.x, ..bar });
         // Read before the summaries: a change between the two only costs
         // another look on the next wake.
-        self.inputs_seen = Some(self.inputs());
-        self.shown = self.current();
-        let per = self.per_column();
-        let (summaries, dot) = &self.shown;
-        for (c, list) in self.columns.iter_mut().enumerate() {
-            for (k, row) in list.rows.iter_mut().enumerate() {
-                let i = c * per + k;
-                row.sub = Some(summaries[i].clone());
-                row.dot = *dot && PageId::CATEGORIES[i] == PageId::Updates;
+        let inputs = self.inputs();
+        if self.inputs_seen != Some(inputs) {
+            self.inputs_seen = Some(inputs);
+            self.shown = self.current();
+            let per = self.per_column();
+            let (summaries, dot) = &self.shown;
+            for (c, list) in self.columns.iter_mut().enumerate() {
+                for (k, row) in list.rows.iter_mut().enumerate() {
+                    let i = c * per + k;
+                    row.sub = Some(summaries[i].clone());
+                    row.dot = *dot && PageId::CATEGORIES[i] == PageId::Updates;
+                }
             }
+        }
+        for list in &self.columns {
             list.draw(cx);
         }
     }

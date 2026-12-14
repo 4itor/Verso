@@ -1,5 +1,6 @@
 //! A simulator without a window, for screenshots: plays scripted touches,
-//! saves the screen as a PNG after every update, then quits.
+//! saves the screen as a PNG after every update, then quits (`--hold`:
+//! runs on until stopped, waking only for background work).
 //! The device follows the simulator's `--device` preset and its overrides
 //! (sim_device.rs): a color preset saves RGB PNGs, through the Kaleido 3
 //! preview with VERSO_SIM_KALEIDO=1. The battery follows VERSO_SIM_BATTERY.
@@ -44,6 +45,8 @@ pub struct Headless {
     barrier_since: Instant,
     /// Until when the next event waits for background work.
     settle_at: Option<Instant>,
+    /// `--hold`: after the script, wait for background work instead of quitting.
+    hold: bool,
 }
 
 /// How long `--settle` (and `--sleep`, which settles first) lets
@@ -67,6 +70,7 @@ impl Headless {
         let mut t = Instant::now();
         let mut events = VecDeque::new();
         let mut settles = Vec::new();
+        let mut hold = false;
         events.push_back(None); // Wait for initial library discovery before playing touches.
         let touch = |events: &mut VecDeque<_>, phase, pos, at: Instant| {
             events.push_back(Some(Event::Touch(Touch { id: 0, phase, pos, time: at })))
@@ -95,6 +99,7 @@ impl Headless {
                 }
                 ScriptStep::Press(p) => touch(&mut events, TouchPhase::Down, p, t),
                 ScriptStep::Settle => settles.push(events.len()),
+                ScriptStep::Hold => hold = true,
                 ScriptStep::Sleep => {
                     settles.push(events.len());
                     events.push_back(Some(Event::Sleep));
@@ -110,7 +115,9 @@ impl Headless {
             events.push_back(None);
         }
         events.push_back(None);
-        events.push_back(Some(Event::Quit));
+        if !hold {
+            events.push_back(Some(Event::Quit));
+        }
         let (wake_tx, wake_rx) = std::sync::mpsc::channel();
         Ok(Self {
             info,
@@ -129,6 +136,7 @@ impl Headless {
             barrier: false,
             barrier_since: Instant::now(),
             settle_at: None,
+            hold,
         })
     }
 }
@@ -240,6 +248,13 @@ impl Platform for Headless {
             if let Some(event) = self.settle() {
                 return Ok(event);
             }
+        }
+        if self.events.is_empty() && self.hold {
+            let woke = match timeout {
+                Some(wait) => self.wake_rx.recv_timeout(wait).is_ok(),
+                None => self.wake_rx.recv().is_ok(),
+            };
+            return Ok(woke.then_some(Event::Background));
         }
         self.taken += 1;
         let event = self.events.pop_front().unwrap_or(Some(Event::Quit));

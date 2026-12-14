@@ -2,6 +2,7 @@
 //! closing, the light sliders and drawing.
 
 use super::*;
+use crate::screens::settings::PageId;
 
 #[test]
 fn saved_tiles_show_in_their_order_and_ask_for_their_actions() {
@@ -236,7 +237,36 @@ fn tiles_ask_for_their_actions_and_pending_tiles_ignore_taps() {
     // About is opt-in, so it is tapped only once it has been chosen.
     d.chosen = vec![Tile::About, Tile::Settings];
     d.place(&t);
-    assert_eq!(tap_tile(&mut d, Tile::About), Some(DrawerEvent::About));
+    assert_eq!(tap_tile(&mut d, Tile::About), Some(DrawerEvent::OpenSettings(PageId::About)));
+}
+
+#[test]
+fn a_long_press_opens_the_tiles_page_and_the_lift_does_nothing() {
+    let (t, mut d) = drawer(net(Some(false), false));
+    // Every tile can show.
+    d.net.bluetooth = Some(false);
+    d.page_animation = Some(false);
+    d.swap_page_buttons = Some(false);
+    d.sync = true;
+    for tile in Tile::ALL {
+        d.chosen = if tile == Tile::Settings { vec![tile] } else { vec![tile, Tile::Settings] };
+        d.place(&t);
+        let p = tile_at(&d, tile);
+        assert_eq!(d.on_gesture(&Gesture::Down(p)), None);
+        let opened = tile.settings_page().map(DrawerEvent::OpenSettings);
+        assert_eq!(d.on_gesture(&Gesture::LongPress(p)), opened, "{tile:?}");
+        assert_eq!(d.on_gesture(&Gesture::End(p)), None, "{tile:?}: the lift does nothing");
+        assert!(!d.rotation_open, "{tile:?}: no rotation panel");
+        assert_eq!((d.page_animation, d.swap_page_buttons), (Some(false), Some(false)), "{tile:?}: not switched");
+    }
+    assert_eq!(Tile::DarkMode.settings_page(), Some(PageId::DarkMode));
+    // A switch in flight ignores taps, not the way to its settings.
+    d.chosen = vec![Tile::Wifi, Tile::Settings];
+    d.place(&t);
+    d.net.wifi_pending = Some(true);
+    let p = tile_at(&d, Tile::Wifi);
+    d.on_gesture(&Gesture::Down(p));
+    assert_eq!(d.on_gesture(&Gesture::LongPress(p)), Some(DrawerEvent::OpenSettings(PageId::Wifi)));
 }
 
 #[test]

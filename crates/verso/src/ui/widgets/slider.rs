@@ -91,6 +91,11 @@ impl Slider {
         self.drag.is_some()
     }
 
+    /// What shows: the value and whether the track is in its dragged form.
+    pub fn visual_state(&self) -> (u32, bool) {
+        (self.value.to_bits(), self.is_dragging())
+    }
+
     /// The track runs between the knob's centre at either end.
     fn track(&self) -> (i32, i32) {
         (self.rect.x + self.knob_r, self.rect.right() - self.knob_r)

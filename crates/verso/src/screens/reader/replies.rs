@@ -43,16 +43,8 @@ impl Reader {
                         self.prefetch();
                     }
                     if let Overlay::Highlights(view) = &mut self.overlay {
-                        let numbering = notes_numbering(
-                            &self.page_map,
-                            self.settings.page_numbers(),
-                            stable_pages(
-                                &self.bars,
-                                self.bars.stable_screen,
-                                self.settings.page_chars(),
-                                self.pdf.is_some(),
-                            ),
-                        );
+                        let numbering =
+                            notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                         view.records_removed(&removed, cx.theme);
                         view.refresh_keep(&self.annotations, numbering);
                     }
@@ -181,16 +173,7 @@ impl Reader {
                     self.open_contents(cx.theme);
                     cx.redraw();
                 } else if let Overlay::Highlights(view) = &mut self.overlay {
-                    let numbering = notes_numbering(
-                        &self.page_map,
-                        self.settings.page_numbers(),
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                    );
+                    let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                     view.refresh_keep(&self.annotations, numbering);
                     cx.redraw();
                 } else if matches!(self.overlay, Overlay::Menu(_)) {
@@ -203,6 +186,12 @@ impl Reader {
                 self.toc = toc;
                 self.contents_pending = false;
                 self.bars.ticks = None;
+                // Left-out sections resolve against the Contents: after a
+                // relayout no text map follows to rebuild them, so a page
+                // already presented with an empty Contents must re-save.
+                if self.rebuild_hidden() || self.sections_pruned {
+                    self.save_pending = true;
+                }
                 if matches!(self.overlay, Overlay::Contents(_)) {
                     self.open_contents(cx.theme);
                 }
@@ -223,31 +212,12 @@ impl Reader {
                 } else if let Overlay::Highlights(view) = &mut self.overlay {
                     // Entries resolved before the offsets were collected
                     // take their generated labels from the map now.
-                    let numbering = notes_numbering(
-                        &self.page_map,
-                        self.settings.page_numbers(),
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                    );
+                    let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                     view.refresh_keep(&self.annotations, numbering);
                     cx.redraw();
                 } else if let Overlay::Contents(contents) = &mut self.overlay {
                     // Generated pages may label the entries now.
-                    let numbering = page_numbering(
-                        &self.page_map,
-                        &self.bars.hidden,
-                        self.settings.page_numbers(),
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                    );
+                    let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                     contents.refresh_labels(
                         numbering,
                         self.bars.text.as_deref(),
@@ -625,12 +595,7 @@ impl Reader {
         }
         let shown_off = self.shown_offset();
         if layout_changed && let Overlay::Contents(contents) = &mut self.overlay {
-            let numbering = page_numbering(
-                &self.page_map,
-                &self.bars.hidden,
-                self.settings.page_numbers(),
-                stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-            );
+            let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
             contents.refresh_labels(
                 numbering,
                 self.bars.text.as_deref(),

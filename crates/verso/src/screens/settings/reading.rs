@@ -19,7 +19,7 @@ use crate::ui::widgets::{SideLabel, Step, Stepper};
 use std::time::Instant;
 
 use super::model::{Page, Row, RowEvent, RowId, Section};
-use super::{Env, PageId, draw_zones, join, save};
+use super::{Env, PageId, PendingSave, draw_zones, join, save};
 
 fn zone_names(l10n: L10n) -> [Cow<'static, str>; 3] {
     [l10n.t("zones-standard"), l10n.t("zones-left-handed"), l10n.t("zones-halves")]
@@ -187,10 +187,12 @@ impl Page for ReadingPage {
 pub(super) struct PagesPage {
     store: Store,
     page_chars: Stepper,
+    pending_chars: PendingSave<u32>,
 }
 
 impl PagesPage {
     pub(super) fn new(store: Store) -> Self {
+        let pending_chars = PendingSave::new(&store);
         Self {
             store,
             page_chars: Stepper::new(
@@ -204,6 +206,27 @@ impl PagesPage {
                 },
                 "",
             ),
+            pending_chars,
+        }
+    }
+
+    fn displayed_chars(&self) -> u32 {
+        self.pending_chars.pending().copied().unwrap_or_else(|| self.store.settings().page_chars())
+    }
+
+    fn step_chars(&mut self, step: Step, cx: &mut EventCx) {
+        let cur = self.displayed_chars();
+        let next = match step {
+            Step::Less => cur.saturating_sub(Settings::PAGE_CHARS_STEP).max(Settings::PAGE_CHARS_MIN),
+            Step::More => cur.saturating_add(Settings::PAGE_CHARS_STEP).min(Settings::PAGE_CHARS_MAX),
+        };
+        if next != cur {
+            if self.page_chars.deadline().is_some() {
+                self.pending_chars.mark(next);
+                cx.redraw();
+            } else {
+                self.pending_chars.save_now(&self.store, cx, "settings-what-page-chars", |s| s.page_chars = Some(next));
+            }
         }
     }
 }
@@ -274,8 +297,7 @@ impl Page for PagesPage {
         let l10n = cx.l10n;
         let label_h = t.mm(5.5);
         cx.section_label(&l10n.t("pages-chars"), Rect::new(rect.x, rect.y, rect.w, label_h));
-        let s = self.store.settings();
-        let chars = s.page_chars();
+        let chars = self.displayed_chars();
         let stepper = &mut self.page_chars;
         stepper.less.style = t.heading;
         stepper.more.style = t.heading;
@@ -300,14 +322,9 @@ impl Page for PagesPage {
             return Action::None;
         }
         if let Some(step) = self.page_chars.on_gesture(g) {
-            let cur = self.store.settings().page_chars();
-            let next = match step {
-                Step::Less => cur.saturating_sub(Settings::PAGE_CHARS_STEP).max(Settings::PAGE_CHARS_MIN),
-                Step::More => cur.saturating_add(Settings::PAGE_CHARS_STEP).min(Settings::PAGE_CHARS_MAX),
-            };
-            if next != cur {
-                save(&self.store, cx, "settings-what-page-chars", |s| s.page_chars = Some(next));
-            }
+            self.step_chars(step, cx);
+        } else if self.page_chars.deadline().is_none() {
+            self.pending_chars.flush(&self.store, cx, "settings-what-page-chars", |v, s| s.page_chars = Some(v));
         }
         Action::None
     }
@@ -318,17 +335,27 @@ impl Page for PagesPage {
 
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
         if let Some(step) = self.page_chars.on_tick(cx.now) {
-            let cur = self.store.settings().page_chars();
-            let next = match step {
-                Step::Less => cur.saturating_sub(Settings::PAGE_CHARS_STEP).max(Settings::PAGE_CHARS_MIN),
-                Step::More => cur.saturating_add(Settings::PAGE_CHARS_STEP).min(Settings::PAGE_CHARS_MAX),
-            };
-            if next != cur {
-                save(&self.store, cx, "settings-what-page-chars", |s| s.page_chars = Some(next));
-            }
-            cx.redraw();
+            self.step_chars(step, cx);
         }
         Action::None
+    }
+
+    fn on_sleep(&mut self) {
+        self.pending_chars.flush_on_sleep(&self.store, "page chars", |v, s| s.page_chars = Some(v));
+    }
+
+    fn flush(&mut self, cx: Option<&mut EventCx>) -> anyhow::Result<()> {
+        match cx {
+            Some(cx) => {
+                self.pending_chars.flush(&self.store, cx, "settings-what-page-chars", |v, s| s.page_chars = Some(v));
+                Ok(())
+            }
+            None => self.pending_chars.flush_on_quit(&self.store, |v, s| s.page_chars = Some(v)),
+        }
+    }
+
+    fn can_auto_turn(&self) -> bool {
+        !self.pending_chars.is_pending()
     }
 }
 
@@ -568,16 +595,65 @@ mod tests {
         tap_at(&mut numbers, less);
         tap_at(&mut numbers, less);
         assert_eq!(store.settings().page_chars(), 1_700, "steps down by 100");
+        // Holding Characters per page saves once on lift, shows the pending
+        // value, blocks auto-rotation while held, and flushes on sleep, pop
+        // and quit.
+        assert!(numbers.can_auto_turn());
+        let saves_before = store.settings_saves();
         gesture(&mut numbers, Gesture::Down(more));
         gesture(&mut numbers, Gesture::LongPress(more));
+        assert_eq!(store.settings_saves(), saves_before, "not flushed mid-hold");
+        assert_eq!(store.settings().page_chars(), 1_700, "store still has old value");
+        assert_eq!(numbers.page.page_chars.value, "1800", "row shows pending value");
+        assert!(!numbers.can_auto_turn(), "auto-rotation waits while held");
         let repeat = numbers.deadline().expect("a held stepper repeats after redraw");
-        super::super::screen::tests::with_cx(&t, screen, &mut false, |cx| {
+        let mut tick_redraw = false;
+        super::super::screen::tests::with_cx(&t, screen, &mut tick_redraw, |cx| {
             cx.now = repeat;
             numbers.on_tick(cx);
         });
+        assert!(tick_redraw);
+        draw(&mut numbers, &t, screen);
+        assert_eq!(store.settings_saves(), saves_before, "still held");
+        assert_eq!(numbers.page.page_chars.value, "1900", "row shows updated pending value");
+        assert!(!numbers.can_auto_turn());
         gesture(&mut numbers, Gesture::End(more));
+        assert_eq!(store.settings_saves(), saves_before + 1, "saved once on lift");
         assert_eq!(store.settings().page_chars(), 1_900);
+        assert!(numbers.can_auto_turn());
         assert!(numbers.deadline().is_none());
+
+        // Sleep while held saves the pending value.
+        let saves_before = store.settings_saves();
+        gesture(&mut numbers, Gesture::Down(more));
+        gesture(&mut numbers, Gesture::LongPress(more));
+        assert_eq!(store.settings_saves(), saves_before);
+        assert!(!numbers.can_auto_turn());
+        numbers.on_sleep();
+        assert_eq!(store.settings_saves(), saves_before + 1);
+        assert_eq!(store.settings().page_chars(), 2_000);
+        assert!(numbers.can_auto_turn());
+
+        // Pop (Back) while held saves the pending value.
+        let saves_before = store.settings_saves();
+        gesture(&mut numbers, Gesture::Down(more));
+        gesture(&mut numbers, Gesture::LongPress(more));
+        assert_eq!(store.settings_saves(), saves_before);
+        let (action, _) = tap(&mut numbers, &t, screen, super::super::screen::tests::back(&t));
+        assert!(matches!(action, Action::Pop));
+        assert_eq!(store.settings_saves(), saves_before + 1);
+        assert_eq!(store.settings().page_chars(), 2_100);
+        assert!(numbers.can_auto_turn());
+
+        // Quit while held saves the pending value.
+        let saves_before = store.settings_saves();
+        gesture(&mut numbers, Gesture::Down(more));
+        gesture(&mut numbers, Gesture::LongPress(more));
+        assert_eq!(store.settings_saves(), saves_before);
+        numbers.on_quit().unwrap();
+        assert_eq!(store.settings_saves(), saves_before + 1);
+        assert_eq!(store.settings().page_chars(), 2_200);
+        assert!(numbers.can_auto_turn());
         // At the extremes the stepper refuses to move.
         store.update_settings(|s| s.page_chars = Some(500)).unwrap();
         draw(&mut numbers, &t, screen);

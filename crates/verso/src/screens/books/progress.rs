@@ -183,7 +183,7 @@ mod tests {
         let by_length = Look { by_length: true, ..SOLID };
         assert_eq!(Fill::of(None, by_length), Some(Fill::Read(0)));
         assert_eq!(Fill::of(Some(&reading), SOLID), Some(Fill::Read(10000)));
-        let done = BookState { finished: true, ..reading.clone() };
+        let done = BookState { finished: true, ..reading };
         assert_eq!(Fill::of(Some(&done), SOLID), Some(Fill::Done));
         let rereading = BookState { rereading: true, progress: 2000, ..done };
         assert_eq!(Fill::of(Some(&rereading), SOLID), Some(Fill::Read(2000)));

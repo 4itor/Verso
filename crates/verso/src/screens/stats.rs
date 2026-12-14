@@ -442,61 +442,12 @@ impl Screen for StatsScreen {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
-        let empty = self.history.is_empty() || self.opening();
-        if let Some(confirm) = &mut self.confirm {
-            match confirm.on_gesture(&g) {
-                Some(true) => {
-                    let id = self.confirm.take().map(|c| c.target);
-                    self.books.sheet = None;
-                    self.resetting = start_reset(&self.store, id, &self.waker);
-                }
-                Some(false) => self.confirm = None,
-                None => {}
-            }
-            return Action::None;
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
         }
-        // An open sheet takes every touch.
-        match self.tab {
-            Tab::Calendar if self.calendar.sheet.is_some() => {
-                if let Some(grouped) = self.calendar.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
-                    self.save_group_by_book(grouped, cx);
-                }
-                return Action::None;
-            }
-            Tab::Books if self.books.sheet.is_some() => {
-                if let Some(id) = self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
-                    self.ask_reset(id, cx);
-                }
-                return Action::None;
-            }
-            _ => {}
-        }
-        if self.top_bar.on_gesture(&g) {
-            return Action::Pop;
-        }
-        // The tap that picks a tab is only that.
-        if let Some(i) = self.tabs.on_gesture(&g) {
-            self.tab = Tab::ALL[i];
-            return Action::None;
-        }
-        match self.tab {
-            _ if empty => {}
-            Tab::Overview => {
-                if let Some(pick) = self.overview.on_gesture(&g, &self.history, cx.l10n) {
-                    self.save_goal(pick, cx);
-                }
-            }
-            Tab::Calendar => {
-                if let Some(grouped) = self.calendar.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
-                    self.save_group_by_book(grouped, cx);
-                }
-            }
-            Tab::Books => {
-                self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n);
-            }
-        }
-        Action::None
+        action
     }
 
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {
@@ -552,6 +503,94 @@ impl Screen for StatsScreen {
         self.poll(cx.theme, cx.screen, false);
         self.reload();
         cx.redraw();
+    }
+}
+
+impl StatsScreen {
+    /// What shows pressed or open: the back arrow, the tabs, the reset
+    /// confirmation and each tab's controls.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        bool,
+        usize,
+        Option<([bool; 3], bool)>,
+        (usize, bool, bool, bool, usize, Option<crate::ui::widgets::Step>, bool, bool),
+        (bool, bool, bool, (usize, usize, bool, bool, bool), Option<(bool, bool, (usize, usize, bool, bool, bool))>),
+        (
+            usize,
+            (usize, usize, bool, bool, bool),
+            Option<usize>,
+            bool,
+            Option<(bool, (usize, usize, bool, bool, bool), bool)>,
+        ),
+    ) {
+        (
+            self.top_bar.is_pressed(),
+            self.tabs.visual_state(),
+            self.confirm.as_ref().map(|c| c.visual_state()),
+            self.overview.visual_state(),
+            self.calendar.visual_state(),
+            self.books.visual_state(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
+        let empty = self.history.is_empty() || self.opening();
+        if let Some(confirm) = &mut self.confirm {
+            match confirm.on_gesture(&g) {
+                Some(true) => {
+                    let id = self.confirm.take().map(|c| c.target);
+                    self.books.sheet = None;
+                    self.resetting = start_reset(&self.store, id, &self.waker);
+                }
+                Some(false) => self.confirm = None,
+                None => {}
+            }
+            return Action::None;
+        }
+        // An open sheet takes every touch.
+        match self.tab {
+            Tab::Calendar if self.calendar.sheet.is_some() => {
+                if let Some(grouped) = self.calendar.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
+                    self.save_group_by_book(grouped, cx);
+                }
+                return Action::None;
+            }
+            Tab::Books if self.books.sheet.is_some() => {
+                if let Some(id) = self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
+                    self.ask_reset(id, cx);
+                }
+                return Action::None;
+            }
+            _ => {}
+        }
+        if self.top_bar.on_gesture(&g) {
+            return Action::Pop;
+        }
+        // The tap that picks a tab is only that.
+        if let Some(i) = self.tabs.on_gesture(&g) {
+            self.tab = Tab::ALL[i];
+            return Action::None;
+        }
+        match self.tab {
+            _ if empty => {}
+            Tab::Overview => {
+                if let Some(pick) = self.overview.on_gesture(&g, &self.history, cx.l10n) {
+                    self.save_goal(pick, cx);
+                }
+            }
+            Tab::Calendar => {
+                if let Some(grouped) = self.calendar.on_gesture(&g, cx.theme, &self.history, cx.l10n) {
+                    self.save_group_by_book(grouped, cx);
+                }
+            }
+            Tab::Books => {
+                self.books.on_gesture(&g, cx.theme, &self.history, cx.l10n);
+            }
+        }
+        Action::None
     }
 }
 

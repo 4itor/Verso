@@ -17,7 +17,7 @@ use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::ButtonKind;
 
-use super::PageId;
+use super::{PageId, SettingsScreen};
 
 /// A row's stable name on its page: its widget is kept by it, and its
 /// touches come back with it.
@@ -254,6 +254,17 @@ pub(super) enum RowEvent {
 pub(super) trait Page {
     fn id(&self) -> PageId;
 
+    /// The screen's log name; defaults to `self.id().log_name()`.
+    fn screen_name(&self) -> &'static str {
+        self.id().log_name()
+    }
+
+    /// The settings screen remembered across a screen turn; defaults to
+    /// `SettingsScreen::Page(self.id())`.
+    fn relayout_screen(&self) -> SettingsScreen {
+        SettingsScreen::Page(self.id())
+    }
+
     fn sections(&self) -> Vec<Section>;
 
     /// `sections` as shown in `content` (for a paging page, its window's
@@ -321,6 +332,11 @@ pub(super) trait Page {
 
     /// The device is going to sleep.
     fn on_sleep(&mut self) {}
+    /// Flush any deferred save before leaving the page: `Some(cx)` on pop
+    /// (toast on failure), `None` on quit (return the error).
+    fn flush(&mut self, _cx: Option<&mut EventCx>) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Called after this page's pixels reach the screen. A page that times
     /// something starts its window here, so its own draw and diff fall
     /// outside the measurement.

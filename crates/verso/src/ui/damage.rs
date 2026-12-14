@@ -36,6 +36,7 @@ pub struct Tiles {
 
 impl Tiles {
     /// No tile changed, over `bounds`.
+    #[cfg(test)]
     pub fn clean(bounds: Rect) -> Self {
         let (cols, rows) = ((bounds.w + TILE - 1) / TILE, (bounds.h + TILE - 1) / TILE);
         Self { cols, rows, dirty: vec![false; (cols * rows) as usize] }
@@ -138,7 +139,7 @@ impl FrameDiff {
 
     /// Compares `canvas` with the last committed frame everywhere except
     /// inside `skip`, and commits `skip` unconditionally. For areas that are
-    /// sent to the panel anyway (a forced `Full` grid flash), so comparing
+    /// sent to the panel anyway (a forced refresh of `Ui` or stronger), so comparing
     /// them is wasted reading. Tiles straddling a skipped edge are still
     /// marked if their outside part changed.
     #[cfg(test)]
@@ -317,8 +318,8 @@ impl FrameDiff {
 }
 
 /// Turns changed tiles plus hints and forced refreshes into the list of
-/// screen updates to send, for a frame without a `FrameDiff` (a kept canvas)
-/// or a test.
+/// screen updates to send, for a test (`FrameDiff::present` plans its own).
+#[cfg(test)]
 pub fn plan(tiles: &Tiles, bounds: Rect, hints: &[Update], default: RefreshMode, forced: &[Update]) -> Vec<Update> {
     let mut planner = Planner::default();
     planner.tile_modes(tiles, hints, default);
@@ -339,10 +340,15 @@ struct Planner {
 impl Planner {
     fn tile_modes(&mut self, tiles: &Tiles, hints: &[Update], default: RefreshMode) {
         self.modes.clear();
-        self.modes.extend(tiles.dirty.iter().enumerate().map(|(i, &dirty)| {
-            let (col, row) = (i as i32 % tiles.cols, i as i32 / tiles.cols);
-            dirty.then(|| tile_mode(tiles.tile_rect(col, row), hints, default))
-        }));
+        if hints.is_empty() || tiles.cols == 0 {
+            self.modes.extend(tiles.dirty.iter().map(|&dirty| dirty.then_some(default)));
+            return;
+        }
+        for (row, dirty) in tiles.dirty.chunks_exact(tiles.cols as usize).enumerate() {
+            self.modes.extend(dirty.iter().enumerate().map(|(col, &dirty)| {
+                dirty.then(|| tile_mode(tiles.tile_rect(col as i32, row as i32), hints, default))
+            }));
+        }
     }
 
     /// The updates for the changed tiles' `modes`, plus `forced`.
@@ -391,32 +397,45 @@ impl Planner {
             // Skip what a forced refresh of at least the same strength covers anyway.
             !forced.iter().any(|f| f.mode >= u.mode && f.rect.contains_rect(&u.rect))
         });
-        // Clip forced refreshes and drop any covered by a changed update or another
-        // forced refresh of at least the same strength (e.g. a Fast→Ui cleanup
-        // inside a changed area or inside a forced Full rect).
-        let clipped_forced: Vec<Update> =
-            forced.iter().filter_map(|f| f.rect.intersect(&bounds).map(|rect| Update { rect, mode: f.mode })).collect();
-        for (i, &u) in clipped_forced.iter().enumerate() {
-            let covered_by_changed =
-                updates.iter().any(|other| other.mode >= u.mode && other.rect.contains_rect(&u.rect));
-            let covered_by_forced = clipped_forced.iter().enumerate().any(|(j, other)| {
-                j != i
-                    && other.mode >= u.mode
-                    && other.rect.contains_rect(&u.rect)
-                    && (other.mode > u.mode || other.rect != u.rect || j < i)
-            });
-            if !covered_by_changed && !covered_by_forced {
-                updates.push(u);
-            }
-        }
-        // Forced refreshes that overlap or touch (a drag's `Fast` debt cleaned up
-        // on lift) or a changed area of their mode go out as one refresh.
-        merge_touching(&mut updates);
-        // Send non-flashing updates before flashing ones so Display::present never
-        // blocks on a flash it just started in the same frame.
-        updates.sort_by_key(|u| u.mode >= RefreshMode::Clean);
+        add_forced(&mut updates, bounds, forced);
         updates
     }
+}
+
+/// The updates of a frame where nothing changed (a kept canvas): only
+/// `forced`, as `plan` gives them over a clean tile map.
+pub fn plan_forced(bounds: Rect, forced: &[Update]) -> Vec<Update> {
+    let mut updates = Vec::new();
+    add_forced(&mut updates, bounds, forced);
+    updates
+}
+
+/// Adds `forced` to the changed areas' `updates` (clipped to `bounds`)
+/// and puts flashes last.
+fn add_forced(updates: &mut Vec<Update>, bounds: Rect, forced: &[Update]) {
+    // Clip forced refreshes and drop any covered by a changed update or another
+    // forced refresh of at least the same strength (e.g. a Fast→Ui cleanup
+    // inside a changed area or inside a forced Full rect).
+    let clipped_forced: Vec<Update> =
+        forced.iter().filter_map(|f| f.rect.intersect(&bounds).map(|rect| Update { rect, mode: f.mode })).collect();
+    for (i, &u) in clipped_forced.iter().enumerate() {
+        let covered_by_changed = updates.iter().any(|other| other.mode >= u.mode && other.rect.contains_rect(&u.rect));
+        let covered_by_forced = clipped_forced.iter().enumerate().any(|(j, other)| {
+            j != i
+                && other.mode >= u.mode
+                && other.rect.contains_rect(&u.rect)
+                && (other.mode > u.mode || other.rect != u.rect || j < i)
+        });
+        if !covered_by_changed && !covered_by_forced {
+            updates.push(u);
+        }
+    }
+    // Forced refreshes that overlap or touch (a drag's `Fast` debt cleaned up
+    // on lift) or a changed area of their mode go out as one refresh.
+    merge_touching(updates);
+    // Send non-flashing updates before flashing ones so Display::present never
+    // blocks on a flash it just started in the same frame.
+    updates.sort_by_key(|u| u.mode >= RefreshMode::Clean);
 }
 
 /// A changed tile's mode: the strongest hint overlapping it, or `default`.
@@ -757,6 +776,27 @@ mod tests {
         let forced = [outside_clean, Update { rect: grid, mode: Full }, inside_debt, inside_clean, outside_debt];
         let updates = plan(&diff.changed(&canvas), bounds(), &[], Ui, &forced);
         assert_eq!(updates, vec![outside_debt, outside_clean, Update { rect: grid, mode: Full }]);
+    }
+
+    #[test]
+    fn plan_forced_equals_the_plan_of_a_clean_frame() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let modes = [Fast, Ui, Page, Clean, Full];
+        for _ in 0..300 {
+            let forced: Vec<Update> = (0..next(5))
+                .map(|_| Update {
+                    rect: Rect::new(next(200) as i32 - 20, next(120) as i32 - 20, next(80) as i32, next(60) as i32),
+                    mode: modes[next(5) as usize],
+                })
+                .collect();
+            assert_eq!(plan_forced(bounds(), &forced), plan(&Tiles::clean(bounds()), bounds(), &[], Ui, &forced));
+        }
     }
 
     #[test]

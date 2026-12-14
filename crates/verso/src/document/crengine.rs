@@ -413,6 +413,7 @@ impl CreEngine {
             known_progress: None,
             counted: false,
             contrast: 0,
+            metadata: None,
             hinting: self.hinting.get(),
         };
         // FB2 needs its own sheet: epub.css imports html5.css, which hides
@@ -525,6 +526,8 @@ pub struct CreDocument {
     counted: bool,
     /// The `Typography::contrast` pages are drawn with.
     contrast: i32,
+    /// The title, authors and language, read once after the load.
+    metadata: Option<Metadata>,
     /// The hinting it draws in.
     hinting: FontHinting,
 }
@@ -974,13 +977,21 @@ impl Document for CreDocument {
     }
 
     fn metadata(&mut self) -> Metadata {
-        Metadata {
-            title: self.prop(c"title"),
-            authors: self.prop(c"authors"),
-            language: self.prop(c"language"),
-            publisher_fonts: unsafe { sys::verso_cre_embedded_fonts(self.raw) } > 0,
-            page_progression: None,
-        }
+        let read = match &self.metadata {
+            Some(m) => m.clone(),
+            None => {
+                let m = Metadata {
+                    title: self.prop(c"title"),
+                    authors: self.prop(c"authors"),
+                    language: self.prop(c"language"),
+                    publisher_fonts: false,
+                    page_progression: None,
+                };
+                self.metadata.insert(m).clone()
+            }
+        };
+        // Asked each time: a length, and the font list is the engine's state.
+        Metadata { publisher_fonts: unsafe { sys::verso_cre_embedded_fonts(self.raw) } > 0, ..read }
     }
 
     fn set_typography(&mut self, t: &Typography, dpi: u32, layout: &PageLayout) -> Result<()> {

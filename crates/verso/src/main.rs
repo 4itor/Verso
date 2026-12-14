@@ -6,7 +6,9 @@
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
 //! `--settle` (a second for background work) and `--sleep` (the power
-//! button; all repeatable, played in order) run first.
+//! button; all repeatable, played in order) run first. `--hold` keeps the
+//! headless run going after them until it is stopped (browser captures of
+//! the Wi-Fi transfer page).
 //! `--device pw6` (or another preset: `basic-167`, `oasis3`, `colorsoft`,
 //! `clara-bw`, `libra-colour`, …) picks the simulated Kindle or Kobo, with
 //! or without a window (platform/sim_device.rs).
@@ -223,6 +225,7 @@ fn parse_args() -> Result<Options> {
             }
             "--settle" => opts.script.push(ScriptStep::Settle),
             "--sleep" => opts.script.push(ScriptStep::Sleep),
+            "--hold" => opts.script.push(ScriptStep::Hold),
             other => bail!("unknown argument {other:?} (see the top of main.rs)"),
         }
     }
@@ -617,6 +620,9 @@ fn run() -> Result<i32> {
                 transfer::cleanup_after_crash(&transfer::Device::current(&store));
                 // A version the launcher went back from isn't offered again.
                 store.updates().note_rollback();
+                // The update files scan has a thread of its own; "Check
+                // automatically" doesn't apply to it.
+                store.updates().scan_files(&platform.waker());
                 // The update check reads its files and Wi-Fi on its own thread.
                 if settings.check_updates {
                     store.updates().check_on_start(&platform.waker(), platform.battery());

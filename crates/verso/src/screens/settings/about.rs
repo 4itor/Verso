@@ -28,6 +28,7 @@ use crate::screens::{Action, EventCx};
 use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::ButtonKind;
+use fluent_bundle::FluentValue;
 
 /// One key-value line. Tuned with the section label so the whole page fits
 /// a 6" portrait screen (see `every_page_fits_every_screen`).
@@ -43,6 +44,9 @@ const GAP_MM: f32 = 2.0;
 const GROUP_GAP_MM: f32 = 1.3;
 /// The line the gap sits above: the first of the running figures.
 const RESOURCE_GROUP_SPLIT: usize = 3;
+/// A row of either block: label, full value (with its percent, where it has
+/// one), plain value. A device row has no percent, so its two are the same.
+type Line = (Cow<'static, str>, String, String);
 /// Shown where a reading is missing.
 const NONE: &str = "—";
 /// Shown while the storage thread is still going.
@@ -185,7 +189,7 @@ impl AboutPage {
             firmware: Some("5.16.2.1.1 (379151 038)".into()),
             load: Some([12.34, 10.56, 9.78]),
         };
-        self.storage = Some(Arc::new(Mutex::new(Storage::Ready { free: 30_521_163_776, total: 34_359_738_368 })));
+        self.storage = Some(Arc::new(Mutex::new(Storage::Ready { free: 34_000_000_000, total: 34_359_738_368 })));
         self.cpu = Some((100.0, 100.0));
         self
     }
@@ -218,22 +222,30 @@ impl AboutPage {
         ]
     }
 
-    /// The resources block: what it is using now.
-    fn resource_lines(&self, l10n: L10n) -> Vec<(Cow<'static, str>, String)> {
-        // "142 / 256 MB (est.)", not "142 MB of 256 MB": the pair has to fit a
-        // 50.8 mm column beside its label on a 6" landscape screen. The label
-        // says which figure is which, as a bare pair reads as used of total.
-        let memory = self.snap.memory.map_or(NONE.into(), |m| {
-            l10n.fmt(
-                if m.estimated { "about-ram-pair-est" } else { "about-ram-pair" },
-                &[("avail", (m.available_kib / 1024).into()), ("total", (m.total_kib / 1024).into())],
-            )
+    /// The resources block: what it is using now, each as (label, full
+    /// value, plain value). The full value carries a share (` · 55%`) where
+    /// one exists; the plain one is the same reading without it.
+    fn resource_lines(&self, l10n: L10n) -> Vec<Line> {
+        // "142 / 256 MB (est.) · 55%" is wider than the 50.8 mm column a 6"
+        // landscape screen (167 dpi) gives beside the label, so `draw_custom`
+        // shows the full value only where it fits whole, else the plain one
+        // ("142 / 256 MB (est.)"), which a test holds to that column. The
+        // label says which figure is which, as a bare pair reads as used of
+        // total; the percent is the free share. The percent wraps the
+        // translated plain text, so other languages keep their own units.
+        let both = |v: String| (v.clone(), v);
+        let memory = self.snap.memory.map_or(both(NONE.into()), |m| {
+            let (avail, total) = (m.available_kib / 1024, m.total_kib / 1024);
+            let plain = if m.estimated { "about-ram-pair-est" } else { "about-ram-pair" };
+            let args = [("avail", avail.into()), ("total", total.into())];
+            with_share(l10n, plain, &args, percent(m.available_kib, m.total_kib))
         });
-        let rss = self.snap.rss_kib.map_or(NONE.into(), |kib| mib(kib, l10n));
+        let total_kib = self.snap.memory.map(|m| m.total_kib);
+        let rss = self.snap.rss_kib.map_or(both(NONE.into()), |kib| mib(kib, total_kib, l10n));
         let storage = match self.storage_state() {
-            Some(Storage::Reading) => WAITING.into(),
+            Some(Storage::Reading) => both(WAITING.into()),
             Some(Storage::Ready { free, total }) => free_of_total(free, total, l10n),
-            Some(Storage::Unavailable) | None => NONE.into(),
+            Some(Storage::Unavailable) | None => both(NONE.into()),
         };
         // Both percentages share one 0-100% scale (100% = every core). The
         // two come from different clocks, so Verso is held at the system
@@ -244,12 +256,12 @@ impl AboutPage {
         let load =
             self.snap.load.map_or(NONE.into(), |loads| loads.map(|l| format::decimal(l.into(), 2, l10n)).join("  "));
         vec![
-            (l10n.t("about-ram-free-total"), memory),
-            (l10n.t("about-verso-ram"), rss),
-            (l10n.t("about-storage-free-total"), storage),
-            (l10n.t("about-system-cpu"), system_cpu),
-            (l10n.t("about-verso-cpu"), verso_cpu),
-            (l10n.t("about-load"), load),
+            (l10n.t("about-ram-free-total"), memory.0, memory.1),
+            (l10n.t("about-verso-ram"), rss.0, rss.1),
+            (l10n.t("about-storage-free-total"), storage.0, storage.1),
+            (l10n.t("about-system-cpu"), system_cpu.clone(), system_cpu),
+            (l10n.t("about-verso-cpu"), verso_cpu.clone(), verso_cpu),
+            (l10n.t("about-load"), load.clone(), load),
         ]
     }
 
@@ -271,9 +283,16 @@ impl AboutPage {
         changed
     }
 
-    fn lines(&self, id: RowId) -> Vec<(Cow<'static, str>, String)> {
-        let l10n = self.env.store.l10n();
-        if id == "device" { self.device_lines(l10n) } else { self.resource_lines(l10n) }
+    fn lines(&self, id: RowId) -> Vec<Line> {
+        self.lines_with(id, self.env.store.l10n())
+    }
+
+    fn lines_with(&self, id: RowId, l10n: L10n) -> Vec<Line> {
+        if id == "device" {
+            self.device_lines(l10n).into_iter().map(|(label, v)| (label, v.clone(), v)).collect()
+        } else {
+            self.resource_lines(l10n)
+        }
     }
 
     fn block_height(&self, id: RowId, t: &Theme) -> i32 {
@@ -294,8 +313,49 @@ fn short_commit() -> &'static str {
 }
 
 /// KiB as whole MB: these are status figures, not measurements.
-fn mib(kib: u64, l10n: L10n) -> String {
-    l10n.fmt("about-mib", &[("value", (kib / 1024).into())])
+fn mib(kib: u64, total_kib: Option<u64>, l10n: L10n) -> (String, String) {
+    let share = total_kib.and_then(|total| percent(kib, total));
+    with_share(l10n, "about-mib", &[("value", (kib / 1024).into())], share)
+}
+
+/// A reading as (full, plain): `plain_id` formatted with `args` (so it stays
+/// in the reader's language), and that text wrapped with the percent.
+/// With no percent the two are the same text.
+fn with_share<'a>(
+    l10n: L10n,
+    plain_id: &str,
+    args: &[(&'a str, FluentValue<'a>)],
+    percent: Option<u64>,
+) -> (String, String) {
+    let plain = l10n.fmt(plain_id, args);
+    let Some(p) = percent else { return (plain.clone(), plain) };
+    (l10n.fmt("about-with-share", &[("value", plain.clone().into()), ("percent", p.into())]), plain)
+}
+
+/// Which value a line draws, and how wide: (`true` for the full one, its
+/// width). The full value (with its percent) is drawn only if it fits whole
+/// beside the label at the label's real width; otherwise the plain one, whose
+/// label is held to half the line so it cannot crowd the reading out, and
+/// which is elided if still too wide.
+fn place(line_w: i32, label_w: i32, gap: i32, full_w: i32, plain_w: i32) -> (bool, i32) {
+    if full_w <= line_w - label_w - gap {
+        return (true, full_w);
+    }
+    (false, plain_w.min((line_w - label_w.min(line_w / 2) - gap).max(0)))
+}
+
+/// `part` as a whole percent of `total`, rounded to nearest, but never 0
+/// unless `part` is 0 and never 100 unless `part` reaches `total` (a part
+/// above it is held to 100, as two readings taken a moment apart can
+/// disagree). `None` for a total of 0, so the caller shows no percent.
+fn percent(part: u64, total: u64) -> Option<u64> {
+    if total == 0 {
+        return None;
+    }
+    if part == 0 || part >= total {
+        return Some(if part == 0 { 0 } else { 100 });
+    }
+    Some(((u128::from(part) * 100 + u128::from(total) / 2) / u128::from(total)).clamp(1, 99) as u64)
 }
 
 /// Uptime to the minute (`<1m`, `47m`, `4h 12m`, `2d 4h`). Never shows
@@ -316,14 +376,17 @@ fn format_uptime(secs: u64, l10n: L10n) -> String {
 
 /// Free and total storage sharing one unit, for the same width reason as
 /// the memory line: "1.2 / 3.2 GB".
-fn free_of_total(free: u64, total: u64, l10n: L10n) -> String {
+fn free_of_total(free: u64, total: u64, l10n: L10n) -> (String, String) {
     const GB: u64 = 1 << 30;
+    let share = percent(free, total);
     if total >= GB {
         let free_gb = format::decimal(free as f64 / GB as f64, 1, l10n);
         let total_gb = format::decimal(total as f64 / GB as f64, 1, l10n);
-        l10n.fmt("about-storage-gb", &[("free", free_gb.into()), ("total", total_gb.into())])
+        let args = [("free", free_gb.into()), ("total", total_gb.into())];
+        with_share(l10n, "about-storage-gb", &args, share)
     } else {
-        l10n.fmt("about-storage-mb", &[("free", (free / (1 << 20)).into()), ("total", (total / (1 << 20)).into())])
+        let args = [("free", (free / (1 << 20)).into()), ("total", (total / (1 << 20)).into())];
+        with_share(l10n, "about-storage-mb", &args, share)
     }
 }
 
@@ -372,8 +435,8 @@ impl Page for AboutPage {
         cx.section_label(&heading, Rect::new(rect.x, rect.y, rect.w, label_h));
         let value_style = t.body.gray(INK2);
         let gap = self.group_gap(id, t);
-        let lines = if id == "device" { self.device_lines(cx.l10n) } else { self.resource_lines(cx.l10n) };
-        for (i, (label, value)) in lines.into_iter().enumerate() {
+        let lines = self.lines_with(id, cx.l10n);
+        for (i, (label, full, plain)) in lines.into_iter().enumerate() {
             let shift = if i >= RESOURCE_GROUP_SPLIT { gap } else { 0 };
             let line = Rect::new(rect.x, rect.y + label_h + i as i32 * line_h + shift, rect.w, line_h);
             // The label takes what it measures and the value gets the rest.
@@ -385,12 +448,16 @@ impl Page for AboutPage {
             // "67 / 248 MB (est.)" and losing the suffix that matters most.
             // The label is still capped at half, so it can never crowd the
             // reading out entirely.
-            let label_room = (cx.text.width(&label, t.body).ceil() as i32).min(line.w / 2);
-            let room = (line.w - label_room - t.mm(GAP_MM)).max(0);
-            let value_w = (cx.text.width(&value, value_style).ceil() as i32).min(room);
-            cx.line(&value, value_style, Rect::new(line.x + line.w - value_w, line.y, value_w, line.h), HAlign::Right);
-            let label_w = (line.w - value_w - t.mm(GAP_MM)).max(0);
-            cx.line(&label, t.body, Rect::new(line.x, line.y, label_w, line.h), HAlign::Left);
+            // Which value shows can change with a reading's width (100 to 99
+            // MB), but the row repaints on a changed value anyway.
+            let mut width = |text: &str, style| cx.text.width(text, style).ceil() as i32;
+            let (label_w, full_w, plain_w) =
+                (width(&label, t.body), width(&full, value_style), width(&plain, value_style));
+            let (use_full, value_w) = place(line.w, label_w, t.mm(GAP_MM), full_w, plain_w);
+            let value = if use_full { &full } else { &plain };
+            cx.line(value, value_style, Rect::new(line.x + line.w - value_w, line.y, value_w, line.h), HAlign::Right);
+            let label_room = (line.w - value_w - t.mm(GAP_MM)).max(0);
+            cx.line(&label, t.body, Rect::new(line.x, line.y, label_room, line.h), HAlign::Left);
         }
     }
 
@@ -620,15 +687,84 @@ mod tests {
         let column = t.mm(50.8);
         // The gap draw_custom leaves, so a pass here means nothing is elided.
         let gap = t.mm(GAP_MM);
+        let width = |text: &mut crate::gfx::TextRenderer, v: &str| text.width(v, t.body.gray(INK2)).ceil() as i32;
         for id in ["device", "resources"] {
-            for (label, value) in page.lines(id) {
+            for (i, (label, full, plain)) in page.lines(id).into_iter().enumerate() {
                 let label_w = text.width(&label, t.body).ceil() as i32;
-                let value_w = text.width(&value, t.body.gray(INK2)).ceil() as i32;
+                let plain_w = width(&mut text, &plain);
                 assert!(
-                    label_w + gap + value_w <= column,
-                    "{id}: {label:?} ({label_w}px) + {value:?} ({value_w}px) needs more than {column}px"
+                    label_w + gap + plain_w <= column,
+                    "{id}: {label:?} ({label_w}px) + {plain:?} ({plain_w}px) needs more than {column}px"
                 );
+                // Verso RAM (row 1) is short enough to always show its percent.
+                if id == "resources" && i == 1 {
+                    assert!(label_w + gap + width(&mut text, &full) <= column, "{full:?} should fit");
+                }
             }
+        }
+    }
+
+    /// On a 600 px, 167 dpi portrait screen less its margins (the other
+    /// portrait screens are about the same width in mm) every full value of
+    /// the longest readings, percent included, fits beside its label.
+    #[test]
+    fn the_longest_readings_with_their_percent_fit_a_600px_portrait_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = AboutPage::new(env(&dir)).with_longest_readings();
+        let t = Theme::for_dpi(167);
+        let mut text = crate::gfx::TextRenderer::new();
+        let column = 600 - 2 * t.margin;
+        for (label, full, _) in page.lines("resources") {
+            let need = text.width(&label, t.body).ceil() as i32
+                + t.mm(GAP_MM)
+                + text.width(&full, t.body.gray(INK2)).ceil() as i32;
+            assert!(need <= column, "{label:?} + {full:?} needs {need}px of {column}px");
+        }
+    }
+
+    /// What `draw_custom` puts on the narrow column: the Storage row is
+    /// drawn as its plain value (as `place` chose), not the full one elided.
+    #[test]
+    fn the_narrow_column_draws_the_plain_value_where_the_full_one_does_not_fit() {
+        use crate::gfx::{Canvas, IconRenderer};
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = AboutPage::new(env(&dir)).with_longest_readings();
+        let (t, mut text, mut icons) = (Theme::for_dpi(167), crate::gfx::TextRenderer::new(), IconRenderer::default());
+        let (column, row, mut hints) = (t.mm(50.8), 2, vec![]);
+        let storage = page.lines("resources").remove(row);
+        let rect = Rect::new(0, 0, column, t.mm(LABEL_MM) + 6 * t.mm(LINE_MM) + t.mm(GROUP_GAP_MM));
+        let (mut drawn, mut expected) =
+            (Canvas::new(column as u32, rect.h as u32), Canvas::new(column as u32, rect.h as u32));
+        let mut cx = DrawCx::english(&mut drawn, &mut text, &mut icons, &t, &mut hints);
+        page.draw_custom("resources", rect, &mut cx);
+        let style = t.body.gray(INK2);
+        let plain_w = text.width(&storage.2, style).ceil() as i32;
+        let line = Rect::new(column - plain_w, t.mm(LABEL_MM) + row as i32 * t.mm(LINE_MM), plain_w, t.mm(LINE_MM));
+        let mut cx = DrawCx::english(&mut expected, &mut text, &mut icons, &t, &mut hints);
+        cx.line(&storage.2, style, line, HAlign::Right);
+        let pixels = |c: &Canvas| {
+            (line.y..line.bottom())
+                .flat_map(|y| (line.x..line.right()).map(move |x| (x, y)))
+                .map(|(x, y)| c.gray_data()[(y * column + x) as usize])
+                .collect::<Vec<_>>()
+        };
+        assert!(pixels(&drawn) == pixels(&expected), "{:?} should be drawn plain", storage.2);
+    }
+
+    /// The full value shows only if it fits beside the label at the label's
+    /// real width; else the plain one, elided to the room the half-line
+    /// label cap leaves. Line 100, gap 2.
+    #[test]
+    fn place_shows_the_full_value_only_when_it_fits_beside_the_whole_label() {
+        for (label_w, full_w, plain_w, want) in [
+            (30, 68, 40, (true, 68)),
+            (30, 69, 40, (false, 40)),
+            // A label past half the line: 40 would fit the 48 px left after
+            // the half-line cap, but not the 28 px the real label leaves.
+            (70, 40, 30, (false, 30)),
+            (70, 40, 60, (false, 48)),
+        ] {
+            assert_eq!(place(100, label_w, 2, full_w, plain_w), want, "{label_w}, {full_w}, {plain_w}");
         }
     }
 
@@ -640,16 +776,58 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let page = AboutPage::new(env(&dir)).with_longest_readings();
         let lines = page.lines("resources");
-        let held: Vec<_> = lines.iter().take(RESOURCE_GROUP_SPLIT).map(|(l, v)| (l.as_ref(), v.as_str())).collect();
+        let held: Vec<_> = lines.iter().take(RESOURCE_GROUP_SPLIT).map(|(l, v, _)| (l.as_ref(), v.as_str())).collect();
         assert_eq!(
             held,
             [
-                ("RAM free / total", "511 / 512 MB (est.)"),
-                ("Verso RAM used", "1024 MB"),
-                ("Storage free / total", "28.4 / 32.0 GB"),
+                ("RAM free / total", "511 / 512 MB (est.) · 99%"),
+                ("Verso RAM used", "1024 MB · 100%"),
+                ("Storage free / total", "31.7 / 32.0 GB · 99%"),
             ]
         );
-        assert_eq!(free_of_total(512 << 20, 900 << 20, L10n::default()), "512 / 900 MB", "a small card stays in MB");
+        let l10n = L10n::default();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(free_of_total(512 << 20, 900 << 20, l10n), pair("512 / 900 MB · 57%", "512 / 900 MB"), "MB card");
+        assert_eq!(mib(46_080, Some(524_288), l10n), pair("45 MB · 9%", "45 MB"), "Verso's share of all memory");
+        assert_eq!(mib(46_080, None, l10n), pair("45 MB", "45 MB"), "memory unknown: MB only");
+    }
+
+    /// The memory pair carries the free share, estimated or not.
+    #[test]
+    fn the_ram_row_shows_the_free_share() {
+        use crate::platform::sysinfo::Memory;
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = AboutPage::new(env(&dir));
+        let ram = |page: &AboutPage| page.lines("resources")[0].1.clone();
+        for (memory, text) in [
+            (Memory { total_kib: 262_144, available_kib: 145_408, estimated: false }, "142 / 256 MB · 55%"),
+            (Memory { total_kib: 262_144, available_kib: 145_408, estimated: true }, "142 / 256 MB (est.) · 55%"),
+        ] {
+            page.snap.memory = Some(memory);
+            assert_eq!(ram(&page), text);
+        }
+    }
+
+    /// Rounds to nearest, but never shows 0 or 100 unless the part is 0 or
+    /// reaches the total, holds a part above the total to 100, and has no
+    /// answer for a total of 0.
+    #[test]
+    fn percent_rounds_to_nearest_clamps_and_needs_a_total() {
+        for (part, total, want) in [
+            (0, 8, Some(0)),
+            (1, 8, Some(13)),
+            (1, 3, Some(33)),
+            (2, 3, Some(67)),
+            (7, 8, Some(88)),
+            (511, 512, Some(99)),
+            (1, 1000, Some(1)),
+            (8, 8, Some(100)),
+            (9, 8, Some(100)),
+            (u64::MAX, 1, Some(100)),
+            (1, 0, None),
+        ] {
+            assert_eq!(percent(part, total), want, "{part} of {total}");
+        }
     }
 
     /// Settings search builds every page and calls `sections()` on the UI
@@ -664,7 +842,7 @@ mod tests {
         // It still produces rows for the index.
         assert_eq!(page.sections().len(), 3);
         // And with nothing read, every reading shows as missing rather than wrong.
-        let values: Vec<_> = page.lines("resources").into_iter().map(|(_, v)| v).collect();
+        let values: Vec<_> = page.lines("resources").into_iter().map(|(_, v, _)| v).collect();
         assert!(values.iter().all(|v| v == NONE || v == WAITING), "{values:?}");
     }
 

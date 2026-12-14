@@ -441,7 +441,7 @@ pub fn run_child() -> Result<()> {
                     stats.layout_ms
                 );
                 send(&Report::Prepared {
-                    key: key.clone(),
+                    key,
                     path,
                     stamp,
                     parse_ms: stats.load_ms,
@@ -452,7 +452,7 @@ pub fn run_child() -> Result<()> {
             }
             Err(e) => {
                 log::warn!("prelayout: {}: {e:#}", path.display());
-                send(&Report::Failed { key: key.clone(), path, stamp, error: format!("{e:#}") })?;
+                send(&Report::Failed { key, path, stamp, error: format!("{e:#}") })?;
             }
         }
     }

@@ -265,6 +265,22 @@ impl Calendar {
         self.month != month
     }
 
+    /// What shows pressed: the month arrows, the group toggle, the
+    /// landscape pager's arrows and counter, and the open day sheet.
+    #[allow(clippy::type_complexity)]
+    pub fn visual_state(
+        &self,
+    ) -> (bool, bool, bool, (usize, usize, bool, bool, bool), Option<(bool, bool, (usize, usize, bool, bool, bool))>)
+    {
+        (
+            self.prev.is_pressed(),
+            self.next.is_pressed(),
+            self.group_toggle.on,
+            self.pager.visual_state(),
+            self.sheet.as_ref().map(|s| s.visual_state()),
+        )
+    }
+
     /// Returns `Some(grouped)` when the "Group by book" preference changed.
     pub fn on_gesture(&mut self, g: &Gesture, t: &Theme, history: &History, l10n: L10n) -> Option<bool> {
         if let Some(sheet) = &mut self.sheet {
@@ -648,6 +664,11 @@ impl DaySheet {
         p.compact = true;
         p.place(Rect { y: list.bottom(), h: pager_h.max(1), ..content }, t);
         Self { day, sheet, group_toggle, pager: p, sum, toggle_row, list, per_page }
+    }
+
+    /// What shows pressed in the day sheet.
+    fn visual_state(&self) -> (bool, bool, (usize, usize, bool, bool, bool)) {
+        (self.sheet.is_pressed(), self.group_toggle.on, self.pager.visual_state())
     }
 
     fn on_gesture(&mut self, g: &Gesture, has_sessions: bool) -> DaySheetEvent {

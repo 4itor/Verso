@@ -7,11 +7,10 @@
 //! retained-URL accounting in the walk refuses a hostile feed the way
 //! Atom's does. Hrefs are resolved against the feed's final URL after
 //! redirects (OPDS 2 has no `xml:base`).
-use super::atom::{DEPTH_LIMIT, FEED_LIMIT, NODES_LIMIT, NotCatalog, URL_LIMIT, URLS_LIMIT, format_from_href};
+use super::atom::{DEPTH_LIMIT, FEED_LIMIT, NODES_LIMIT, NotCatalog, URL_LIMIT, URLS_LIMIT};
 use super::feed::*;
 use super::opensearch::Template;
 use super::url::resolve as resolve_url;
-use crate::library::format::BookFormat;
 use anyhow::{Result, ensure};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -256,18 +255,6 @@ fn is_acquisition_term(term: &str) -> bool {
 /// so escaping here would show the tags as text.
 fn summary_html(value: &str) -> String {
     cap_bytes(value, SUMMARY_LIMIT).to_owned()
-}
-
-/// The acquisition's format, with the Atom parser's rules: an explicit
-/// undecided type (`octet-stream`, or a link whose `indirectAcquisition`
-/// wraps it) never borrows the href's extension nor the inner type; a
-/// missing type falls back to the extension.
-fn acquisition_format(mime: &str, href: &str, has_indirect: bool) -> Option<BookFormat> {
-    let mime = mime.split(';').next().unwrap_or_default().trim();
-    if mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream") {
-        return if has_indirect { None } else { format_from_href(href) };
-    }
-    format_for_mime(mime)
 }
 
 /// A string field capped the way the Atom parser caps its element
@@ -797,7 +784,7 @@ impl Walker {
             // these. A restrictive kind stays restrictive however
             // readable its MIME is — only a kind-free link may be
             // inferred free from its format.
-            let mut access = match link.access() {
+            let access = match link.access() {
                 Some(access) => access,
                 None if wrapped => Access::Free,
                 None if mime_like && format_for_mime(ty).is_some() => Access::Free,
@@ -805,21 +792,10 @@ impl Walker {
             };
             let Some(href_raw) = link.href.as_deref() else { continue };
             let Some(href) = self.resolve(href_raw)? else { continue };
-            // The outer type alone decides the format: the link's own
+            // The outer type alone decides the format (see
+            // `acquisition_outer`, shared with Atom): the link's own
             // MIME when it carries one, else the wrapper's outer type.
-            // An explicit non-book outer type (`.acsm`) is `Other`
-            // whatever an inner type says.
             let mime = if mime_like { ty.to_owned() } else { indirect.unwrap_or_default() };
-            let outer_bad = {
-                let m = mime.split(';').next().unwrap_or_default().trim();
-                !m.is_empty()
-                    && !m.eq_ignore_ascii_case("application/octet-stream")
-                    && format_for_mime(m).is_none()
-                    && (wrapped || !mime_like)
-            };
-            if outer_bad {
-                access = Access::Other;
-            }
             drafts.push(Draft {
                 href,
                 mime,
@@ -829,38 +805,24 @@ impl Walker {
                 has_indirect: wrapped,
             });
         }
-        // Kepub demotion, as in Atom: a plain EPUB displaces kepubs
-        // seen before it, and a kepub after a plain EPUB is dropped.
-        let mut has_plain_epub = false;
-        let mut out: Vec<Acquisition> = Vec::new();
+        // Kepub demotion and its URL-retention refund are shared
+        // with Atom (`AcquisitionList`); only kept hrefs are charged.
+        let mut out = AcquisitionList::default();
         for draft in drafts {
-            let format = acquisition_format(&draft.mime, &draft.href, draft.has_indirect);
+            let (format, access) = acquisition_outer(&draft.mime, &draft.href, draft.has_indirect, draft.access);
             let kepub = is_kepub_mime(&draft.mime);
-            if format == Some(BookFormat::Epub) {
-                if kepub && has_plain_epub {
-                    continue;
-                }
-                if !kepub && !has_plain_epub {
-                    has_plain_epub = true;
-                    out.retain(|a| {
-                        if a.format == Some(BookFormat::Epub) {
-                            self.urls_retained -= a.href.len();
-                            return false;
-                        }
-                        true
-                    });
-                }
+            let len = draft.href.len();
+            let kept = out.push(
+                Acquisition { href: draft.href, format, length: draft.length, access, title: draft.title },
+                kepub,
+                &mut self.urls_retained,
+            );
+            if kept {
+                self.urls_retained += len;
+                ensure!(self.urls_retained <= URLS_LIMIT, "feed URLs are too large");
             }
-            self.charge(&draft.href)?;
-            out.push(Acquisition {
-                href: draft.href,
-                format,
-                length: draft.length,
-                access: draft.access,
-                title: draft.title,
-            });
         }
-        Ok(out)
+        Ok(out.into_vec())
     }
 }
 
@@ -1131,8 +1093,10 @@ mod tests {
         // `.acsm` outer type: never the inner EPUB's format, and Other.
         assert_eq!(got[0].1, None);
         assert_eq!(got[0].2, Access::Other);
-        // An octet-stream outer type borrows neither inner nor href.
+        // An octet-stream outer type borrows no inner type: the href
+        // decides the format (`.bin`: none), and the wrapper makes it Other.
         assert_eq!(got[1].1, None);
+        assert_eq!(got[1].2, Access::Other);
         // No wrapper: the href's extension decides.
         assert_eq!(got[2].1, Some(BookFormat::Epub));
         assert_eq!(got[3].1, None);
@@ -1141,6 +1105,110 @@ mod tests {
         assert_eq!(got[5].1, Some(BookFormat::Epub));
         assert_eq!(got[5].2, Access::Other);
         assert!(!b.acquisitions()[5].downloadable());
+    }
+
+    #[test]
+    fn same_acquisition_rules_give_same_links_in_atom_and_json() {
+        // One table over both parsers: each row is a sequence of
+        // (href, outer MIME, wrapped) links for one book, spelled
+        // in Atom (the outer MIME is the link's `type`; the wrapper
+        // a child naming an EPUB inside, which is never read) and
+        // in JSON (an unwrapped MIME is the link's `type` beside an
+        // open-access `rel`; a wrapped link's outer MIME is its
+        // first `indirectAcquisition` entry's, beside an
+        // open-access `type`). The same acquisition rules must give
+        // the same links from both.
+        type LinkCase = (&'static str, &'static str, bool);
+        type ExpectedLink = (&'static str, Option<BookFormat>, Access);
+        type Case = (Vec<LinkCase>, Vec<ExpectedLink>);
+        let epub = Some(BookFormat::Epub);
+        let pdf = Some(BookFormat::Pdf);
+        let cases: Vec<Case> = vec![
+            (vec![("a.epub", "application/epub+zip", false)], vec![("a.epub", epub, Access::Free)]),
+            (
+                vec![("params.epub", "application/epub+zip; charset=utf-8", false)],
+                vec![("params.epub", epub, Access::Free)],
+            ),
+            (vec![("wrapped.epub", "application/epub+zip", true)], vec![("wrapped.epub", epub, Access::Free)]),
+            (vec![("wrapped.pdf", "application/pdf", true)], vec![("wrapped.pdf", pdf, Access::Free)]),
+            (vec![("book.acsm", "application/vnd.adobe.acsm+xml", true)], vec![("book.acsm", None, Access::Other)]),
+            (vec![("book.azw3", "application/x-mobipocket-ebook", false)], vec![("book.azw3", None, Access::Free)]),
+            (vec![("book.azw3", "application/x-mobipocket-ebook", true)], vec![("book.azw3", None, Access::Other)]),
+            (vec![("licence.epub", "application/octet-stream", true)], vec![("licence.epub", epub, Access::Other)]),
+            (vec![("licence.bin", "application/octet-stream", true)], vec![("licence.bin", None, Access::Other)]),
+            (vec![("story.pdf", "application/octet-stream", false)], vec![("story.pdf", pdf, Access::Free)]),
+            (vec![("plain.epub", "", true)], vec![("plain.epub", epub, Access::Free)]),
+            (vec![("plain.epub", "", false)], vec![("plain.epub", epub, Access::Free)]),
+            (vec![("mystery.bin", "", false)], vec![("mystery.bin", None, Access::Free)]),
+            (vec![("a.kepub.epub", "application/kepub+zip", false)], vec![("a.kepub.epub", epub, Access::Free)]),
+            (
+                vec![("a.kepub.epub", "application/kepub+zip", false), ("a.epub", "application/epub+zip", false)],
+                vec![("a.epub", epub, Access::Free)],
+            ),
+            (
+                vec![("a.epub", "application/epub+zip", false), ("a.kepub.epub", "application/kepub+zip", false)],
+                vec![("a.epub", epub, Access::Free)],
+            ),
+            (
+                vec![("a.kepub.epub", "application/kepub+zip", true), ("a.epub", "application/epub+zip", true)],
+                vec![("a.epub", epub, Access::Free)],
+            ),
+            (
+                vec![
+                    ("a.pdf", "application/pdf", false),
+                    ("a.kepub.epub", "application/kepub+zip", false),
+                    ("a.epub", "application/epub+zip", false),
+                ],
+                vec![("a.pdf", pdf, Access::Free), ("a.epub", epub, Access::Free)],
+            ),
+        ];
+        let atom_link = |&(href, mime, wrapped): &LinkCase| {
+            let ty = if mime.is_empty() { String::new() } else { format!(" type=\"{mime}\"") };
+            if wrapped {
+                format!(
+                    "<link rel=\"http://opds-spec.org/acquisition\"{ty} href=\"{href}\"><opds:indirectAcquisition type=\"application/epub+zip\"/></link>"
+                )
+            } else {
+                format!("<link rel=\"http://opds-spec.org/acquisition\"{ty} href=\"{href}\"/>")
+            }
+        };
+        let open = "http://opds-spec.org/type/acquisition/open-access";
+        let json_link = |&(href, mime, wrapped): &LinkCase| {
+            if wrapped {
+                let outer = if mime.is_empty() { "{}".to_owned() } else { format!("{{\"type\":\"{mime}\"}}") };
+                format!(
+                    "{{\"href\":\"{href}\",\"type\":\"{open}\",\"properties\":{{\"indirectAcquisition\":[{outer}]}}}}"
+                )
+            } else if mime.is_empty() {
+                format!("{{\"href\":\"{href}\",\"type\":\"{open}\"}}")
+            } else {
+                format!(
+                    "{{\"href\":\"{href}\",\"rel\":\"http://opds-spec.org/acquisition/open-access\",\"type\":\"{mime}\"}}"
+                )
+            }
+        };
+        let got = |book: &Entry| -> Vec<(String, Option<BookFormat>, Access)> {
+            book.acquisitions().iter().map(|a| (a.href.clone(), a.format, a.access)).collect()
+        };
+        for (index, (links, expected)) in cases.iter().enumerate() {
+            let expected: Vec<(String, Option<BookFormat>, Access)> = expected
+                .iter()
+                .map(|&(href, format, access)| (format!("http://192.168.1.20:8080/{href}"), format, access))
+                .collect();
+            let atom_body = format!(
+                r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog"><title>T</title><entry><id>1</id><title>B</title>{}</entry></feed>"#,
+                links.iter().map(&atom_link).collect::<Vec<_>>().join("")
+            );
+            let atom = super::super::atom::parse(atom_body.as_bytes(), BASE, None).expect("atom feed");
+            assert_eq!(got(only_book(&atom)), expected, "atom case {index}: {links:?}");
+            let mut json_body = String::from(
+                r#"{"metadata":{"title":"T"},"publications":[{"metadata":{"title":"B","identifier":"urn:b"},"links":["#,
+            );
+            json_body.push_str(&links.iter().map(&json_link).collect::<Vec<_>>().join(","));
+            json_body.push_str("]}]}");
+            let json = parse_str(&json_body);
+            assert_eq!(got(only_book(&json)), expected, "json case {index}: {links:?}");
+        }
     }
 
     #[test]

@@ -662,6 +662,11 @@ fn copy_raw_copies_the_stored_bytes() {
     c.copy_raw(Rect::new(2, 0, 5, 5), &mut out);
     assert_eq!(&out[8..16], &[1, 2, 3, 255, 255, 255, 255, 255]);
     assert!(out[..8].iter().all(|&v| v == 0));
+    // Whole rows (clipped to the canvas) go as one run.
+    let mut out = vec![0u8; 4 * 2 * 4];
+    c.copy_raw(Rect::new(-1, 1, 9, 3), &mut out);
+    assert!(out[..16].iter().all(|&v| v == 0));
+    assert!(out[16..].iter().all(|&v| v == 255));
 }
 
 #[test]

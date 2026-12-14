@@ -15,7 +15,7 @@ impl Reader {
         if !self.page_map.is_empty() {
             return crate::document::GeneratedPages::Screen;
         }
-        stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some())
+        stable_pages(&self.bars, self.settings.page_chars(), self.pdf.is_some())
     }
     /// Offset for generated labels, pinned across relayouts until navigation.
     pub(super) fn shown_offset(&self) -> Option<u64> {
@@ -59,7 +59,7 @@ impl Reader {
         let mut contents = Contents::new(
             theme,
             self.screen,
-            &self.toc,
+            Arc::clone(&self.toc),
             self.page_numbering(),
             self.bars.text.as_deref(),
             self.shown_offset(),
@@ -320,17 +320,7 @@ impl Reader {
             let shown_off = self.shown_offset();
             match &mut self.overlay {
                 Overlay::Contents(contents) => {
-                    let numbering = page_numbering(
-                        &self.page_map,
-                        &self.bars.hidden,
-                        self.settings.page_numbers(),
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                    );
+                    let numbering = page_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                     contents.refresh_labels(
                         numbering,
                         self.bars.text.as_deref(),
@@ -341,16 +331,7 @@ impl Reader {
                     );
                 }
                 Overlay::Highlights(view) => {
-                    let numbering = notes_numbering(
-                        &self.page_map,
-                        self.settings.page_numbers(),
-                        stable_pages(
-                            &self.bars,
-                            self.bars.stable_screen,
-                            self.settings.page_chars(),
-                            self.pdf.is_some(),
-                        ),
-                    );
+                    let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                     view.refresh_keep(&self.annotations, numbering);
                 }
                 _ => {}
@@ -445,18 +426,13 @@ impl Reader {
 /// decision is latched (`stable_screen`): generated pages unless the book
 /// has no text or averages under 100 characters per screen page, waiting
 /// while the map or its decision is outstanding, and screen pages for a PDF.
-pub(super) fn stable_pages(
-    bars: &BarState,
-    stable_screen: Option<bool>,
-    chars: u32,
-    pdf: bool,
-) -> crate::document::GeneratedPages {
+pub(super) fn stable_pages(bars: &BarState, chars: u32, pdf: bool) -> crate::document::GeneratedPages {
     use crate::document::{GeneratedPages, StablePages};
     if pdf {
         return GeneratedPages::Screen;
     }
     let Some(text) = bars.text.as_deref() else { return GeneratedPages::Waiting };
-    match stable_screen {
+    match bars.stable_screen {
         None => GeneratedPages::Waiting,
         Some(true) => GeneratedPages::Screen,
         Some(false) => GeneratedPages::Generated(StablePages { length: text.length, chars }),
@@ -478,4 +454,24 @@ pub(super) fn notes_numbering<'a>(
     stable: crate::document::GeneratedPages,
 ) -> PageNumbering<'a> {
     PageNumbering { map, mode, hidden: Hidden::none(), stable }
+}
+/// Page numbers from disjoint fields, for a site holding overlay
+/// mutably: hidden pages counted, generated pages from stable_pages.
+pub(super) fn page_numbering_for<'a>(
+    map: &'a PageMap,
+    bars: &'a BarState,
+    settings: &Settings,
+    pdf: bool,
+) -> PageNumbering<'a> {
+    page_numbering(map, &bars.hidden, settings.page_numbers(), stable_pages(bars, settings.page_chars(), pdf))
+}
+/// Notes numbers from disjoint fields: raw numbers, with highlights and
+/// notes left out of hidden counting.
+pub(super) fn notes_numbering_for<'a>(
+    map: &'a PageMap,
+    bars: &'a BarState,
+    settings: &Settings,
+    pdf: bool,
+) -> PageNumbering<'a> {
+    PageNumbering { hidden: Hidden::none(), ..page_numbering_for(map, bars, settings, pdf) }
 }

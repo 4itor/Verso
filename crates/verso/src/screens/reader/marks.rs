@@ -283,16 +283,8 @@ impl Reader {
                     // A removed bookmark's mark goes when the list closes,
                     // which draws the page again.
                     if let Overlay::Highlights(view) = &mut self.overlay {
-                        let numbering = notes_numbering(
-                            &self.page_map,
-                            self.settings.page_numbers(),
-                            stable_pages(
-                                &self.bars,
-                                self.bars.stable_screen,
-                                self.settings.page_chars(),
-                                self.pdf.is_some(),
-                            ),
-                        );
+                        let numbering =
+                            notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                         view.after_remove(&self.annotations, numbering, cx.theme);
                     }
                 }
@@ -320,16 +312,8 @@ impl Reader {
                     }
                     annotations::NoteTarget::Existing(i) => self.annotations.set_note(i, note).map(|_| {
                         if let Overlay::Highlights(view) = &mut self.overlay {
-                            let numbering = notes_numbering(
-                                &self.page_map,
-                                self.settings.page_numbers(),
-                                stable_pages(
-                                    &self.bars,
-                                    self.bars.stable_screen,
-                                    self.settings.page_chars(),
-                                    self.pdf.is_some(),
-                                ),
-                            );
+                            let numbering =
+                                notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                             view.refresh_keep(&self.annotations, numbering);
                             view.close_note(cx.theme);
                         }
@@ -342,16 +326,8 @@ impl Reader {
             Event::DeleteNote(i) => match self.annotations.set_note(i, None) {
                 Ok(_) => {
                     if let Overlay::Highlights(view) = &mut self.overlay {
-                        let numbering = notes_numbering(
-                            &self.page_map,
-                            self.settings.page_numbers(),
-                            stable_pages(
-                                &self.bars,
-                                self.bars.stable_screen,
-                                self.settings.page_chars(),
-                                self.pdf.is_some(),
-                            ),
-                        );
+                        let numbering =
+                            notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                         view.refresh_keep(&self.annotations, numbering);
                         view.detail(i);
                     }
@@ -379,16 +355,8 @@ impl Reader {
                             cx.toast(cx.l10n.t("reader-highlight-style-error"), None);
                         }
                         if let Overlay::Highlights(view) = &mut self.overlay {
-                            let numbering = notes_numbering(
-                                &self.page_map,
-                                self.settings.page_numbers(),
-                                stable_pages(
-                                    &self.bars,
-                                    self.bars.stable_screen,
-                                    self.settings.page_chars(),
-                                    self.pdf.is_some(),
-                                ),
-                            );
+                            let numbering =
+                                notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                             view.refresh_keep(&self.annotations, numbering);
                         }
                     }

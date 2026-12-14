@@ -22,7 +22,6 @@ use crate::ui::theme::{INK, INK2, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, List, ListEvent, Pager, PagerEvent, Segment, Segmented, Toggle, TopBar, list};
 
-use super::SettingsScreen;
 use super::layout::{self, PageLayout, Placed};
 use super::model::{Face, Kind, Opt, Page, Row, RowEvent, RowId, Section, Window};
 
@@ -48,7 +47,7 @@ pub(super) struct SettingsPage<P: Page> {
     laid: Option<Laid>,
     /// Something reached the page (a touch, a key, a worker's news) since
     /// `laid` was built, so its own state may have changed.
-    stale: bool,
+    pub(super) stale: bool,
     /// The whole screen, for a paging page's orientation.
     screen: Rect,
     /// A paged page's pager, shown under the rows (see `Page::window`).
@@ -147,6 +146,7 @@ impl<P: Page> SettingsPage<P> {
     /// whether it reached the page (a row event, or a custom row's action).
     fn route(&mut self, g: &Gesture, cx: &mut EventCx) -> (Action, bool) {
         if self.top.on_gesture(g) {
+            let _ = self.page.flush(Some(cx));
             return (Action::Pop, false);
         }
         for i in 0..self.placed.len() {
@@ -259,7 +259,7 @@ fn update(widget: Option<Widget>, row: &Row, placed: &Placed, t: &Theme) -> Opti
 
 impl<P: Page> Screen for SettingsPage<P> {
     fn name(&self) -> &'static str {
-        self.page.id().log_name()
+        self.page.screen_name()
     }
 
     fn on_return(&mut self, cx: &mut EventCx) {
@@ -269,7 +269,7 @@ impl<P: Page> Screen for SettingsPage<P> {
     }
 
     fn relayout_state(&self, state: &mut RelayoutState) {
-        state.settings.push(SettingsScreen::Page(self.page.id()));
+        state.settings.push(self.page.relayout_screen());
     }
 
     /// The page comes back as it is (`relayout_state`), but an overlay,
@@ -439,6 +439,10 @@ impl<P: Page> Screen for SettingsPage<P> {
         self.page.on_sleep();
     }
 
+    fn on_quit(&mut self) -> anyhow::Result<()> {
+        self.page.flush(None)
+    }
+
     fn after_present(&mut self) {
         self.page.after_present();
     }
@@ -472,6 +476,7 @@ impl<P: Page> Screen for SettingsPage<P> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::SettingsScreen;
     use super::*;
     use crate::ui::fit::text_h;
 
@@ -618,7 +623,123 @@ pub(super) mod tests {
         assert!(redraws(&mut library, &t, screen, Gesture::Cancel(folders)));
         assert_eq!(draw(&mut library, &t, screen).gray_data(), plain.gray_data(), "drawn released");
     }
+    /// The screens that used to redraw on every touch: a finger move
+    /// redraws only when it lifts a press — a move over nothing held, and
+    /// a second move after the lift, change no pressed state and redraw
+    /// nothing. The press point is each screen's back arrow unless its
+    /// name says otherwise (UsbPrompt's Exit, SetupScreen's language
+    /// button on Welcome, UpdateScreen's Cancel while it waits).
+    #[test]
+    fn move_redraws_only_when_pressed_state_changes() {
+        use crate::geom::Point;
+        use crate::i18n::L10n;
+        use crate::platform::Waker;
+        use crate::screens::{
+            developer::DeveloperScreen,
+            dictionary_folders::DictionaryFolders,
+            downloads::DownloadsScreen,
+            folders::{FolderPicker, LibraryFolders},
+            gallery::Gallery,
+            get_dictionaries::GetDictionaries,
+            prompts::UsbPrompt,
+            setup::SetupScreen,
+            stats::StatsScreen,
+            transfer::TransferScreen,
+            update::UpdateScreen,
+        };
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
 
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+        let waker = || Waker::new(|| {});
+        let back_p = back(&t).center();
+
+        // A transfer session that serves nothing, as its own tests fake it.
+        let net = Arc::new(Mutex::new(crate::transfer::fake::Net {
+            wifi: true,
+            address: Some(std::net::Ipv4Addr::LOCALHOST),
+            ..Default::default()
+        }));
+        let mut device = crate::transfer::fake::device(&net, dir.path().join("markers"));
+        device.forced = Some(crate::transfer::Phase::Stopped(crate::transfer::Stop::Idle));
+
+        // UpdateScreen reads a job's start from its event context.
+        let version: verso_update::Version = "0.3.0".parse().unwrap();
+        let mut update_redraw = false;
+        let mut update = None;
+        with_cx(&t, screen, &mut update_redraw, |cx| {
+            update =
+                Some(UpdateScreen::new(&t, screen, store.updates(), waker(), crate::update::Job::Update(version), cx));
+        });
+
+        let lang_w = t.mm(34.0).min(screen.w - 2 * t.margin);
+        let rows: Vec<(&str, Box<dyn Screen>, Point)> = vec![
+            ("Developer", Box::new(DeveloperScreen::new(&t, screen, L10n::default())), back_p),
+            (
+                "FolderPicker",
+                Box::new(FolderPicker::at(
+                    &t,
+                    screen,
+                    Box::new(LibraryFolders { store: store.clone(), folders: Vec::new() }),
+                    dir.path().to_path_buf(),
+                    dir.path().to_path_buf(),
+                    L10n::default(),
+                )),
+                back_p,
+            ),
+            ("Downloads", Box::new(DownloadsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            ("GetDictionaries", Box::new(GetDictionaries::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "SettingsSearch",
+                Box::new(super::super::search::SettingsSearch::new(&t, screen, env(&store), "")),
+                back_p,
+            ),
+            (
+                "DictionaryFolders",
+                Box::new(DictionaryFolders::new(&t, screen, store.clone(), waker(), L10n::default())),
+                back_p,
+            ),
+            (
+                "Dictionaries",
+                Box::new(crate::screens::dictionaries::Dictionaries::new(&t, screen, store.clone(), waker(), None)),
+                back_p,
+            ),
+            (
+                "UsbPrompt",
+                Box::new(UsbPrompt::new(&t, screen, L10n::default())),
+                Point::new(screen.w / 2, screen.bottom() - t.mm(24.0) + t.button_h / 2),
+            ),
+            ("Gallery", Box::new(Gallery::new(&t, screen, Rc::new(crate::document::thread::Worker::stub()))), back_p),
+            ("Stats", Box::new(StatsScreen::new(&t, screen, store.clone(), waker())), back_p),
+            (
+                "Setup",
+                Box::new(SetupScreen::new(&t, screen, store.clone(), waker(), false)),
+                Point::new(screen.right() - t.margin - lang_w / 2, screen.y + t.margin + t.button_h / 2),
+            ),
+            ("Transfer", Box::new(TransferScreen::with_device(&t, screen, store.clone(), device, waker())), back_p),
+            (
+                "Update",
+                Box::new(update.expect("built above")),
+                Point::new(screen.w / 2, screen.bottom() - t.margin - t.button_h / 2),
+            ),
+            ("Drawer", Box::new(super::super::drawer::DrawerScreen::new(&t, screen, store.clone())), back_p),
+            (
+                "Folders",
+                Box::new(super::super::library::FoldersScreen::new(&t, screen, store.clone(), waker())),
+                back_p,
+            ),
+        ];
+
+        for (name, mut s, p) in rows {
+            draw(&mut *s, &t, screen);
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a move with nothing held");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Down(p)), "{name}: pressing redraws");
+            assert!(redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: the move lifting the press");
+            assert!(!redraws(&mut *s, &t, screen, Gesture::Move(p)), "{name}: a second move changes nothing");
+        }
+    }
     /// The rows kept between draws are built again for a save made
     /// elsewhere, and a page rebuilt after a turn lays itself out anew.
     #[test]

@@ -26,8 +26,10 @@ pub struct Written {
 
 /// StarDict's order: `g_ascii_strcasecmp`, then `strcmp` for ties.
 fn stardict_order(a: &str, b: &str) -> Ordering {
-    let lower = |s: &str| s.bytes().map(|b| b.to_ascii_lowercase()).collect::<Vec<_>>();
-    lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
 }
 
 /// Writes `<base>.ifo` and its companions; `base` is a path without
@@ -257,6 +259,45 @@ mod tests {
             );
         })
         .check();
+    }
+
+    #[test]
+    fn stardict_order_matches_the_allocating_comparator() {
+        // The old comparator, kept here as reference: lowercased copies,
+        // then bytewise.
+        fn old(a: &str, b: &str) -> Ordering {
+            let lower = |s: &str| s.bytes().map(|byte| byte.to_ascii_lowercase()).collect::<Vec<_>>();
+            lower(a).cmp(&lower(b)).then_with(|| a.cmp(b))
+        }
+        let words = [
+            "",
+            "a",
+            "A",
+            "apple",
+            "Apple",
+            "APPLE",
+            "apples",
+            "Banana",
+            "banana",
+            "cafÉ",
+            "café",
+            "cafe\u{301}",
+            "z",
+            "Zebra",
+            "ß",
+            "ss",
+            "кот",
+            "Кот",
+            "ёлка",
+            "Елка",
+            "_under",
+            "0zero",
+        ];
+        for a in words {
+            for b in words {
+                assert_eq!(stardict_order(a, b), old(a, b), "{a:?} vs {b:?}");
+            }
+        }
     }
 
     /// The same dictionary in shuffled input order writes byte-identical

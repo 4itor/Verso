@@ -210,7 +210,12 @@ pub(super) struct SettingsSearch {
     columns: Vec<List>,
     /// The rows a column holds.
     per: usize,
+    /// `(start, per, columns)` for which `columns` was built; `None` when
+    /// the index or results changed and rows must be rebuilt.
+    rows_for: Option<(usize, usize, usize)>,
     pager: Pager,
+    #[cfg(test)]
+    row_rebuilds: usize,
 }
 
 impl SettingsSearch {
@@ -239,7 +244,10 @@ impl SettingsSearch {
             debounce_at: None,
             columns: Vec::new(),
             per: 1,
+            rows_for: None,
             pager: Pager::new(1),
+            #[cfg(test)]
+            row_rebuilds: 0,
         };
         this.results = find(&this.index, query);
         this.place(t);
@@ -259,6 +267,7 @@ impl SettingsSearch {
         }
         self.index = index(t, self.screen, &self.env);
         self.results = find(&self.index, &self.query);
+        self.rows_for = None;
         self.place(t);
     }
 
@@ -269,6 +278,7 @@ impl SettingsSearch {
             self.query = self.field.value().to_owned();
             self.results = find(&self.index, &self.query);
             self.pager.page = 0;
+            self.rows_for = None;
             self.place(t);
         }
     }
@@ -287,9 +297,34 @@ impl SettingsSearch {
         cx.redraw();
     }
 
+    /// Rebuilds the column lists for `(start, per, columns)`.
+    fn rebuild_rows(&mut self, start: usize, per: usize, columns: usize) {
+        let l10n = self.env.store.l10n();
+        self.columns = (0..columns)
+            .map(|c| {
+                let from = (start + c * per).min(self.results.len());
+                let to = (from + per).min(self.results.len());
+                let rows = self.results[from..to]
+                    .iter()
+                    .map(|&i| {
+                        let entry = &self.index[i];
+                        list::Row::new(entry.name.clone()).sub(entry.sub(l10n)).icon(entry.page.icon()).chevron()
+                    })
+                    .collect();
+                List::new(rows)
+            })
+            .collect();
+        self.rows_for = Some((start, per, columns));
+        #[cfg(test)]
+        {
+            self.row_rebuilds += 1;
+        }
+    }
+
     /// Rows of `t.row2` between the top bar and the keyboard (or the bottom
     /// margin), in one column or two held sideways, and the pager below
-    /// them when the keyboard is down and they don't fit.
+    /// them when the keyboard is down and they don't fit. Rebuilds the
+    /// column rows only when the shown slice changed or was invalidated.
     fn place(&mut self, t: &Theme) {
         let s = self.screen;
         let top = s.y + t.top_bar + t.mm(2.0);
@@ -306,33 +341,16 @@ impl SettingsSearch {
         }
         self.pager.set(self.pager.page, pages);
         let area = Rect::new(s.x, top, s.w, per as i32 * t.row2);
-        let rects = if columns == 2 {
-            let (left, right) = area.split_left(area.w / 2);
-            vec![left, right]
-        } else {
-            vec![area]
-        };
+        let (left, right) = area.split_left(area.w / 2);
+        let rects = if columns == 2 { &[left, right][..] } else { &[area][..] };
         self.per = per;
-        let start = self.first();
-        let l10n = self.env.store.l10n();
-        self.columns = rects
-            .into_iter()
-            .enumerate()
-            .map(|(c, rect)| {
-                let from = (start + c * per).min(self.results.len());
-                let to = (from + per).min(self.results.len());
-                let rows = self.results[from..to]
-                    .iter()
-                    .map(|&i| {
-                        let entry = &self.index[i];
-                        list::Row::new(entry.name.clone()).sub(entry.sub(l10n)).icon(entry.page.icon()).chevron()
-                    })
-                    .collect();
-                let mut list = List::new(rows);
-                list.place(rect, t.row2, t.margin);
-                list
-            })
-            .collect();
+        let start = self.pager.page * per * columns;
+        if self.rows_for != Some((start, per, columns)) {
+            self.rebuild_rows(start, per, columns);
+        }
+        for (list, &rect) in self.columns.iter_mut().zip(rects) {
+            list.place(rect, t.row2, t.margin);
+        }
     }
 
     /// The first result on the page shown.
@@ -425,7 +443,63 @@ impl Screen for SettingsSearch {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+
+    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
+        if !self.field.focused {
+            return false;
+        }
+        self.edit(input, cx);
+        true
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.debounce_at
+    }
+
+    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        if self.debounce_at.is_some_and(|at| cx.now >= at) {
+            self.apply(cx.theme);
+            cx.redraw();
+        }
+        Action::None
+    }
+
+    /// Scripted screenshots wait for the results.
+    fn busy(&self) -> bool {
+        self.debounce_at.is_some()
+    }
+}
+
+impl SettingsSearch {
+    /// What shows pressed or open: the keyboard and its pressed key, the
+    /// back arrow, the field, the pager and each results column.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(
+        &self,
+    ) -> (
+        (bool, Rect, (bool, usize, bool, u8, Option<usize>)),
+        bool,
+        bool,
+        (usize, usize, bool, bool, bool),
+        Vec<(usize, Option<usize>, bool)>,
+    ) {
+        (
+            (self.keyboard.visible, self.keyboard.rect(), self.keyboard.visual_state()),
+            self.top.is_pressed(),
+            self.field.focused,
+            self.pager.visual_state(),
+            self.columns.iter().map(|c| c.visual_state()).collect(),
+        )
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         let t = cx.theme;
         if self.keyboard.visible
             && let Some(input) = self.keyboard.on_gesture_inside(&g, t)
@@ -462,31 +536,6 @@ impl Screen for SettingsSearch {
             }
         }
         Action::None
-    }
-
-    fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
-        if !self.field.focused {
-            return false;
-        }
-        self.edit(input, cx);
-        true
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.debounce_at
-    }
-
-    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
-        if self.debounce_at.is_some_and(|at| cx.now >= at) {
-            self.apply(cx.theme);
-            cx.redraw();
-        }
-        Action::None
-    }
-
-    /// Scripted screenshots wait for the results.
-    fn busy(&self) -> bool {
-        self.debounce_at.is_some()
     }
 }
 
@@ -766,5 +815,66 @@ mod tests {
             let names: Vec<_> = pages.iter().map(|p| p.name()).collect();
             assert_eq!(names, expected, "{query}");
         }
+    }
+
+    /// Key down, move and tap on the keyboard lay out geometry without
+    /// rebuilding result rows; rows rebuild once when the debounced query
+    /// changes, and a relayout still places the rows in their new rect.
+    #[test]
+    fn typing_rebuilds_rows_once_per_changed_query_and_relayout_places_them() {
+        use crate::geom::Point;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let t = Theme::for_dpi(300);
+        let mut search = SettingsSearch::new(&t, SCREEN, env(&store), "");
+        let baseline = search.row_rebuilds;
+        let kb = search.keyboard.rect();
+        // Top row of QWERTY: 'w' and 'i' -> "wi" matches Wi-Fi settings.
+        let key_w = Point::new(kb.x + kb.w * 3 / 20, kb.y + kb.h / 8);
+        let key_i = Point::new(kb.x + kb.w * 15 / 20, kb.y + kb.h / 8);
+        let mut redraw = false;
+        with_cx(&t, SCREEN, &mut redraw, |cx| {
+            // Down + Move cancels without rebuilding rows.
+            search.on_gesture(Gesture::Down(key_w), cx);
+            search.on_gesture(Gesture::Move(Point::new(key_w.x + 1, key_w.y)), cx);
+            // Down + Tap types each letter without rebuilding rows yet.
+            for p in [key_w, key_i] {
+                search.on_gesture(Gesture::Down(p), cx);
+                search.on_gesture(Gesture::Tap(p), cx);
+            }
+        });
+        assert_eq!(search.field.value(), "wi");
+        assert_eq!(search.row_rebuilds, baseline, "key down/move/tap should not rebuild rows");
+
+        with_cx(&t, SCREEN, &mut redraw, |cx| {
+            cx.now += SEARCH_DEBOUNCE;
+            search.on_tick(cx);
+        });
+        assert_eq!(search.row_rebuilds, baseline + 1, "debounced query change rebuilds once");
+        assert!(!search.shown().is_empty());
+
+        // Another key down/move that doesn't change the query doesn't rebuild.
+        with_cx(&t, SCREEN, &mut redraw, |cx| {
+            search.on_gesture(Gesture::Down(key_w), cx);
+            search.on_gesture(Gesture::Move(key_w), cx);
+        });
+        assert_eq!(search.row_rebuilds, baseline + 1);
+
+        // Relayout with the same slice still places the columns into the new rect.
+        let before_rect = search.columns[0].rect();
+        search.screen.y += 20;
+        search.place(&t);
+        assert_eq!(search.row_rebuilds, baseline + 1, "same slice does not rebuild rows");
+        assert_eq!(search.columns[0].rect().y, before_rect.y + 20, "relayout still places rows");
+        search.screen.y -= 20;
+
+        // Dismissing the keyboard grows the list area and places the rows over it.
+        let before_bottom = search.columns[0].rect().bottom();
+        with_cx(&t, SCREEN, &mut redraw, |cx| {
+            assert!(search.on_text_input(&TextInput::Submit, cx));
+        });
+        assert!(search.columns[0].rect().bottom() > before_bottom);
+        assert!(!search.shown().is_empty());
     }
 }

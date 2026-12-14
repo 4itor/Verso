@@ -348,7 +348,7 @@ impl Screen for Books {
                 self.draw_group_tile(cx, i, cell);
                 continue;
             }
-            let book = &self.books[i - self.lead()];
+            let Some(book) = self.books.get(&self.index.books, i - self.lead()) else { continue };
             let cover = self.cover_rect(cell, t);
             let tag = format_tag(book).filter(|_| self.format_tags && !self.is_home());
             draw_cover(cx, book, cover, &self.store, &mut self.thumbnails, tag);

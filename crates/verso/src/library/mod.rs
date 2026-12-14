@@ -253,7 +253,12 @@ impl LibraryIndex {
     /// Inserts one newly received book using the same identity rules as a scan
     /// (`assign_ids`), without running a filesystem scan pass or cloning the
     /// index.
-    pub fn add_book(&mut self, mut book: Book) -> Book {
+    pub fn add_book(&mut self, book: Book) -> Book {
+        self.add_book_with_dropped(book).0
+    }
+    /// Like [`Self::add_book`], also returning any replaced same-path entry or
+    /// taken-over tombstone dropped from the index.
+    pub(crate) fn add_book_with_dropped(&mut self, mut book: Book) -> (Book, Vec<Book>) {
         book.path = collections::normalize(&book.path);
         book.available = true;
         book.metadata_pending = false;
@@ -330,10 +335,18 @@ impl LibraryIndex {
         };
         // Drop any replaced entry at `book.path` and any unavailable tombstone
         // whose identity moved onto this available book.
-        self.books.retain(|b| b.path != book.path && (b.available || b.id != book.id));
+        let mut dropped = Vec::new();
+        let mut i = 0;
+        while i < self.books.len() {
+            if self.books[i].path == book.path || (!self.books[i].available && self.books[i].id == book.id) {
+                dropped.push(self.books.remove(i));
+            } else {
+                i += 1;
+            }
+        }
         let added = book.clone();
         self.books.push(book);
-        added
+        (added, dropped)
     }
 }
 impl Default for LibraryIndex {
@@ -366,6 +379,19 @@ impl PathChange {
             Self::Add(book) => {
                 index.add_book((**book).clone());
             }
+        }
+    }
+    /// [`Self::apply`], noting in `touched` the ids an `Add` touched: the
+    /// entry's at its path and the added book's (also the id of a tombstone it
+    /// took over). Home looks at these again (`Store::add_to_home`).
+    #[cfg(test)]
+    pub fn apply_noting_adds(&self, index: &mut LibraryIndex, touched: &mut Vec<String>) {
+        if let Self::Add(book) = self {
+            let (added, dropped) = index.add_book_with_dropped((**book).clone());
+            touched.extend(dropped.into_iter().map(|b| b.id));
+            touched.push(added.id);
+        } else {
+            self.apply(index);
         }
     }
     /// Updates Home's library counts for this edit. A removed text file's

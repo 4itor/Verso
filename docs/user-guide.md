@@ -548,6 +548,14 @@ Reader Menu.
   - **Screenshot**, which saves a picture of the screen three seconds after
     you tap it (see below).
 
+Hold a tile for about half a second to open its settings instead of switching
+it. Dark mode opens **Dark mode**, and Wi-Fi, SSH and Transfer open **Wi-Fi &
+transfer**. Orientation and Animation open **Display**, Refresh opens **Full
+refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading** and Sync
+opens **Progress sync**. The settings open over the screen you are on, so Back
+returns you to it. You can lift your finger anywhere, and nothing on the
+settings page changes. The other tiles do nothing when held.
+
 Choose and order the tiles in **Settings → Display → Interface → Top Drawer**. Tap a tile's
 number to turn it off, ▲ or ▼ to move it, or a tile under **More tiles** to add
 it. **Settings** always stays last. **Reset to default** brings back the tiles
@@ -773,7 +781,9 @@ books reopen instantly.
   - **Crop margins** trims blank margins automatically.
   - **Contrast**, from `-3` to `+5`.
 - **Layout:** open it with **Layout** in the Reader Menu, or from **Settings →
-  Reading → Page layout**. It's a full-screen editor.
+  Reading → Page layout**. It's a full-screen editor. While reading, you can
+  also hold the bottom bar to open it. When the bottom bar is off, holding the
+  progress line at the bottom works too.
   - **Top bar** (off by default) and **Bottom bar** (on by default, showing the
     chapter title, page / total and percent) each have three slots: left,
     centre and right. Tap any slot to choose what goes there (such as chapter
@@ -1005,8 +1015,9 @@ headwords automatically:
 ### Using the lookup card
 
 Tap the word in the card's header to edit it. Use `‹` and `›`, or tap the
-dictionary's name, to switch between matches. In portrait, `⤢` expands the
-card. **Tap any word in a definition** to look that word up too, up to 24 levels
+dictionary's name, to switch between matches. Hold the dictionary's name to
+open **Manage dictionaries**; Back returns to the card. In portrait, `⤢`
+expands the card. **Tap any word in a definition** to look that word up too, up to 24 levels
 deep; `←` steps back.
 
 The card first opens expanded. After that, it opens at the size you last chose
@@ -1060,6 +1071,13 @@ already signed in keep working.
 
 The page uses the same language as Verso's interface.
 
+Each tab, open picture, highlights view and Files folder has its own place
+in the page address. The browser's **Back** and **Forward** move between
+them, so Back closes an open picture or preview instead of leaving the
+page. Back closes an open dialog first, without closing the picture or
+preview under it. Reloading the page, or opening an address you copied or
+bookmarked, takes you back to where you were.
+
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
 again afterwards (right away when Automatic Wi-Fi is off, or after 3 minutes
 when it's on). Transfer stops when you tap **Done**, when the Kindle sleeps,
@@ -1074,12 +1092,21 @@ when you exit to connect over USB, or after 10 minutes without activity.
 - **Highlights:** the books you highlighted in, with a search of their own.
   Tap a book's title or its eye button to preview its highlights, notes and
   bookmarks on the page, grouped by chapter and shown in each highlight's
-  style and colour. The preview has no page numbers. Chapters appear in the
-  order you first highlighted in them, which can differ from the book's order.
+  style and colour. The preview has no page numbers, and you can search
+  inside it. Chapters appear in the order you first highlighted in them,
+  which can differ from the book's order. **Copy** on a highlight card copies
+  its text, its note when it has one, and the book's title and author.
   Download one book's highlights as Markdown, or all of them with **Download
-  all (.zip)**.
-- **Screenshots:** the pictures taken with the Screenshot tile, newest first.
-  You can download or delete each one, or download them all as one zip.
+  all (.zip)**. The **All highlights** view searches the text of every
+  highlight and note in every book. You can filter it to notes, bookmarks or
+  one colour at a time, and each result names its book and opens that book's
+  preview.
+- **Screenshots:** the pictures taken with the Screenshot tile. **Newest**
+  shows them newest first and **Oldest** reverses the order. You can download
+  or delete each one, or download them all as one zip. Opening one shows it
+  full-screen, with **Download** and **Delete** buttons and buttons to step
+  to the previous and next picture. Long-press the picture to use your
+  phone's own menu for it, such as saving it to your photos or sharing it.
 - **Dictionaries:** upload StarDict archives or loose files, and remove
   installed dictionaries. Verso rescans its dictionaries when you tap **Done**.
 - **Files:** browse `/mnt/us`, with shortcuts to *Books*, *Fonts*,
@@ -1307,6 +1334,29 @@ day, and not below 20% battery unless the Kindle is charging.
   with such a highlight, that version can't save new highlights, notes or
   bookmarks until you update again.
 
+### Updating without Wi-Fi
+
+If your Kindle never goes online, you can update it from a file. This works from Verso 0.6.0 on. An older Verso doesn't look for files, so update it once by unpacking the release zip by hand, as for a first install, or update it online.
+
+1. Connect the Kindle to your computer and copy `verso-<version>.zip` to the top folder of the Kindle drive, or to its `documents` folder. This is the same zip as a first install, and it stays packed. On a Kobo, copy `verso-<version>-kobo.zip` to the top folder of the drive.
+2. Check that you copied the zip itself. Some browsers and computers unpack a zip when it downloads (Safari on macOS may), and Verso can't use the unpacked folder.
+3. If you installed any downloads from the list below, such as fonts or Russian word forms, copy their files from the same release beside the zip. They are named like `fonts-serif-<version>.tar.gz` (`kobo-fonts-serif-<version>.tar.gz` on a Kobo). A download you installed keeps the old version of its files until you do this, so the update waits for the file of any installed download that the new release changes. A file for a download you haven't installed is installed along with the update.
+4. Eject the Kindle and start Verso.
+
+Home and **Settings → Updates & downloads** now offer the update as coming from a file, with its release notes. **Update** restarts Verso into the new version. It uses the same checks, 2-minute trial, automatic rollback and **Go back** as an online update, and it never turns Wi-Fi on. **Skip this version** works as it does for an online update. **Later** hides the offer until you start Verso again or copy a different file.
+
+Once the new version has started, Verso deletes the files the next time it starts, you open **Settings → Updates & downloads** or you install another update from a file. If the update is rolled back, it keeps them. Only the files the update used are deleted: other copies, such as an older zip or a second copy in another folder, stay until you delete them.
+
+Verso ignores a file it can't use. **Settings → Updates & downloads** names up to three of them, each with a reason:
+
+- *is for an older Verso*: the release is older than the one you have.
+- *isn’t a Verso release zip from 0.6.0 or later*: the zip is from an older release, or someone unpacked it and zipped it again. Copy the zip from the release page without changing it.
+- *needs a newer Verso*: the release uses a format your Verso can't read yet. Update Verso online, or by hand, first.
+- *isn’t signed by Verso, so it was ignored*: the file isn't an official release, or it was changed after Verso signed it.
+- *is damaged*: the copy is incomplete or broken. Copy it again.
+
+A damaged download file stops the update before anything changes. A message names the file, and you copy it again.
+
 ### Downloads
 
 **Settings → Updates & downloads → Downloads** links to **Get dictionaries**,
@@ -1331,6 +1381,16 @@ needed:
 book, and use the same safety checks and rollback as an update. Installing a
 download requires the latest version of Verso. Removing one doesn't need Wi-Fi;
 its files are cleaned up at the next update or download.
+
+To install a download without Wi-Fi, copy its file from the release of the
+version you have installed, such as `fonts-serif-<version>.tar.gz`, to the same
+place as an update zip: the top folder of the Kindle drive or its `documents`
+folder. Downloads then lists it as *From a file on your Kindle*, and **Install**
+uses the file instead of downloading. Verso deletes the file once the download
+is installed. A file from another release isn't used. This works once the
+version you have came from an update made by Verso 0.6.0 or later, or from
+unpacking its release zip. It also needs Verso to be up to date with the newest
+release it knows of; otherwise, update Verso first.
 
 After fonts change, Verso lays out books again. Books that Verso hasn't
 prepared in the background may take longer to open the first time.
@@ -1384,7 +1444,7 @@ Two pages are worth a note:
   file comes back. Thin fonts can be hard to read at small sizes on e-ink.
 - **Language** (in Display → Interface) sets the language of Verso's menus,
   buttons and messages: English, Russian, Catalan, Brazilian Portuguese,
-  European Portuguese or Bulgarian. The change applies at once, with one full
+  European Portuguese, Bulgarian or Spanish. The change applies at once, with one full
   refresh. Text that isn't translated yet shows in English. Choosing a
   language also adds its keyboard layout, when Verso has one.
 - **Advanced → Background prelayout** lets Verso prepare books you’re likely
@@ -1429,13 +1489,15 @@ shows no firmware version there yet.
 - **Resources:** **RAM free / total** is the memory still available to
   apps, then all the memory the Kindle has. **Verso RAM used** is how much
   of it Verso itself holds. **Storage free / total** is the space left for
-  your books and files, then the size of that storage. The processor rows
-  show how busy it is and how much of it Verso is using, and **Load** shows
-  the load average. Where the kernel is too old to report available memory
-  (the Paperwhite 2, Basic 1 and Voyage), Verso works out the free figure
-  itself and marks it *(est.)*. Auto-refresh re-reads the memory, processor
-  and load figures; storage is read when the page opens and when you tap
-  **Refresh**.
+  your books and files, then the size of that storage. The RAM and storage
+  rows also show the percentage that is free. **Verso RAM used** shows
+  Verso's percentage of all the memory. A percentage is left out when the
+  row has no room for it. The processor rows show how busy it is and how
+  much of it Verso is using, and **Load** shows the load average. Where
+  the kernel is too old to report available memory (the Paperwhite 2,
+  Basic 1 and Voyage), Verso works out the free figure itself and marks it
+  *(est.)*. Auto-refresh re-reads the memory, processor and load figures;
+  storage is read when the page opens and when you tap **Refresh**.
 - **Auto-refresh:** *Off* or *3s*. It starts Off every time the page opens,
   and again if you turn the screen. Verso does not remember it, because
   re-reading costs battery and a little screen wear, and the readings then

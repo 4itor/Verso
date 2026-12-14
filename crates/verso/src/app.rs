@@ -168,6 +168,9 @@ pub struct App {
     net_seen: u64,
     /// The drawer's Sleep tile, for the platform (`take_sleep_request`).
     sleep_request: bool,
+    /// The area the drawer covered when its Sleep tile asked: a refusal
+    /// returns to the screen and flashes it.
+    sleep_drawer: Option<Rect>,
     /// A problem report the drawer's Report tile is building.
     report: Option<crate::report::Building>,
     /// The drawer's Sync tile sent *Sync now* and waits for the answer
@@ -243,6 +246,7 @@ impl App {
             net: None,
             net_seen: 0,
             sleep_request: false,
+            sleep_drawer: None,
             report: None,
             syncing: None,
             screenshot_pending: false,
@@ -293,21 +297,11 @@ impl App {
     /// Tells every screen about a saved dark mode switch, and shows it once
     /// the top one has re-rendered.
     fn switch_dark(&mut self, dark: bool) {
-        let mut cx = EventCx {
-            theme: &self.theme,
-            screen: self.canvas.bounds(),
-            l10n: self.l10n,
-            now: Instant::now(),
-            battery: self.battery,
-            toast: &mut self.toast,
-            forced: &mut self.forced,
-            needs_redraw: &mut self.needs_redraw,
-            swipe: &mut self.swipe,
-            dark,
-        };
-        for screen in &mut self.stack {
-            screen.set_dark(dark, &mut cx);
-        }
+        self.with_event_cx(dark, |cx, stack| {
+            for screen in stack {
+                screen.set_dark(dark, cx);
+            }
+        });
         if self.stack.last().is_some_and(|s| s.waiting_for_dark()) {
             self.dark_pending = Some((dark, Instant::now() + DARK_SWITCH_WAIT));
         } else {
@@ -709,7 +703,7 @@ impl App {
             if screenshot {
                 self.start_screenshot(screenshot::Shot::of(&self.canvas));
             }
-            let updates = damage::plan(&damage::Tiles::clean(bounds), bounds, &[], RefreshMode::Ui, &forced);
+            let updates = damage::plan_forced(bounds, &forced);
             self.remember_fast_debt(&updates);
             log::trace!("frame: canvas kept, {} update(s)", updates.len());
             return updates;
@@ -782,12 +776,14 @@ impl App {
             self.diff.mark_canvas_as_baseline();
             vec![Update { rect: bounds, mode: strongest }]
         } else {
-            // Pixels covered by a forced flash (Clean or Full) will be sent to the panel
-            // with the strongest mode anyway: tile diffing neither reads them
-            // (most of a grid-only library frame's diff time) nor emits a
+            // Pixels covered by a forced refresh of Ui or stronger (a List
+            // page, a flash, `Fast` debt) go out at that mode anyway, since
+            // DrawCx::hint only emits Fast or Ui: tile diffing neither reads
+            // them (most of a library frame's diff time), nor binarizes a
+            // `Fast` hint's grays there that would go out at Ui, nor emits a
             // redundant Ui update along unaligned edges of the forced rect.
-            let flashed: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Clean).map(|u| u.rect).collect();
-            self.diff.present(&mut self.canvas, &flashed, &hints, RefreshMode::Ui, &forced)
+            let skipped: Vec<Rect> = forced.iter().filter(|u| u.mode >= RefreshMode::Ui).map(|u| u.rect).collect();
+            self.diff.present(&mut self.canvas, &skipped, &hints, RefreshMode::Ui, &forced)
         };
         let diffed = sync_time + diff_started.elapsed();
         self.remember_fast_debt(&updates);
@@ -887,11 +883,8 @@ impl App {
             return;
         }
         if let Some(mut prompt) = self.usb_prompt.take() {
-            let mut action = Action::None;
-            self.with_screen(|_, cx| {
-                action = prompt.on_gesture(g, cx);
-                Action::None
-            });
+            let dark = self.dark_mode();
+            let action = self.with_event_cx(dark, |cx, _stack| prompt.on_gesture(g, cx));
             match action {
                 Action::Exit => self.ask_exit(true),
                 Action::Pop => self.needs_redraw = true,
@@ -1337,6 +1330,9 @@ impl App {
                 self.l10n.fmt("sleep-refused-failed", &[("device", crate::platform::device_name().into())])
             }
         };
+        if let Some(area) = self.sleep_drawer.take() {
+            self.flash_drawer_area(area);
+        }
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.needs_redraw = true;
     }
@@ -1361,6 +1357,7 @@ impl App {
         // Cancel captures before dropping raw touch state, including overlays.
         self.on_gesture(Gesture::Cancel(crate::geom::Point::default()));
         self.drop_drawer();
+        self.sleep_drawer = None;
         // The requested frame never drew; the wake frame is a different screen.
         self.screenshot_pending = false;
         // `end_countdown` drops the pill too: `Instant` doesn't advance across
@@ -1583,20 +1580,7 @@ impl App {
             // The Books screen at the stack's bottom leaves its book and
             // opens the guide; a book that wouldn't save keeps Settings.
             let dark = self.dark_mode();
-            let bounds = self.canvas.bounds();
-            let mut cx = EventCx {
-                theme: &self.theme,
-                screen: bounds,
-                l10n: self.l10n,
-                now: Instant::now(),
-                battery: self.battery,
-                toast: &mut self.toast,
-                forced: &mut self.forced,
-                needs_redraw: &mut self.needs_redraw,
-                swipe: &mut self.swipe,
-                dark,
-            };
-            if !self.stack[0].open_user_guide(&mut cx) {
+            if !self.with_event_cx(dark, |cx, stack| stack[0].open_user_guide(cx)) {
                 return;
             }
         }
@@ -1622,22 +1606,7 @@ impl App {
         // The catalogue stays under Books while it tries, so a failure
         // leaves the stack as it was (its sheet still open).
         let dark = self.dark_mode();
-        let bounds = self.canvas.bounds();
-        let opened = {
-            let mut cx = EventCx {
-                theme: &self.theme,
-                screen: bounds,
-                l10n: self.l10n,
-                now: Instant::now(),
-                battery: self.battery,
-                toast: &mut self.toast,
-                forced: &mut self.forced,
-                needs_redraw: &mut self.needs_redraw,
-                swipe: &mut self.swipe,
-                dark,
-            };
-            self.stack[0].open_book(&book, &mut cx)
-        };
+        let opened = self.with_event_cx(dark, |cx, stack| stack[0].open_book(&book, cx));
         if opened {
             self.stack.truncate(1);
             self.with_screen(|screen, cx| {
@@ -1657,9 +1626,10 @@ impl App {
         }
     }
 
-    fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
-        let dark = self.dark_mode();
-        let Some(screen) = self.stack.last_mut() else { return };
+    /// Runs `f` with a fresh `EventCx` for `dark` and the screen stack, so
+    /// a closure can reach a stack screen while holding the context (the
+    /// fields the context borrows are disjoint from the stack).
+    fn with_event_cx<R>(&mut self, dark: bool, f: impl FnOnce(&mut EventCx, &mut Vec<Box<dyn Screen>>) -> R) -> R {
         let mut cx = EventCx {
             theme: &self.theme,
             screen: self.canvas.bounds(),
@@ -1672,8 +1642,15 @@ impl App {
             swipe: &mut self.swipe,
             dark,
         };
-        let action = f(screen.as_mut(), &mut cx);
-        self.apply(action);
+        f(&mut cx, &mut self.stack)
+    }
+
+    fn with_screen(&mut self, f: impl FnOnce(&mut dyn Screen, &mut EventCx) -> Action) {
+        let dark = self.dark_mode();
+        let action = self.with_event_cx(dark, |cx, stack| stack.last_mut().map(|screen| f(screen.as_mut(), cx)));
+        if let Some(action) = action {
+            self.apply(action);
+        }
     }
 
     fn apply(&mut self, action: Action) {

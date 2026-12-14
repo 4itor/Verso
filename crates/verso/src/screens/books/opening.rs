@@ -14,7 +14,7 @@ pub(super) fn prelayout_allowed(mode: PrelayoutMode, battery: Option<Battery>) -
 
 impl Books {
     fn listed_books(&self) -> impl Iterator<Item = &Book> {
-        self.books.iter().chain(self.home.books.iter().map(|e| &e.book))
+        self.shown_books().chain(self.home.books.iter().map(|e| &e.book))
     }
     pub(super) fn book(&self, id: &str) -> Option<&Book> {
         self.listed_books().find(|b| b.id == id)
@@ -230,6 +230,7 @@ impl Books {
         self.library.pause(true);
         self.clear_thumbnails();
         let settings = self.store.settings();
+        let font_hinting = settings.font_hinting;
         self.worker.set_dark(settings.dark_mode);
         let (mut layout, typography, page) = self.open_settings(&settings, t);
         let language = crate::library::language::resolve(&book.metadata.language, saved.language.as_ref());
@@ -241,7 +242,7 @@ impl Books {
             self.store.clone(),
             id,
             self.generation,
-            settings.clone(),
+            settings,
             self.fonts.clone(),
             saved.position.clone(),
         ));
@@ -257,7 +258,7 @@ impl Books {
         self.reader.as_mut().unwrap().hide_notes(saved.hide_notes);
         self.reader.as_mut().unwrap().hidden_sections(saved.hidden_sections.clone());
         self.reader.as_mut().unwrap().reading_mark(saved.reading_mark.clone());
-        self.worker.send(Command::Hinting(settings.font_hinting));
+        self.worker.send(Command::Hinting(font_hinting));
         self.worker.send(Command::Open {
             generation: self.generation,
             path,
@@ -338,6 +339,7 @@ impl Books {
         let started = std::time::Instant::now();
         let lead = self.lead();
         let books = &self.books;
+        let index = &self.index.books;
         let (mut reads, mut listed) = load_states(
             &self.store,
             &mut self.states,
@@ -345,10 +347,10 @@ impl Books {
             self.grid
                 .cells()
                 .into_iter()
-                .filter_map(|(i, _)| i.checked_sub(lead).and_then(|j| books.get(j)).map(|b| b.id.as_str())),
+                .filter_map(|(i, _)| i.checked_sub(lead).and_then(|j| books.get(index, j)).map(|b| b.id.as_str())),
         );
         if !self.states_loaded {
-            let missing = self.books.iter().filter(|b| !self.states.contains_key(&b.id)).count();
+            let missing = self.shown_books().filter(|b| !self.states.contains_key(&b.id)).count();
             if missing > LISTED_STATES {
                 self.request_states(missing);
             } else {
@@ -356,7 +358,7 @@ impl Books {
                     &self.store,
                     &mut self.states,
                     &mut self.states_loaded,
-                    self.books.iter().map(|b| b.id.as_str()),
+                    self.books.iter(&self.index.books).map(|b| b.id.as_str()),
                 );
                 (reads, listed) = (reads + rest.0, listed || rest.1);
             }

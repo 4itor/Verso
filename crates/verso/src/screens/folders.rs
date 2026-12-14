@@ -264,7 +264,24 @@ impl Screen for FolderPicker {
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
-        cx.redraw();
+        let before = self.visual_state();
+        let action = self.gesture(g, cx);
+        if !matches!(g, Gesture::Move(_)) || !matches!(action, Action::None) || self.visual_state() != before {
+            cx.redraw();
+        }
+        action
+    }
+}
+
+impl FolderPicker {
+    /// What shows pressed: the back arrow, the pager's arrows, the row
+    /// held and the Add button.
+    #[allow(clippy::type_complexity)]
+    fn visual_state(&self) -> (bool, (usize, usize, bool, bool, bool), (usize, Option<usize>, bool), bool) {
+        (self.top.is_pressed(), self.pager.visual_state(), self.list.visual_state(), self.add.is_pressed())
+    }
+
+    fn gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if self.top.on_gesture(&g) {
             return Action::Pop;
         }

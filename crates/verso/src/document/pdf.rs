@@ -18,7 +18,8 @@
 //!   viewport and capped at [`MAX_PANEL_ZOOM`] times the whole-page scale;
 //!   a page without panels is one `Page` part. See [`page_parts`].
 //!   Panels are found only while Panels is on or for a long-press, once
-//!   per page and direction, and kept in memory with the document.
+//!   per page and direction, and kept in memory with the document for the
+//!   `PANEL_PAGES` pages nearest the last one found.
 //! - **Direction:** a comic reads right to left when its `PdfView` says so,
 //!   or else its ComicInfo `Manga` is `YesAndRightToLeft`; that orders
 //!   panels and puts the right half first in `Columns`.
@@ -40,6 +41,7 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -94,6 +96,9 @@ pub const GRID_OVERLAP: f32 = 0.08;
 const SEARCH_MAX_HITS: usize = 500;
 /// Quads read per page per search; more hits on one page are dropped.
 const SEARCH_PAGE_QUADS: usize = 512;
+/// How many pages' panels `PdfDocument` keeps (per direction): far more
+/// than reading back and forth visits, bounded on a huge comic.
+const PANEL_PAGES: usize = 256;
 /// Characters of context around a search hit.
 const SNIPPET_BEFORE: usize = 80;
 const SNIPPET_AFTER: usize = 160;
@@ -820,9 +825,12 @@ impl Pdf {
     /// (`[x0, y0, x1, y1]`, one per line it spans), and the page's text
     /// when there are any (from the same pass, so hyphenated line ends are
     /// joined as the search joins them).
-    fn search(&self, page: usize, needle: &CStr) -> Result<(Vec<Vec<[f32; 4]>>, String)> {
-        let mut quads = vec![0f32; SEARCH_PAGE_QUADS * 8];
-        let mut marks = vec![0 as c_int; SEARCH_PAGE_QUADS];
+    /// `scratch` holds MuPDF's quads and marks, kept across a search's
+    /// pages; only the first `count` of each are read back.
+    fn search(&self, page: usize, needle: &CStr, scratch: &mut SearchScratch) -> Result<(Vec<Vec<[f32; 4]>>, String)> {
+        let SearchScratch { quads, marks } = scratch;
+        quads.resize(SEARCH_PAGE_QUADS * 8, 0.0);
+        marks.resize(SEARCH_PAGE_QUADS, 0);
         let mut count = 0;
         let (mut text, mut len) = (std::ptr::null_mut(), 0usize);
         let code = unsafe {
@@ -842,7 +850,7 @@ impl Pdf {
         self.check(code)?;
         let text = take_text(text, len);
         let mut hits: Vec<Vec<[f32; 4]>> = Vec::new();
-        for (q, &mark) in quads.as_chunks::<8>().0.iter().zip(&marks).take(count.max(0) as usize) {
+        for (q, &mark) in quads.as_chunks::<8>().0.iter().zip(marks.iter()).take(count.max(0) as usize) {
             let xs = [q[0], q[2], q[4], q[6]];
             let ys = [q[1], q[3], q[5], q[7]];
             let rect = [
@@ -977,7 +985,19 @@ struct Search {
     next: usize,
     found: usize,
     status: SearchStatus,
+    scratch: SearchScratch,
 }
+
+/// [`Pdf::search`]'s buffers (about 18 KiB), allocated once per search.
+#[derive(Default)]
+struct SearchScratch {
+    quads: Vec<f32>,
+    marks: Vec<c_int>,
+}
+
+/// What a page's parts depend on besides the page: its crop, the view,
+/// Panels on a comic, the direction and the viewport's size.
+type PartsKey = (usize, Option<CropBox>, View, bool, bool, (i32, i32));
 
 /// An open PDF on `verso-book`: the view it is shown in and the page and
 /// part on screen.
@@ -991,8 +1011,13 @@ pub struct PdfDocument {
     part: usize,
     sizes: HashMap<usize, (f32, f32)>,
     /// Panels found per page and direction (empty where there are none),
-    /// beside `sizes`.
+    /// beside `sizes`. At most `panel_cap` entries: the page farthest
+    /// from a new one makes room (found again if it comes back).
     panel_boxes: HashMap<(usize, bool), Vec<CropBox>>,
+    panel_cap: usize,
+    /// The last parts worked out, with what they came from: drawing a page
+    /// asks for its parts several times.
+    parts_memo: Option<(PartsKey, Arc<[Part]>)>,
     /// Whether a page drew images, for the pages drawn so far.
     images: HashMap<usize, bool>,
     /// ComicInfo's `Manga` direction, read at open (comics only); the
@@ -1033,6 +1058,8 @@ impl PdfDocument {
             part: 0,
             sizes: HashMap::new(),
             panel_boxes: HashMap::new(),
+            panel_cap: PANEL_PAGES,
+            parts_memo: None,
             images: HashMap::new(),
             comic_rtl: None,
             gamma: None,
@@ -1141,6 +1168,11 @@ impl PdfDocument {
             .filter(|b| b.valid())
             .collect::<Vec<_>>();
         log::info!("pdf panels: page {}: {} in {:?}", page + 1, found.len(), started.elapsed());
+        if self.panel_boxes.len() >= self.panel_cap
+            && let Some(&far) = self.panel_boxes.keys().max_by_key(|(p, _)| p.abs_diff(page))
+        {
+            self.panel_boxes.remove(&far);
+        }
         self.panel_boxes.insert((page, rtl), found.clone());
         found
     }
@@ -1175,12 +1207,21 @@ impl PdfDocument {
     /// The parts of page `page` in the current view. With Panels on a comic
     /// they are its panels in the book's direction; `panels` on a PDF acts
     /// as off, and Page, Width and Columns never detect.
-    pub fn parts(&mut self, page: usize) -> Result<Vec<Part>> {
-        let size = self.size(page)?;
+    pub fn parts(&mut self, page: usize) -> Result<Arc<[Part]>> {
         let crop = self.crop(page);
         let rtl = self.rtl();
-        let panels = if self.view.panels && self.comic { self.panels(page, rtl) } else { Vec::new() };
-        Ok(page_parts(size, crop, self.view.view, &panels, rtl, (self.viewport.w, self.viewport.h)))
+        let detect = self.view.panels && self.comic;
+        let key = (page, crop, self.view.view, detect, rtl, (self.viewport.w, self.viewport.h));
+        if let Some((k, parts)) = &self.parts_memo
+            && *k == key
+        {
+            return Ok(parts.clone());
+        }
+        let size = self.size(page)?;
+        let panels = if detect { self.panels(page, rtl) } else { Vec::new() };
+        let parts: Arc<[Part]> = page_parts(size, crop, self.view.view, &panels, rtl, key.5).into();
+        self.parts_memo = Some((key, parts.clone()));
+        Ok(parts)
     }
 
     /// Page `page`'s crop box when Crop margins is on.
@@ -1322,8 +1363,14 @@ impl PdfDocument {
         Ok(())
     }
 
-    fn search_page(&mut self, page: usize, needle: &CStr, query: &str) -> Result<Vec<SearchHit>> {
-        let (boxes, text) = self.pdf.search(page, needle)?;
+    fn search_page(
+        &mut self,
+        page: usize,
+        needle: &CStr,
+        query: &str,
+        scratch: &mut SearchScratch,
+    ) -> Result<Vec<SearchHit>> {
+        let (boxes, text) = self.pdf.search(page, needle, scratch)?;
         if boxes.is_empty() {
             return Ok(Vec::new());
         }
@@ -1354,7 +1401,7 @@ impl PdfDocument {
                 };
                 let at = position(page, hit_part(&parts, &boxes));
                 SearchHit {
-                    range: TextRange { start: at.clone(), end: at.clone() },
+                    range: TextRange { start: at.clone(), end: at },
                     page,
                     before,
                     matched,
@@ -1389,7 +1436,7 @@ impl Document for PdfDocument {
         let query = query.trim().to_string();
         let needle = CString::new(query.as_str())?;
         let status = if query.is_empty() { SearchStatus::Finished } else { SearchStatus::Searching };
-        self.search = Some(Search { query, needle, next: 0, found: 0, status });
+        self.search = Some(Search { query, needle, next: 0, found: 0, status, scratch: SearchScratch::default() });
         Ok(())
     }
 
@@ -1404,7 +1451,7 @@ impl Document for PdfDocument {
             }
             let page = s.next;
             s.next += 1;
-            let mut found = match self.search_page(page, &s.needle, &s.query) {
+            let mut found = match self.search_page(page, &s.needle, &s.query, &mut s.scratch) {
                 Ok(found) => found,
                 Err(e) => {
                     log::warn!("pdf search: page {}: {e:#}", page + 1);
@@ -2186,6 +2233,35 @@ mod tests {
         }
         assert!(search("").is_empty());
         assert!(search("no such words here").is_empty());
+    }
+
+    #[test]
+    fn a_search_reusing_its_buffers_finds_what_fresh_ones_find() {
+        let mut d = open("text.pdf", View::Page, (600, 800));
+        for query in ["the", "e", "r w"] {
+            let reused = search_all(&mut d, query);
+            let needle = CString::new(query).unwrap();
+            let fresh: Vec<SearchHit> = (0..d.page_count())
+                .flat_map(|p| d.search_page(p, &needle, query, &mut SearchScratch::default()).unwrap())
+                .take(SEARCH_MAX_HITS)
+                .collect();
+            assert_eq!(reused, fresh, "{query:?}");
+        }
+        let pages: std::collections::BTreeSet<_> = search_all(&mut d, "e").iter().map(|h| h.page).collect();
+        assert!(pages.len() > 2, "hits on several pages: {pages:?}");
+    }
+
+    #[test]
+    fn the_panel_cache_stays_bounded_and_finds_evicted_pages_again() {
+        let mut d = open("panels.cbz", View::Page, (600, 800));
+        d.set_view(PdfView { panels: true, ..PdfView::default() });
+        d.panel_cap = 3;
+        let found: Vec<Vec<CropBox>> = (0..d.page_count()).map(|p| d.panels(p, false)).collect();
+        assert_eq!(d.panel_boxes.len(), 3);
+        assert!(!d.panel_boxes.contains_key(&(0, false)), "the farthest page made room");
+        assert_eq!(d.panels(0, false), found[0]);
+        assert_eq!(d.panel_boxes.len(), 3);
+        assert_eq!(d.parts(0).unwrap().len(), 9);
     }
 
     fn search_all(d: &mut PdfDocument, query: &str) -> Vec<SearchHit> {

@@ -653,6 +653,61 @@ fn the_notes_list_mixes_kinds_in_reading_order_filters_them_and_opens_near_the_p
     assert_eq!(view.list.rows[1].label, "A page without text");
     assert_eq!(view.list.rows[4].sub.as_deref(), Some("Chapter · Unresolved"));
 }
+#[test]
+fn the_notes_list_order_and_offsets_with_many_annotations_equal_the_old_ones() {
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1072, 1448);
+    const N: usize = 64;
+    let ids: Vec<String> = (0..N).map(|i| format!("a{i}")).collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut state = ready(&id_refs);
+    for (i, a) in state.collection.records.iter_mut().enumerate() {
+        a.range.start = crate::document::Position(format!("/p{i}"));
+    }
+    // Text-map fallback offsets, deliberately far from the resolved ones:
+    // a row that picks the wrong source shows a wildly different label.
+    for i in 0..N {
+        let fallback = if i % 2 == 1 { i as u64 * 1_000 + 500 } else { 9_000_000 };
+        state.offsets.insert(format!("/p{i}"), fallback);
+    }
+    // Reading order is the reverse of saved order. Even entries carry
+    // their own offset; odd entries resolve with none and take the batch's.
+    state.resolved = (0..N)
+        .rev()
+        .map(|i| Resolved { index: i, page: Some(i), last: i, offset: (i % 2 == 0).then_some(i as u64 * 1_000) })
+        .collect();
+    for i in 0..N {
+        let expected = if i % 2 == 0 { i as u64 * 1_000 } else { i as u64 * 1_000 + 500 };
+        assert_eq!(state.offset_of(i), Some(expected), "entry {i}");
+    }
+    let empty_map = PageMap::default();
+    let numbering = PageNumbering {
+        stable: GeneratedPages::Generated(crate::document::StablePages { length: 10_000_000, chars: 1_000 }),
+        map: &empty_map,
+        mode: PageNumbers::Book,
+        hidden: crate::reader::hidden::Hidden::none(),
+    };
+    let view = View::new(&t, screen, &state, numbering, None, None, &[], false, L10n::default());
+    let expected_ids: Vec<usize> = (0..N).rev().collect();
+    assert_eq!(view.ids, expected_ids);
+    assert_eq!(view.list.rows.len(), N);
+    for (row, &i) in view.list.rows.iter().zip(&expected_ids) {
+        assert_eq!(row.label, format!("Quote a{i}"));
+        // At 1,000 chars a generated page, both offset kinds land entry
+        // i on generated page i + 1.
+        let expected_sub = format!("Chapter · p. {}", i + 1);
+        assert_eq!(row.sub.as_deref(), Some(expected_sub.as_str()));
+    }
+    // A duplicate resolution for an entry does not replace the first one's
+    // offset (what offset_of reads).
+    let mut dup = ready(&["only"]);
+    dup.resolved = vec![
+        Resolved { index: 0, page: Some(0), last: 0, offset: Some(0) },
+        Resolved { index: 0, page: Some(0), last: 0, offset: Some(9_000_000) },
+    ];
+    let dup_view = View::new(&t, screen, &dup, numbering, Some(vec![0]), None, &[], false, L10n::default());
+    assert_eq!(dup_view.list.rows[0].sub.as_deref(), Some("Chapter · p. 1"));
+}
 /// Taps segment `k` of a row of `n`.
 fn tap_segment(view: &mut View, row: Rect, k: usize, n: usize, state: &State) -> Option<Event> {
     let t = Theme::for_dpi(300);

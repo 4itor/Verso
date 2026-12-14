@@ -12,7 +12,8 @@
 //! After the screen turns, the settings screens come back as they were:
 //! each notes itself in `RelayoutState::settings` and `rebuild` makes them
 //! again. Settings opens on the list and never remembers a page, except
-//! that the Top Drawer's About tile opens the About page directly.
+//! that the Top Drawer opens one page directly: About from its tile, and a
+//! tile's own page from a long press on it.
 mod about;
 mod advanced;
 mod catalogs;
@@ -28,6 +29,7 @@ mod list;
 mod lookup;
 mod model;
 mod page_layout;
+mod picker;
 mod progress_sync;
 mod reading;
 mod refresh;
@@ -480,7 +482,7 @@ impl PageId {
             Self::Library => page!(library::LibraryPage::new(env.clone())),
             Self::Lookup => page!(lookup::LookupPage::new(env.clone())),
             Self::Wifi => page!(wifi::WifiPage::new(env.clone()).opened()),
-            Self::Updates => page!(updates::UpdatesPage::new(env.clone())),
+            Self::Updates => page!(updates::UpdatesPage::new(env.clone()).opened()),
             Self::Help => page!(help::HelpPage::new(env.clone())),
             Self::Advanced => page!(advanced::AdvancedPage::new(store)),
             Self::DarkMode => page!(dark_mode::DarkModePage::new(store)),
@@ -604,7 +606,7 @@ pub fn rebuild(stack: &[SettingsScreen], t: &Theme, screen: Rect, env: &Env) -> 
         .map(|shown| match shown {
             SettingsScreen::List => open_list(t, screen, env),
             SettingsScreen::Page(id) => id.open(t, screen, env),
-            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogScreen::new(t, screen, env.clone(), id.clone())),
+            SettingsScreen::Catalog(id) => Box::new(catalogs::CatalogPage::screen(t, screen, env.clone(), id.clone())),
             SettingsScreen::CatalogPreset(id) => {
                 Box::new(catalogs::CatalogPresetScreen::new(t, screen, env.clone(), id.clone()))
             }
@@ -655,6 +657,92 @@ fn save(store: &Store, cx: &mut EventCx, what_key: &str, change: impl FnOnce(&mu
     }
 }
 
+/// Deferred settings save for screens with repeating steppers: holds an edit
+/// while a stepper repeats and flushes it once on lift, sleep, pop or quit,
+/// while tracking `Store::settings_saves` so external saves can be noticed
+/// without clobbering an in-progress hold.
+pub(super) struct PendingSave<T = ()> {
+    pending: Option<T>,
+    seen: u64,
+}
+
+impl<T> PendingSave<T> {
+    pub(super) fn new(store: &Store) -> Self {
+        Self { pending: None, seen: store.settings_saves() }
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn pending(&self) -> Option<&T> {
+        self.pending.as_ref()
+    }
+
+    pub(super) fn mark(&mut self, value: T) {
+        self.pending = Some(value);
+    }
+
+    /// True if settings were saved elsewhere while nothing is pending here.
+    pub(super) fn changed_elsewhere(&mut self, store: &Store) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let saves = store.settings_saves();
+        if saves == self.seen {
+            return false;
+        }
+        self.seen = saves;
+        true
+    }
+
+    /// Saves immediately (not deferred), clearing any pending state.
+    pub(super) fn save_now(
+        &mut self,
+        store: &Store,
+        cx: &mut EventCx,
+        what_key: &str,
+        change: impl FnOnce(&mut Settings),
+    ) -> bool {
+        let ok = save(store, cx, what_key, change);
+        self.pending = None;
+        self.seen = store.settings_saves();
+        ok
+    }
+
+    /// Flushes a pending save with toast on error. Returns `true` if nothing
+    /// was pending or the save succeeded; `false` if the save failed.
+    pub(super) fn flush(
+        &mut self,
+        store: &Store,
+        cx: &mut EventCx,
+        what_key: &str,
+        change: impl FnOnce(T, &mut Settings),
+    ) -> bool {
+        let Some(value) = self.pending.take() else { return true };
+        let ok = save(store, cx, what_key, |s| change(value, s));
+        self.seen = store.settings_saves();
+        ok
+    }
+
+    /// Flushes a pending save on sleep, logging any error.
+    pub(super) fn flush_on_sleep(&mut self, store: &Store, label: &str, change: impl FnOnce(T, &mut Settings)) {
+        let Some(value) = self.pending.take() else { return };
+        if let Err(e) = store.update_settings(|s| change(value, s)) {
+            log::warn!("saving {label}: {e:#}");
+        }
+        self.seen = store.settings_saves();
+    }
+
+    /// Flushes a pending save on quit, returning any error.
+    pub(super) fn flush_on_quit(&mut self, store: &Store, change: impl FnOnce(T, &mut Settings)) -> anyhow::Result<()> {
+        let Some(value) = self.pending.take() else { return Ok(()) };
+        let res = store.update_settings(|s| change(value, s));
+        self.seen = store.settings_saves();
+        res.map(|_| ())
+    }
+}
+
 /// When a label saying how long ago `at` was (Unix seconds, as is `now`)
 /// can next change: at the next whole minute since `at`. A page showing
 /// one ticks then, as its rows are built again only after a call into it.
@@ -689,3 +777,11 @@ pub(super) fn fit_samples(
 
 #[cfg(test)]
 mod tests;
+
+/// Where the Dark mode page shows its switch, for tests outside Settings.
+#[cfg(test)]
+pub(crate) fn dark_mode_switch(t: &Theme, screen: Rect, store: Store) -> Rect {
+    let mut page = SettingsPage::new(t, screen, store.clone(), dark_mode::DarkModePage::new(store));
+    screen::tests::draw(&mut page, t, screen);
+    page.control("dark_mode")
+}

@@ -260,8 +260,8 @@ reader-bar-chapter-pages-left =
         [one] resta { $count }
        *[other] restam { $count }
     }
-reader-bar-time-left-chapter = { $time } até o fim do capítulo
-reader-bar-time-left-book = { $time } até o fim do livro
+reader-bar-time-left-chapter = { $time } p/ fim do cap.
+reader-bar-time-left-book = { $time } p/ fim do livro
 annotation-style-highlight = Destacar
 annotation-style-underline = Sublinhar
 annotation-style-strikethrough = Riscar
@@ -2666,7 +2666,7 @@ home-stats-today = { $duration } hoje
 home-stats-week = { $duration }/sem.
 home-title = Início
 home-update-action = Atualizar
-home-update-available = O Verso { $version } está disponível
+home-update-available = Verso { $version } disponível
 library-action-delete = Apagar
 library-action-delete-dots = Apagar…
 library-action-details = Detalhes

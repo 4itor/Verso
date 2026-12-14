@@ -16,6 +16,7 @@
 //! (`check_on_connect`).
 mod checking;
 pub mod download;
+mod files;
 mod jobs;
 mod keep_awake;
 mod launch;
@@ -42,6 +43,7 @@ use download::{DownloadError, Pacer, Step};
 use whats_new::{Due, WhatsNew};
 
 use checking::fetch_release;
+pub use files::{FileOffer, ModuleFile, OfferSource};
 pub use launch::{can_install, mark_started, mark_started_soon, rollback_details};
 #[cfg(test)]
 use status::offered;
@@ -95,9 +97,38 @@ pub fn app_version() -> Version {
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub root: PathBuf,
+    /// The device this is for: picks the zip names update files have.
+    pub platform: verso_update::Platform,
+    /// Where update files are looked for: (key, folder). See [`Paths::drops`].
+    pub drops: Vec<(&'static str, PathBuf)>,
 }
 
 impl Paths {
+    /// The paths of a `platform` device whose install root is `root`.
+    pub fn at(root: PathBuf, platform: verso_update::Platform) -> Self {
+        let drops = Self::drops(platform, &root);
+        Self { root, platform, drops }
+    }
+
+    /// The folders update files are looked for in, under `root`. The
+    /// Kindle: its drive (`top`, the root) and `documents`. The Kobo: its
+    /// drive (`top`), which is the parent of a root named `.adds`, where its
+    /// zip unpacks. One rule for the device and the simulator.
+    pub fn drops(platform: verso_update::Platform, root: &Path) -> Vec<(&'static str, PathBuf)> {
+        match platform {
+            verso_update::Platform::Kindle => vec![("top", root.to_owned()), ("documents", root.join("documents"))],
+            verso_update::Platform::Kobo => {
+                let top = match root.file_name() {
+                    Some(name) if name == ".adds" => {
+                        root.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+                    }
+                    _ => root,
+                };
+                vec![("top", top.to_owned())]
+            }
+        }
+    }
+
     /// The device's install root (`/mnt/us` on the Kindle). Without one (the
     /// simulator and unit tests) a pretend root in the data folder,
     /// `<data>/device`. `VERSO_STORAGE_ROOT` replaces either.
@@ -105,7 +136,7 @@ impl Paths {
         let root = std::env::var_os("VERSO_STORAGE_ROOT").map(PathBuf::from).unwrap_or_else(|| {
             crate::platform::storage::paths().install_root.clone().unwrap_or_else(|| data.join("device"))
         });
-        Self { root }
+        Self::at(root, crate::platform::release_platform())
     }
 
     fn installed(&self) -> PathBuf {
@@ -332,6 +363,10 @@ pub struct Status {
     /// The download asked for in this session: where it is, or how it
     /// ended. None until one is started.
     pub download: Option<DownloadState>,
+    /// The update files the last scan found; None before one, or with none.
+    pub file: Option<Arc<FileOffer>>,
+    /// "Later" was chosen for the offered file ([`Updates::postpone`]).
+    pub file_later: bool,
     /// Cancel was pressed and the download is stopping.
     pub cancelling: bool,
     /// Changes whenever anything above does.
@@ -339,14 +374,45 @@ pub struct Status {
 }
 
 /// What the download worker stages for the launcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Job {
-    /// The release the person agreed to.
+    /// The release the person agreed to, from the network.
     Update(Version),
+    /// The update found in a file on the device, as offered when it was
+    /// started (a rescan can replace the offer). Never goes online.
+    UpdateFromFiles(Arc<FileOffer>),
     /// A module of the newest release, by component id.
     InstallModule(String),
+    /// A module not installed, from its part file on the device and the kept
+    /// release of the installed version, as found when it was started. Never
+    /// goes online.
+    InstallModuleFromFile(Arc<ModuleFile>),
     /// An installed module: nothing to download.
     RemoveModule(String),
+}
+
+impl Job {
+    /// The version of an update job (either source); None for a module job.
+    pub fn update_version(&self) -> Option<&Version> {
+        match self {
+            Job::Update(version) => Some(version),
+            Job::UpdateFromFiles(offer) => offer.offer().map(|o| &o.version),
+            Job::InstallModule(_) | Job::InstallModuleFromFile(_) | Job::RemoveModule(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Job {
+    /// The offer's manifest and files stay out of the logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Job::Update(version) => f.debug_tuple("Update").field(version).finish(),
+            Job::UpdateFromFiles(_) => f.debug_tuple("UpdateFromFiles").field(&self.update_version()).finish(),
+            Job::InstallModule(id) => f.debug_tuple("InstallModule").field(id).finish(),
+            Job::InstallModuleFromFile(file) => f.debug_tuple("InstallModuleFromFile").field(&file.part.id).finish(),
+            Job::RemoveModule(id) => f.debug_tuple("RemoveModule").field(id).finish(),
+        }
+    }
 }
 
 /// A download's progress or result.
@@ -378,6 +444,16 @@ struct Inner {
     problem: Option<CheckError>,
     /// Counts changes of `state` handed to `save`, to write them in order.
     saves: u64,
+    /// What the last scan for update files found (`files.rs`).
+    file: Option<Arc<FileOffer>>,
+    /// The file "Later" was chosen for, until the next start.
+    file_later: Option<files::Stamp>,
+    /// The installed version's kept release manifest, verified by the
+    /// `update-files` worker (`files.rs`); screens never read the disk.
+    kept: Option<Arc<Manifest>>,
+    /// The `update-files` worker is deleting files an update used
+    /// (`files.rs`): no download may start meanwhile.
+    settling: bool,
 }
 
 impl Inner {
@@ -455,6 +531,9 @@ pub struct Updates {
     /// whether the last one to go turns keep-awake back off.
     awake_holders: Mutex<(usize, bool)>,
     inner: Mutex<Inner>,
+    /// The `update-files` worker, apart from `Inner::running`: a scan never
+    /// drops a check or a download.
+    files: Mutex<files::Worker>,
     /// Changes whenever `status()` would: bumped under `inner`'s lock
     /// after each change, read without it.
     revision: AtomicU64,
@@ -481,12 +560,17 @@ impl Updates {
             wake_until: None,
             problem: None,
             saves: 0,
+            file: None,
+            file_later: None,
+            kept: None,
+            settling: false,
         };
         let (cancel, awake) = (AtomicBool::new(false), AtomicBool::new(false));
         let (inner, written) = (Mutex::new(inner), Arc::new(Mutex::new(0)));
+        let files = Mutex::new(files::Worker::default());
         let (awake_holders, revision) = (Mutex::new((0, false)), AtomicU64::new(0));
         let timeouts = Timeouts::default();
-        Self { paths, source, app, timeouts, device, cancel, awake, awake_holders, inner, revision, written }
+        Self { paths, source, app, timeouts, device, cancel, awake, awake_holders, inner, files, revision, written }
     }
 }
 

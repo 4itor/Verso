@@ -310,6 +310,8 @@ update-status-available = Verso { $version } is available, a { $size } download.
 update-status-available-checked = Verso { $version } is available, a { $size } download. Checked { $checked }.
 update-status-available-skipped = Verso { $version } is available, a { $size } download. You skipped it.
 update-status-available-skipped-checked = Verso { $version } is available, a { $size } download. You skipped it. Checked { $checked }.
+update-status-from-file = Verso { $version } is ready to install from a file on your { $device }.
+update-status-from-file-blocked = Verso { $version } is on your { $device }, but needs more files before it can install.
 update-status-up-to-date = Up to date. Checked { $checked }.
 update-status-never-checked = Not checked yet.
 update-dl-title-wifi-off = Wi-Fi is off
@@ -348,6 +350,12 @@ update-dl-err-network = The download was interrupted. Try again to continue it.
 update-dl-err-damaged = The downloaded update was damaged, so nothing was changed. Try again later.
 update-dl-err-storage = Couldn’t save the update on the { $device }’s storage.
 update-dl-err-cancelled = Update cancelled.
+update-dl-title-part-damaged = A copied file is damaged
+update-dl-title-files-changed = A file changed
+update-dl-title-blocked = Files are missing
+update-dl-err-part-damaged = { $file } is damaged, so nothing was changed. Copy it again.
+update-dl-err-files-changed = The file changed or was removed. Copy it to your { $device } again.
+update-dl-err-blocked = Copy { $files } beside the update first.
 dict-dl-err-not-found = The dictionary list wasn’t found on the server.
 dict-dl-err-http-status = The dictionary server had a problem (error { $code }).
 dict-dl-err-unreachable = Couldn’t reach the dictionary server. Is the network online?
@@ -733,6 +741,12 @@ update-meta-line = { $size } download · released { $date }
 update-meta-two-lines =
     { $size } download
     Released { $date }
+update-meta-file-line = From a file on your { $device } · released { $date }
+update-meta-file-two-lines =
+    From a file on your { $device }
+    Released { $date }
+update-file-parts = Also installs: { $names }
+update-file-blocked = Copy { $files } beside the zip first, or remove that download in Downloads.
 update-whats-new = What’s new
 update-title = Update
 downloads-title = Downloads
@@ -930,6 +944,7 @@ about-system-cpu = System CPU
 about-verso-cpu = Verso CPU
 about-load = Load
 about-mib = { $value } MB
+about-with-share = { $value } · { $percent }%
 about-uptime-under-min = <1m
 about-uptime-min = { $minutes }m
 about-uptime-hours-min = { $hours }h { $minutes }m
@@ -1418,6 +1433,13 @@ updates-button = Update
 updates-card-download = { $size } download
 updates-card-download-skipped = { $size } download · Skipped
 updates-card-download-checked = { $size } download · Checked { $when }
+updates-card-from-file = Ready to install from a file on your { $device }
+updates-card-from-file-blocked = On your { $device }, waiting for more files
+updates-refused-older = { $name } is for an older Verso.
+updates-refused-not-release = { $name } isn’t a Verso release zip from 0.6.0 or later.
+updates-refused-needs-newer = { $name } needs a newer Verso.
+updates-refused-not-signed = { $name } isn’t signed by Verso, so it was ignored.
+updates-refused-damaged = { $name } is damaged.
 updates-dev-on = Developer mode on
 updates-dev-off = Developer mode off
 updates-dev-off-restart = Developer mode off. Restart the { $device } to let it sleep.
@@ -1898,6 +1920,7 @@ downloads-install = Install
 downloads-remove = Remove
 downloads-row-installed = Installed · { $size }
 downloads-row-available = { $size } download
+downloads-row-from-file = From a file on your { $device } · { $size }
 downloads-row-update-first = { $size } download · Update Verso first
 downloads-checking = Checking for downloads…
 downloads-note = Installing or removing fonts or word forms restarts Verso. Your books, settings and reading positions stay as they are.
@@ -1908,6 +1931,7 @@ downloads-update-first-note = Downloads come from the newest release, Verso { $v
 module-remove-title = Remove { $name }?
 module-remove-message = Verso restarts to Home to remove it. Its { $size } of files are deleted with the next update or download.
 module-install-message = { $about }{ $download } download, { $unpacked } once installed. Verso restarts to Home to install it.
+module-install-from-file-message = { $about }Installs from the { $size } file on your { $device }, with no download. { $unpacked } once installed. Verso restarts to Home to install it.
 module-fonts-reopen-note = Verso needs to lay out books again. They may take longer to open the first time.
 module-blocked-remove = Start Verso normally to remove downloads.
 module-blocked-install = Start Verso normally to install downloads.
@@ -2223,6 +2247,16 @@ web-folder-readonly = This folder is read-only.
 web-footer-source = Source code (AGPLv3)
 web-gone-body = Open Wi-Fi transfer on the { $device } again, then reload this page.
 web-gone-title = Wi-Fi transfer has stopped
+web-hl-all = All highlights
+web-hl-all-error = Couldn't load highlights.
+web-hl-all-filter-empty = No highlights match these filters.
+web-hl-all-results =
+    { $count ->
+        [one] { $count } result
+       *[other] { $count } results
+    }
+web-hl-all-search-label = Search all highlights
+web-hl-all-search-placeholder = Search all highlights…
 web-hl-books-count =
     { $count ->
         [one] { $count } book with highlights
@@ -2233,6 +2267,9 @@ web-hl-bookmarks-count =
         [one] { $count } bookmark
        *[other] { $count } bookmarks
     }
+web-hl-by-book = By book
+web-hl-chip-bookmarks = Bookmarks
+web-hl-chip-notes = Notes
 web-hl-color-blue = Blue
 web-hl-color-green = Green
 web-hl-color-orange = Orange
@@ -2243,9 +2280,12 @@ web-hl-count =
         [one] { $count } highlight
        *[other] { $count } highlights
     }
+web-hl-copy = Copy
+web-hl-copied = Copied
 web-hl-download-label = Download highlights for { $name }
 web-hl-download-title = Download Markdown highlights
 web-hl-empty = No highlights yet.
+web-hl-filter-label = Filter highlights
 web-hl-notes-count =
     { $count ->
         [one] { $count } note
@@ -2256,14 +2296,20 @@ web-hl-preview-error = Couldn't load this book's highlights.
 web-hl-preview-label = Preview highlights for { $name }
 web-hl-preview-loading = Loading highlights…
 web-hl-preview-note = Note
+web-hl-preview-search-empty = No highlights match “{ $query }”.
+web-hl-preview-search-label = Search this book's highlights
+web-hl-preview-search-placeholder = Search highlights…
 web-hl-preview-title = Preview highlights
 web-hl-preview-untitled = Untitled
 web-hl-preview-untitled-chapter = Untitled chapter
 web-hl-search-empty = No highlighted books match “{ $query }”.
+web-hl-show-more = Show more ({ $count } left)
 web-hl-style-highlight = Highlight
 web-hl-style-strikethrough = Strikethrough
 web-hl-style-underline = Underline
+web-hl-view-label = Highlights view
 web-kept-existing = Kept the file already there: { $name }.
+web-loading = Loading…
 web-login-busy = Wait a moment, then try again.
 web-login-locked = Too many wrong codes. Sign-in is locked: on the { $device }, tap Done, then open Wi-Fi transfer again for a new code.
 web-login-new-code = Too many tries. The { $device } now shows a new code.
@@ -2318,6 +2364,9 @@ web-shots-count =
        *[other] { $count } screenshots
     }
 web-shots-empty = No screenshots yet. On the { $device }, tap the Screenshot tile in the top drawer to capture after 3 seconds.
+web-shots-newest = Newest
+web-shots-oldest = Oldest
+web-shots-sort-label = Sort screenshots
 web-signin-code-label = Code
 web-signin-connect = Connect
 web-signin-prompt = Enter the code shown on your { $device }.
@@ -2629,6 +2678,7 @@ home-stats-week = { $duration } this week
 home-title = Home
 home-update-action = Update
 home-update-available = Verso { $version } is available
+home-update-from-file = Verso { $version } from a file
 library-action-delete = Delete
 library-action-delete-dots = Delete…
 library-action-details = Details

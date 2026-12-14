@@ -1,6 +1,7 @@
 //! Touches: `gesture` (the body of `Screen::on_gesture`) routes them to the
 //! selection, the open overlay or the page; `waiting_for_open` says whether
-//! the previous screen stays up while a book opens.
+//! the previous screen stays up while a book opens; `on_footer` and
+//! `open_layout` serve the footer hold and the menu's Layout button.
 use super::draw::bar_data;
 use super::*;
 
@@ -206,6 +207,20 @@ impl Reader {
         {
             return Action::None;
         }
+        // Holding the footer opens the Layout panel, where it is set up; not
+        // in the touch that dismissed a selection. The rest of the touch
+        // reaches the panel, whose widgets saw no Down.
+        if let Gesture::LongPress(p) = g
+            && matches!(self.overlay, Overlay::None)
+            && self.selection.selected.is_none()
+            && !self.selection.owns_touch()
+            && self.on_footer(p, cx.theme)
+        {
+            self.highlight = None;
+            self.open_layout(cx.theme, cx.l10n);
+            cx.redraw();
+            return Action::None;
+        }
         // Long-pressing the left or right margin places/moves/clears the
         // temporary mid-page reading dot without starting text selection.
         if let Gesture::LongPress(p) = g
@@ -324,6 +339,7 @@ impl Reader {
                                 self.screen,
                                 module,
                                 false,
+                                None,
                                 cx.l10n,
                             )));
                             self.selection.clear();
@@ -384,13 +400,13 @@ impl Reader {
                 }
             }
             Overlay::Highlights(view) => {
-                cx.redraw();
-                let numbering = notes_numbering(
-                    &self.page_map,
-                    self.settings.page_numbers(),
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
-                );
-                if let Some(event) = view.gesture(&g, &self.annotations, numbering, cx.theme, self.layout.busy()) {
+                let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
+                let before = view.visual_state();
+                let event = view.gesture(&g, &self.annotations, numbering, cx.theme, self.layout.busy());
+                if event.is_some() || view.visual_state() != before {
+                    cx.redraw();
+                }
+                if let Some(event) = event {
                     self.annotation_event(event, cx);
                 }
             }
@@ -430,27 +446,7 @@ impl Reader {
                     Some(MenuEvent::Notes) => self.open_highlights(None, cx),
                     Some(MenuEvent::Text) if self.pdf.is_some() => self.page_view(cx.theme),
                     Some(MenuEvent::Text) => self.text(cx.theme),
-                    Some(MenuEvent::Layout) => {
-                        let view = if self.pdf.is_some() {
-                            LayoutView::for_fixed_page(
-                                cx.theme,
-                                self.screen,
-                                &self.settings.page_layout,
-                                &self.settings.typography,
-                                cx.l10n,
-                            )
-                        } else {
-                            LayoutView::new(
-                                cx.theme,
-                                self.screen,
-                                &self.settings.page_layout,
-                                &self.settings.typography,
-                                cx.l10n,
-                            )
-                        }
-                        .with_rtl(self.is_rtl());
-                        self.overlay = Overlay::Layout(Box::new(view));
-                    }
+                    Some(MenuEvent::Layout) => self.open_layout(cx.theme, cx.l10n),
                     Some(MenuEvent::QuickSettings) => {
                         self.overlay = Overlay::None;
                         return Action::OpenTopDrawer;
@@ -525,7 +521,7 @@ impl Reader {
                     self.target,
                     self.pages,
                     &self.bars,
-                    stable_pages(&self.bars, self.bars.stable_screen, self.settings.page_chars(), self.pdf.is_some()),
+                    stable_pages(&self.bars, self.settings.page_chars(), self.pdf.is_some()),
                     cx.l10n,
                 );
                 let before = view.visual_state();
@@ -577,8 +573,12 @@ impl Reader {
                 }
             }
             Overlay::Install(sheet) => {
-                cx.redraw();
-                match sheet.on_gesture(&g) {
+                let before = sheet.visual_state();
+                let event = sheet.on_gesture(&g);
+                if event.is_some() || sheet.visual_state() != before {
+                    cx.redraw();
+                }
+                match event {
                     Some(true) => {
                         let job = sheet.job();
                         self.overlay = Overlay::None;
@@ -597,8 +597,12 @@ impl Reader {
                 }
             }
             Overlay::RemoveBookmark(confirm) => {
-                cx.redraw();
-                if let Some(remove) = confirm.on_gesture(&g) {
+                let before = confirm.visual_state();
+                let remove = confirm.on_gesture(&g);
+                if remove.is_some() || confirm.visual_state() != before {
+                    cx.redraw();
+                }
+                if let Some(remove) = remove {
                     let from_menu = confirm.target;
                     if from_menu {
                         self.menu(cx);
@@ -741,6 +745,29 @@ impl Reader {
             }
         }
         Action::None
+    }
+    /// The footer's hit area: the whole band below the text, full width,
+    /// when it holds the bottom bar or the progress line (the bar alone is
+    /// too thin to hold). A progress line at the top is not the footer.
+    pub(super) fn on_footer(&self, p: crate::geom::Point, t: &Theme) -> bool {
+        if self.shown.is_none() {
+            return false;
+        }
+        let geometry = self.page_geometry(t.dpi);
+        let band = self.screen.h - geometry.bottom;
+        let footer = geometry.bottom_bar.is_some() || geometry.progress_line.is_some_and(|line| line.y >= band);
+        footer && p.y >= band
+    }
+    /// Opens the in-book Layout panel: the fixed-page variant for PDFs and
+    /// comics.
+    pub(super) fn open_layout(&mut self, t: &Theme, l10n: crate::i18n::L10n) {
+        let (layout, typography) = (&self.settings.page_layout, &self.settings.typography);
+        let view = if self.pdf.is_some() {
+            LayoutView::for_fixed_page(t, self.screen, layout, typography, l10n)
+        } else {
+            LayoutView::new(t, self.screen, layout, typography, l10n)
+        };
+        self.overlay = Overlay::Layout(Box::new(view.with_rtl(self.is_rtl())));
     }
     /// True while a book is opening within the brief grace period before
     /// showing `"Opening book…"`, leaving the previous screen intact so cached

@@ -862,6 +862,12 @@ impl TextRenderer {
         }
     }
 
+    /// Layouts in the cache, both generations.
+    #[cfg(test)]
+    pub fn cached_layouts(&self) -> usize {
+        self.layouts.len() + self.older.len()
+    }
+
     #[cfg(test)]
     fn runs(&mut self, text: &str, style: TextStyle, width: f32, max_lines: usize) -> Vec<(String, f32)> {
         let buffer = self.shape(text, style, Some(width), max_lines, HAlign::Left);
