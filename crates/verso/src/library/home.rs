@@ -90,7 +90,10 @@ fn stripped(book: &Book) -> Book {
             title_sort: String::new(),
             authors: m.authors.chars().take(512).collect(),
             language: m.language.chars().take(32).collect(),
-            cover: None,
+            // Part of the cover key (a Markdown book's external cover is
+            // stamped); dropped, never cut, if long: a cut path could be a
+            // different valid one.
+            cover: m.cover.clone().filter(|c| c.chars().count() <= 512),
             synopsis: m.synopsis,
             series: String::new(),
             series_index: String::new(),
@@ -231,7 +234,8 @@ fn resume_of<T: Candidate>(books: &[T]) -> Option<&T> {
         .max_by(|a, b| (a.status().last_opened, &a.book().id).cmp(&(b.status().last_opened, &b.book().id)))
 }
 impl Summary {
-    pub const VERSION: u32 = 7;
+    /// 8: keeps each book's language, fingerprint and cover reference (7 blanked them).
+    pub const VERSION: u32 = 8;
     pub fn set_library_counts(&mut self, (roots, folders, books): (usize, usize, usize)) {
         self.library_root_count = roots;
         self.library_folders = folders;
@@ -692,5 +696,17 @@ mod tests {
         assert!(entry.book.metadata.creators.is_empty() && entry.book.metadata.subjects.is_empty());
         // Opening a Home book reads these two, so they stay, bounded.
         assert_eq!((entry.book.metadata.language.len(), entry.book.fingerprint.len()), (32, 64));
+        // The cover reference stays, so a Markdown book's external cover gives
+        // the summary the same cover key (and sleep cover file) as the full record.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), "x").unwrap();
+        std::fs::write(dir.path().join("c.png"), "png").unwrap();
+        b.path = dir.path().join("a.md");
+        b.metadata.cover = Some("c.png".into());
+        let key = |b: &Book| crate::library::covers::key(b, crate::gfx::ColorMode::Gray8, false);
+        assert_eq!(key(&Entry::new(&b, &BookState::default()).book), key(&b));
+        assert_ne!(key(&b), key(&Book { metadata: Metadata { cover: None, ..b.metadata.clone() }, ..b.clone() }));
+        b.metadata.cover = Some("c".repeat(513));
+        assert!(Entry::new(&b, &BookState::default()).book.metadata.cover.is_none());
     }
 }

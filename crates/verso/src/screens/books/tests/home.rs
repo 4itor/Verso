@@ -788,16 +788,19 @@ fn home_book_opens_from_its_summary_without_library_json() -> anyhow::Result<()>
     let (books, language) = open(&store);
     assert_eq!(language.as_deref(), Some("ru"));
     drop(books);
-    // A summary from an earlier version has neither field and still opens.
+    // Version 7 wrote neither field. It is ignored, which makes the startup
+    // rebuild run (`home_summary().is_none()`), and the rebuild brings both back.
     let mut old = store.home_summary().unwrap();
+    old.version = 7;
     for entry in &mut old.books {
         entry.book.metadata.language.clear();
         entry.book.fingerprint.clear();
     }
     crate::store::atomic(&root.join("home.json"), &old)?;
-    let (books, language) = open(&store);
-    assert_eq!(language.as_deref(), Some(""));
-    drop(books);
+    assert!(store.home_summary().is_none());
+    store.rebuild_home_summary(&index)?;
+    let entry = &store.home_summary().unwrap().books[0].book;
+    assert_eq!((entry.metadata.language.as_str(), entry.fingerprint.as_str()), ("ru", book.fingerprint.as_str()));
     // Details on Home before any snapshot reads the full record.
     store.save_library(&index)?;
     let mut books =

@@ -266,7 +266,7 @@ support are checked once per run).
   catalogs.json                OPDS servers and logins (v1). Store::update_catalogs serializes edits. Passwords are stored in plain text. The catalogue API returns only has_password.
   catalog-downloads.json       [catalogue id, entry id, book id] triples, oldest first. Keep the newest 2,000 and prune removed catalogues. The queue is session-only.
   library.json                 LibraryIndex (v1): book paths, ids, stamps, metadata, covers
-  home.json, opened.json       Derived Home summary (v6, ≤64 KiB) and folder-preview ranks (≤256 KiB)
+  home.json, opened.json       Derived Home summary (v8, ≤64 KiB) and folder-preview ranks (≤256 KiB)
   library-navigation.json      Saved Library view (Browse by), folder or group, and pages
   reading-speed.json           Global seed reading speed (chars/sec)
   books/<id>.json              Authoritative BookState (XPointer or `pdf:<page>[.<part>]`, page, progress, finished, status_at, rereading, did_not_finish, language, reading_speed, pdf_view, koreader_seen, sync_seen, wikipedia_language, stats)
