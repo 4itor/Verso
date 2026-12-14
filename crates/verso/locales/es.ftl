@@ -414,8 +414,8 @@ exit-dictionary-busy = Guardando ajustes de diccionarios. Reintenta luego.
 usb-title = USB conectado
 usb-message =
     { $device ->
-        [Kindle] Verso mantiene tus libros accesibles mientras carga. Sal para transferir libros desde tu ordenador.
-       *[other] Verso mantiene tus libros accesibles mientras carga. Sal a { $device } para conectar el ordenador y pasar libros.
+        [Kindle] Verso mantiene tus libros accesibles al cargar. Sal para pasar libros desde tu PC.
+       *[other] Verso mantiene tus libros accesibles al cargar. Sal en { $device } para conectarte a tu PC y pasar libros.
     }
 usb-exit-button =
     { $device ->
@@ -728,7 +728,7 @@ ko-import-unreadable-more =
        *[other] No se pudieron leer { $count } libros: { $names } y { $more } más
     }
 ko-import-note-up-to-date = Nada que importar: Verso ya lo tiene todo.
-ko-import-note-one-way = Importación unidireccional; los archivos de KOReader no se tocan.
+ko-import-note-one-way = Solo importa; no modifica KOReader.
 
 ## Updates, Rollback & What's New
 
@@ -814,23 +814,23 @@ settings-page-sleep-options = Imágenes
 settings-page-sleep-picture = Imagen de reposo
 settings-page-language = Idioma
 settings-page-translate = Traducción
-settings-page-library-folders = Carpetas de biblioteca
+settings-page-library-folders = Carpetas libros
 settings-page-home = Inicio
 settings-page-covers = Portadas
 settings-page-progress-bars = Barras de progreso
 settings-page-top-drawer = Panel superior
 settings-page-keyboard-layouts = Teclados
 settings-page-text = Texto
-settings-page-page-layout = Diseño de página
+settings-page-page-layout = Diseño pág.
 settings-page-pages = Páginas
 settings-page-tap-zones = Zonas táctiles
 settings-page-highlights = Resaltados
-settings-page-text-files = Archivos de texto
+settings-page-text-files = Archivos TXT
 settings-page-interface = Interfaz
 settings-page-interface-font = Fuente de la interfaz
 settings-page-progress-sync = Sincronizar progreso
 settings-page-sync-server = Servidor
-settings-page-sync-options = Opciones de sincr.
+settings-page-sync-options = Ajustes sincr.
 settings-page-refresh = Refresco completo
 settings-page-catalogs = Catálogos
 settings-page-catalog-one = Catálogo
@@ -840,7 +840,7 @@ settings-short-lookup = Diccionarios
 settings-short-updates = Actualizaciones
 settings-short-about = Acerca de
 settings-short-keyboard-layouts = Teclados
-settings-short-sync-options = Opciones de sincr.
+settings-short-sync-options = Ajustes sincr.
 settings-kw-display = pantalla, visualización, orientación
 settings-kw-library = libros, ubicación, carpetas
 settings-kw-lookup = buscar, definiciones, diccionarios, traducir
@@ -869,7 +869,7 @@ settings-kw-interface-font = tipografía, interfaz, menús, inter
 settings-kw-progress-sync = sincronizar, bookorbit, koreader, crosspoint, servidor, kosync, posición
 settings-kw-sync-server = sincronizar, bookorbit, koreader, crosspoint, kosync, dirección, usuario, contraseña, detalles, título, metadatos
 settings-kw-sync-options = sincronizar, abrir, despertar, intervalo, wi-fi, batería, coincidencia
-settings-kw-refresh = efecto fantasma, parpadeo, refresco, tinta electrónica
+settings-kw-refresh = ghosting, parpadeo, refresco, tinta electrónica
 settings-kw-catalogs = opds, calibre, descargar libros
 settings-kw-catalog-one = catálogo opds
 settings-kw-catalog-folder = descargas, carpeta de libros
@@ -898,10 +898,10 @@ settings-what-orientation = orientación
 settings-what-page-animation = animación de paso
 settings-what-page-buttons = botones de página
 settings-what-double-tap = doble toque
-settings-what-page-layout = diseño de página
+settings-what-page-layout = diseño de pág.
 settings-what-page-chars = caracteres por página
 settings-what-page-numbers = números de página
-settings-what-page-refresh = refresco de página
+settings-what-page-refresh = refresco total
 settings-what-screen-refresh = refresco de menús
 settings-what-progress-bars = barras de progreso
 settings-what-progress-sync = sincronización de progreso
@@ -914,14 +914,14 @@ settings-what-skip-hidden = saltar secciones ocultas
 settings-what-sleep-screen = pantalla de reposo
 settings-what-stretch-covers = estirar portadas
 settings-what-sync-address = dirección de sincr.
-settings-what-sync-options = opciones de sincr.
+settings-what-sync-options = ajustes sincr.
 settings-what-sync-password = contraseña de sincr.
 settings-what-sync-server = servidor de sincr.
 settings-what-sync-username = usuario de sincr.
 settings-what-tap-zones = zonas táctiles
 settings-what-transfer-code = código de transferencia
 settings-what-text = ajustes de texto
-settings-what-text-files = archivos de texto
+settings-what-text-files = archivos TXT
 settings-what-prelayout = premaquetado en segundo plano
 settings-what-text-shaping = modelado de texto
 settings-what-font-hinting = optimización de fuente
@@ -995,23 +995,23 @@ advanced-kw-developer = depuración
 ## Settings: Dark Mode & Display & Interface
 
 dark-preset-fewer-flashes = Menos parpadeos
-dark-preset-fewer-flashes-note = Nunca parpadea en modo oscuro. Se acumula efecto fantasma.
+dark-preset-fewer-flashes-note = Nunca parpadea en modo oscuro. Se acumula ghosting.
 dark-preset-balanced = Equilibrado
 dark-preset-balanced-note = Parpadea igual que el modo claro y solo en partes cambiadas de imágenes. Por defecto.
-dark-preset-less-ghosting = Menos efecto fantasma
-dark-preset-less-ghosting-note = Parpadea cada 12 páginas, inicio de capítulo e imágenes. Mínimo efecto fantasma.
+dark-preset-less-ghosting = Menos ghosting
+dark-preset-less-ghosting-note = Parpadea cada 12 páginas, inicio de capítulo e imágenes. Mínimo ghosting.
 dark-preset-custom = Personalizado
 dark-preset-custom-note = Tu propia mezcla. Toca un preajuste para partir de él.
 dark-use = Usar modo oscuro
 dark-preset = Preajuste
 dark-preset-search = Preajuste de modo oscuro
-dark-full-refresh = Refresco completo
-dark-refresh-as-light = Como modo claro
+dark-full-refresh = Refresco total
+dark-refresh-as-light = Igual que claro
 dark-refresh-every-6 = Cada 6
 dark-refresh-every-12 = Cada 12
 dark-refresh-every-24 = Cada 24
 dark-refresh-never = Nunca
-dark-full-refresh-search = Refresco completo en modo oscuro
+dark-full-refresh-search = Refresco total en modo oscuro
 dark-chapter-flash = Parpadeo al inicio de capítulo
 dark-chapter-flash-search = Parpadeo al inicio de capítulo en modo oscuro
 dark-pictures = Imágenes y portadas
@@ -1020,7 +1020,7 @@ dark-pictures-changed = Zona cambiada
 dark-pictures-full = Parpadeo completo
 dark-pictures-search = Imágenes y portadas en modo oscuro
 dark-kw-use = noche
-dark-kw-refresh = fantasma, parpadeo
+dark-kw-refresh = ghosting, parpadeo
 dark-kw-pictures = parpadeo, imágenes
 display-auto-rotate-portrait = Autorrotar en vertical
 display-auto-rotate-landscape = Autorrotar en horizontal
@@ -1035,7 +1035,7 @@ display-summary-dark = modo oscuro
 display-orientation = Orientación
 display-auto-rotate-note = Vertical y Horizontal mantienen su forma y solo giran 180°.
 display-refresh-every-page = Cada página
-display-full-refresh-note = Limpia el efecto fantasma. Capítulos e imágenes siempre parpadean.
+display-full-refresh-note = Limpia el ghosting. Capítulos e imágenes siempre parpadean.
 refresh-pages = Páginas de libro
 refresh-pages-search = Refresco completo de páginas
 refresh-screens = Menús y biblioteca
@@ -1055,7 +1055,7 @@ display-hinting-note = Dibuja las letras con el hinting integrado por su diseña
 display-kw-hinting = nítido, píxeles, cuadrícula, glifos
 display-kw-orientation = rotar, horizontal, vertical
 display-kw-auto-rotate = sensor, orientación, vertical, horizontal, bloquear
-display-kw-flash = fantasma, parpadeo
+display-kw-flash = ghosting, parpadeo
 display-kw-animation = animación, deslizar, paso de página
 interface-font-not-found = No se encontró { $font }, usando Inter
 interface-page-sub = Fuente, modo oscuro, panel superior, teclados e idioma
@@ -1070,7 +1070,7 @@ drawer-tile-bluetooth-note = Enciende o apaga el Bluetooth
 drawer-tile-ssh-note = Acceso de desarrollador por Wi-Fi
 drawer-tile-dark-note = Activa o desactiva el modo oscuro
 drawer-tile-orientation-note = Gira la pantalla
-drawer-tile-refresh-note = Limpia el efecto fantasma
+drawer-tile-refresh-note = Limpia el ghosting
 drawer-tile-transfer-note = Libros y archivos desde un navegador
 drawer-tile-settings-note = Todas las opciones
 drawer-tile-sleep-note = Igual que el botón de encendido
@@ -1526,7 +1526,7 @@ sync-off-note = Sigue leyendo donde lo dejaste en un móvil, web u otro lector m
 sync-check-server = Comprobar servidor
 sync-send-position = Enviar mi posición
 # The row on Progress sync that opens Sync options; a short form of its title.
-sync-options-row = Opciones de sincr.
+sync-options-row = Ajustes sincr.
 sync-kw-sync = sincronizar, posición, bookorbit, koreader, crosspoint, servidor
 sync-kw-check = sincronizar, automático, manual, recibir
 sync-kw-send = sincronizar, automático, manual, enviar
@@ -2011,7 +2011,7 @@ stats-daily-goal-heading = Meta diaria de lectura
 stats-daily-goal-label = Meta diaria
 stats-day-empty = Sin lectura registrada este día.
 stats-day-summary = { $duration } · { $pages } · { $sessions }
-stats-day-title = { $weekday }, { $date }
+stats-day-title = { $date }
 stats-days =
     { $count ->
         [one] { $count } día
@@ -2057,7 +2057,7 @@ stats-kpi-books-finished = Libros terminados
 stats-kpi-days-read = Días leídos
 stats-kpi-pages-read = Páginas leídas
 stats-kpi-reading-pace = Ritmo de lectura
-stats-kpi-time-read = Tiempo leído
+stats-kpi-time-read = Tiempo
 stats-legend-less = Menos
 stats-legend-more = Más
 stats-longest-label = Más larga
@@ -2092,7 +2092,7 @@ stats-sessions-count =
         [one] { $count } sesión
        *[other] { $count } sesiones
     }
-stats-set-goal = Fijar meta
+stats-set-goal = Meta
 stats-short-hours = { $hours }h
 stats-short-hours-min = { $hours }h { $minutes }m
 stats-short-kpages = { $thousands }k
@@ -2498,7 +2498,7 @@ search-submit = Buscar
 search-return = Volver
 search-return-page = Volver a página { $page }
 search-result-page = { $chapter } · página { $page }
-search-results = Resultados
+search-results = Hallazgos
 search-show-bar = Mostrar barra
 search-counter = { $current } de { $total }
 search-prompt = Escribe una palabra o frase
@@ -2581,7 +2581,7 @@ notes-import-summary =
     } · { $duplicates } ya importados · { $unresolved } sin resolver · { $unsupported } no admitidos
 notes-import-unresolved-highlights = Los resaltados sin resolver se importan sin página.
 notes-import-unresolved-bookmarks = Los marcadores sin resolver se omiten.
-notes-import-one-way = Importación unidireccional. Los archivos de KOReader no se alteran.
+notes-import-one-way = Solo importa; no toca KOReader.
 extend-previous = Anterior
 extend-next = Siguiente
 extend-done = Hecho
