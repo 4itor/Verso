@@ -1,0 +1,148 @@
+use super::*;
+use crate::library::worker::{CoverPause, Worker};
+use crate::platform::Waker;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct Env {
+    _dir: tempfile::TempDir,
+    library: PathBuf,
+    store: Store,
+    worker: Worker,
+    _pause: CoverPause,
+    free: Arc<AtomicU64>,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let store = Store::at(dir.path().join("data"));
+        store.save_library_folders(vec![library.clone()]).unwrap();
+        let worker = store.library_worker(Waker::new(|| {}));
+        let started = Instant::now();
+        while !worker.take_status().is_some_and(|status| !status.working) {
+            assert!(started.elapsed() < Duration::from_secs(10), "initial scan timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pause = worker.pause_covers();
+        let free = Arc::new(AtomicU64::new(500 * 1024 * 1024));
+        store.with_space_free(Arc::new({
+            let free = free.clone();
+            move |_| Ok(free.load(Ordering::SeqCst))
+        }));
+        let library = collections::normalize(&library);
+        Self { _dir: dir, library, store, worker, _pause: pause, free, events: Default::default() }
+    }
+
+    fn device(&self) -> LibraryDevice {
+        let events = self.events.clone();
+        LibraryDevice::new(self.store.clone(), Box::new(move |event| events.lock().unwrap().push(event))).unwrap()
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.library.join(crate::calibre::DEFAULT_FOLDER)
+    }
+}
+
+fn epub() -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader.epub")).unwrap()
+}
+
+/// Sends `bytes` the way the session does, returning the `lpath` calibre
+/// is told.
+fn send(device: &mut LibraryDevice, lpath: &str, uuid: &str, may_rename: bool, bytes: &[u8]) -> Result<String, String> {
+    let metadata = json!({ "uuid": uuid, "title": "Book", "lpath": lpath });
+    let incoming = Incoming { lpath, length: bytes.len() as u64, metadata: &metadata, may_rename };
+    let (mut part, lpath) = device.begin(&incoming)?;
+    // In small pieces, as calibre's packets arrive.
+    for chunk in bytes.chunks(3) {
+        part.write_all(chunk).unwrap();
+    }
+    device.finish(part, &lpath, json!({ "uuid": uuid, "title": "Book", "lpath": lpath }))?;
+    Ok(lpath)
+}
+
+fn listed(device: &mut LibraryDevice) -> Vec<(String, String)> {
+    let books = device.books().into_iter();
+    books.map(|b| (b["lpath"].as_str().unwrap().to_owned(), b["uuid"].as_str().unwrap().to_owned())).collect()
+}
+
+#[test]
+fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
+    let env = Env::new();
+    let mut device = env.device();
+    let folder = env.folder();
+    assert!(env.worker.current().empty_folders.contains(&folder), "the new folder shows in the library");
+
+    assert_eq!(send(&mut device, "Author/Book.epub", "u1", true, &epub()).unwrap(), "Book.epub");
+    let book = env.worker.current().books.iter().find(|b| b.path == folder.join("Book.epub")).cloned().unwrap();
+    // Calibre sends a book again after updating its metadata: same lpath
+    // and uuid, so it replaces the file and keeps the book.
+    assert_eq!(send(&mut device, "Book.epub", "u1", true, &epub()).unwrap(), "Book.epub");
+    // Another book of the same name gets a free one.
+    assert_eq!(send(&mut device, "Other/Book.epub", "u2", true, &epub()).unwrap(), "Book (2).epub");
+    // A calibre that can't take another lpath keeps its own.
+    assert_eq!(send(&mut device, "Third/Book.epub", "u3", false, &epub()).unwrap(), "Third/Book.epub");
+
+    let index = env.worker.current();
+    let in_folder: Vec<_> = index.books.iter().filter(|b| b.path.parent() == Some(&folder)).collect();
+    assert_eq!(in_folder.len(), 3, "{in_folder:?}");
+    assert_eq!(index.books.iter().find(|b| b.path == book.path).unwrap().id, book.id);
+    let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["Book (2).epub", "Book (3).epub", "Book.epub"]);
+    drop(device);
+
+    // Listed back from calibre.json by a new session.
+    let mut device = env.device();
+    assert_eq!(
+        listed(&mut device),
+        [
+            ("Book (2).epub".into(), "u2".into()),
+            ("Book.epub".into(), "u1".into()),
+            ("Third/Book.epub".into(), "u3".into())
+        ]
+    );
+    assert!(env.events.lock().unwrap().is_empty(), "begin and finish leave events to the session");
+}
+
+#[test]
+fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
+    let env = Env::new();
+    let mut device = env.device();
+    send(&mut device, "A/One.epub", "u1", true, &epub()).unwrap();
+    send(&mut device, "B/Two.epub", "u2", true, &epub()).unwrap();
+
+    assert_eq!(device.delete("One.epub").as_deref(), Some("u1"));
+    assert!(!env.folder().join("One.epub").exists());
+    assert!(!env.worker.current().books.iter().any(|b| b.path == env.folder().join("One.epub")));
+    assert_eq!(device.delete("One.epub"), None, "unknown now");
+
+    std::fs::remove_file(env.folder().join("Two.epub")).unwrap();
+    assert_eq!(listed(&mut device), []);
+    let saved = Records::load(&Records::path(&env.store.root())).unwrap();
+    assert!(saved.books.is_empty(), "{saved:?}");
+}
+
+#[test]
+fn refusals_name_the_reason_and_leave_nothing_behind() {
+    let env = Env::new();
+    let mut device = env.device();
+    assert_eq!(
+        send(&mut device, "A/Book.exe", "u1", true, b"MZ").unwrap_err(),
+        intake::sanitize_book_name("Book.exe").unwrap_err().to_string()
+    );
+    assert_eq!(
+        send(&mut device, "A/Book.epub", "u1", true, b"not a zip").unwrap_err(),
+        intake::sniff(BookFormat::Epub, "Book.epub", b"not a zip").unwrap_err().to_string()
+    );
+    env.free.store(10 * 1024 * 1024, Ordering::SeqCst);
+    assert_eq!(send(&mut device, "A/Book.epub", "u1", true, &epub()).unwrap_err(), "not enough free space");
+
+    assert_eq!(std::fs::read_dir(env.folder()).unwrap().count(), 0, "no book or part file is left");
+    assert_eq!(listed(&mut device), []);
+}

@@ -613,6 +613,19 @@ pub fn sniff(format: BookFormat, name: &str, first: &[u8]) -> Result<(), Error> 
     Ok(())
 }
 
+/// Refuses a book of `size` bytes too big for its format's reader: Markdown
+/// over 16 MB, plain FB2 and text over [`super::fb2::XML_LIMIT`].
+pub fn size_limit(format: BookFormat, name: &str, size: u64) -> Result<(), &'static str> {
+    if format == BookFormat::Markdown && size > crate::markdown::MAX_BYTES as u64 {
+        return Err("Markdown files can be at most 16 MB.");
+    }
+    let plain_xml = format == BookFormat::Fb2 && !is_zipped_fb2(name);
+    if (plain_xml || format == BookFormat::Text) && size > super::fb2::XML_LIMIT {
+        return Err("FB2 and text files can be at most 256 MB.");
+    }
+    Ok(())
+}
+
 /// Whether an FB2 is zipped (`.fbz`, `.fb2.zip`) rather than plain XML.
 pub fn is_zipped_fb2(name: &str) -> bool {
     !super::format::split_name(name).1.is_some_and(|e| e.eq_ignore_ascii_case("fb2"))

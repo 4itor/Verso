@@ -388,7 +388,7 @@ fn check_upload_matches_early_refusals() {
     assert_eq!(env.json("GET", &query("Essay.markdown", 512), b"").0, 200);
     assert_eq!(env.json("GET", &query("Book.epub", 2048), b"").0, 507);
     assert_eq!(env.json("GET", &query("Notes.md", 2048), b"").0, 507);
-    assert_eq!(env.json("GET", &query("Huge.md", markdown::MAX_BYTES as u64 + 1), b"").0, 413);
+    assert_eq!(env.json("GET", &query("Huge.md", crate::markdown::MAX_BYTES as u64 + 1), b"").0, 413);
     assert_eq!(env.json("GET", &query("Paper.pdf", 512), b"").0, 200);
     assert_eq!(env.json("GET", &query("Book.txt", 512), b"").0, 400);
     assert_eq!(env.json("GET", "/api/books/check?name=Book.epub", b"").0, 400);

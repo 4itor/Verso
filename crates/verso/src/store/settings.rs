@@ -162,6 +162,9 @@ pub struct Settings {
     /// Reading-position sync with a server; Off until set up. Settings →
     /// Reading → Progress sync. Read field by field (`sync::Config`).
     pub progress_sync: crate::sync::Config,
+    /// Calibre's wireless device connection: its address, password and
+    /// where books go (`calibre::Config`). Problem reports redact it.
+    pub calibre: crate::calibre::Config,
     /// First-time setup was finished or skipped; until then it shows over
     /// Home on every launch (`screens/setup.rs`).
     pub setup_done: bool,
@@ -328,6 +331,7 @@ impl Default for Settings {
             translate_provider: TranslateProvider::default(),
             deepl_api_key: None,
             progress_sync: Default::default(),
+            calibre: Default::default(),
             setup_done: false,
             dark_mode: false,
             dark_page_flash: None,
@@ -1016,6 +1020,7 @@ mod tests {
                 "translate_provider",
                 "deepl_api_key",
                 "progress_sync",
+                "calibre",
                 "setup_done",
                 "dark_mode",
                 "dark_page_flash",
