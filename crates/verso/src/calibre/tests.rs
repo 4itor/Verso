@@ -46,6 +46,17 @@ pub(super) struct Fake {
     events: Vec<Event>,
     /// Where events go too, as the connection's device sends them.
     pub(super) forward: Option<Box<dyn FnMut(Event) + Send>>,
+    /// Runs when the device is dropped.
+    #[allow(dead_code)]
+    pub(super) on_drop: Option<OnDrop>,
+}
+
+pub(super) struct OnDrop(pub(super) Box<dyn FnMut() + Send>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 impl Device for Fake {
@@ -85,12 +96,12 @@ impl Device for Fake {
         self.books.insert(lpath.into(), metadata);
         Ok(())
     }
-    fn update(&mut self, metadata: Value) {
+    fn update(&mut self, metadata: Value, _last: bool) {
         let lpath = metadata["lpath"].as_str().unwrap().to_owned();
         self.books.insert(lpath, metadata);
     }
-    fn delete(&mut self, lpath: &str) -> Option<String> {
-        self.books.remove(lpath).map(|book| book["uuid"].as_str().unwrap().to_owned())
+    fn delete(&mut self, lpath: &str) -> Result<String, String> {
+        Ok(self.books.remove(lpath).map(|book| book["uuid"].as_str().unwrap().to_owned()).unwrap_or_default())
     }
     fn open(&mut self, lpath: &str) -> Option<(Cursor<Vec<u8>>, u64)> {
         self.received.get(lpath).map(|bytes| (Cursor::new(bytes.clone()), bytes.len() as u64))

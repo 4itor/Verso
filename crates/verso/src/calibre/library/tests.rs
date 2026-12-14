@@ -87,6 +87,8 @@ fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
     assert_eq!(send(&mut device, "Other/Book.epub", "u2", true, &epub()).unwrap(), "Book (2).epub");
     // A calibre that can't take another lpath keeps its own.
     assert_eq!(send(&mut device, "Third/Book.epub", "u3", false, &epub()).unwrap(), "Third/Book.epub");
+    // ...but not one another book holds.
+    assert!(send(&mut device, "Third/Book.epub", "u4", false, &epub()).is_err());
 
     let index = env.worker.current();
     let in_folder: Vec<_> = index.books.iter().filter(|b| b.path.parent() == Some(&folder)).collect();
@@ -95,7 +97,14 @@ fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
     let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, ["Book (2).epub", "Book (3).epub", "Book.epub"]);
+    // Streamed metadata is saved after calibre's last record, or when the
+    // session ends.
+    device.update(json!({ "uuid": "u1", "title": "Renamed", "lpath": "Book.epub" }), false);
+    let saved =
+        || Records::load(&Records::path(&env.store.root())).unwrap().books["Book.epub"].metadata["title"].clone();
+    assert_eq!(saved(), "Book");
     drop(device);
+    assert_eq!(saved(), "Renamed");
 
     // Listed back from calibre.json by a new session.
     let mut device = env.device();
@@ -107,6 +116,14 @@ fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
             ("Third/Book.epub".into(), "u3".into())
         ]
     );
+    drop(device);
+
+    // A book of the same name sent to another folder gets a name no record
+    // holds, so the first stays listed.
+    env.store.update_settings(|s| s.calibre.folder = Some(env.library.join("Elsewhere"))).unwrap();
+    let mut device = env.device();
+    assert_eq!(send(&mut device, "Fourth/Book.epub", "u5", true, &epub()).unwrap(), "Book (3).epub");
+    assert_eq!(listed(&mut device).len(), 4);
     assert!(env.events.lock().unwrap().is_empty(), "begin and finish leave events to the session");
 }
 
@@ -117,10 +134,19 @@ fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
     send(&mut device, "A/One.epub", "u1", true, &epub()).unwrap();
     send(&mut device, "B/Two.epub", "u2", true, &epub()).unwrap();
 
-    assert_eq!(device.delete("One.epub").as_deref(), Some("u1"));
+    assert_eq!(device.delete("One.epub"), Ok("u1".into()));
     assert!(!env.folder().join("One.epub").exists());
     assert!(!env.worker.current().books.iter().any(|b| b.path == env.folder().join("One.epub")));
-    assert_eq!(device.delete("One.epub"), None, "unknown now");
+    assert_eq!(device.delete("One.epub"), Ok(String::new()), "unknown now");
+
+    // A book that couldn't be deleted stays recorded, for calibre to list
+    // again.
+    let stuck = env.folder().join("Stuck.epub");
+    std::fs::create_dir(&stuck).unwrap();
+    device.records.books.insert("Stuck.epub".into(), Record { file: stuck.clone(), metadata: json!({ "uuid": "u3" }) });
+    assert!(device.delete("Stuck.epub").unwrap_err().starts_with("Couldn't delete Stuck.epub"));
+    assert!(device.records.books.contains_key("Stuck.epub"));
+    std::fs::remove_dir(&stuck).unwrap();
 
     std::fs::remove_file(env.folder().join("Two.epub")).unwrap();
     assert_eq!(listed(&mut device), []);
@@ -148,15 +174,28 @@ fn refusals_name_the_reason_and_leave_nothing_behind() {
 }
 
 #[test]
+fn a_book_calibre_couldnt_record_isnt_reported_received() {
+    let env = Env::new();
+    let mut device = env.device();
+    std::fs::create_dir_all(Records::path(&env.store.root()).join("in the way")).unwrap();
+    let error = send(&mut device, "A/Book.epub", "u1", true, &epub()).unwrap_err();
+    assert!(error.starts_with("Couldn't save calibre.json"), "{error}");
+}
+
+#[test]
 fn books_calibre_sent_over_usb_are_adopted_rather_than_sent_again() {
     let env = Env::new();
     std::fs::create_dir_all(env.folder()).unwrap();
     std::fs::write(env.folder().join("Old Book.epub"), epub()).unwrap();
+    let shelf = env.library.join("Shelf");
+    std::fs::create_dir_all(&shelf).unwrap();
+    std::fs::write(shelf.join("Shelf Book.epub"), epub()).unwrap();
     // The USB and MTP drivers' list at the storage root, lowercased by MTP.
     let root = env.library.parent().unwrap();
     let listed_over_usb = json!([
         { "lpath": "library/calibre/old book.epub", "uuid": "u0", "title": "Old", "size": 1, "cover": "x", "thumbnail": [1] },
         { "lpath": "library/calibre/gone.epub", "uuid": "u9", "title": "Gone" },
+        { "lpath": "library/shelf/shelf book.epub", "uuid": "u5", "title": "Shelf" },
     ]);
     std::fs::write(root.join("metadata.calibre"), listed_over_usb.to_string()).unwrap();
 
@@ -172,4 +211,8 @@ fn books_calibre_sent_over_usb_are_adopted_rather_than_sent_again() {
     // Deleted in Verso, it stays gone while metadata.calibre is unchanged.
     std::fs::remove_file(env.folder().join("Old Book.epub")).unwrap();
     assert_eq!(listed(&mut env.device()), []);
+
+    // Books in another folder count once books go there.
+    env.store.update_settings(|s| s.calibre.folder = Some(shelf.clone())).unwrap();
+    assert_eq!(listed(&mut env.device()), [("Shelf Book.epub".into(), "u5".into())]);
 }

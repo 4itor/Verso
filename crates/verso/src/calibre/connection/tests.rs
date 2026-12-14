@@ -1,5 +1,5 @@
 use super::*;
-use crate::calibre::tests::Fake;
+use crate::calibre::tests::{Fake, OnDrop};
 use crate::calibre::wire::Op;
 use serde_json::json;
 use std::net::TcpListener;
@@ -37,6 +37,7 @@ fn platform(markers: &Path, calibre: Vec<SocketAddr>, calls: &Calls) -> Platform
         calibre,
         search: Duration::from_secs(5),
         network_wait: Duration::from_secs(1),
+        devices: Box::leak(Box::new(Mutex::new(()))),
     }
 }
 
@@ -150,11 +151,14 @@ fn says_when_calibre_isnt_there_and_tries_again() {
     let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let mut searching = platform(markers.path(), vec![nobody], &calls);
     searching.search = Duration::from_millis(300);
+    let wifi = searching.wifi.clone();
     let connection = start(searching, "");
     let first = wait_for(&connection, |s| s.phase == Phase::NotFound);
+    // Nothing is connected: Wi-Fi is let go and sleep no longer put off.
+    assert!(!wifi.held());
     connection.retry();
     wait_for(&connection, |s| s.phase == Phase::NotFound && s.revision > first.revision + 1);
-    assert_eq!(calls.lock().unwrap()[1..], ["open", "close", "open", "close"]);
+    assert_eq!(*calls.lock().unwrap(), ["awake", "open", "close", "awake", "open", "close"]);
 
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let calls = Calls::default();
@@ -162,6 +166,45 @@ fn says_when_calibre_isnt_there_and_tries_again() {
     wait_for(&connection, |s| s.phase == Phase::Failed(Failure::Connect));
     let connection = start(platform(markers.path(), Vec::new(), &calls), "no such host:80");
     wait_for(&connection, |s| s.phase == Phase::Failed(Failure::Address));
+}
+
+#[test]
+fn a_new_connection_opens_the_device_after_the_last_one_dropped_it() {
+    let markers = tempfile::tempdir().unwrap();
+    let calls = Calls::default();
+    let order: Arc<Mutex<Vec<&'static str>>> = Default::default();
+    let devices: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
+    let connect = |name: &'static str, on_drop: Option<OnDrop>| {
+        let (_, tcp, calibre) = calibre(|calibre| {
+            handshake(calibre);
+            let _ = calibre.read_frame();
+        });
+        let mut platform = platform(markers.path(), Vec::new(), &calls);
+        platform.devices = devices;
+        let order = order.clone();
+        let mut on_drop = on_drop;
+        let open = move |events| {
+            order.lock().unwrap().push(name);
+            let mut device = Fake::default();
+            device.forward = Some(events);
+            device.on_drop = on_drop.take();
+            Ok(device)
+        };
+        let connection = Connection::start(platform, format!("127.0.0.1:{}", tcp.port()), open, Waker::new(|| {}));
+        wait_for(&connection, |s| s.library.is_some());
+        (connection, calibre)
+    };
+    // The first device is still saving when its screen closes.
+    let saved = order.clone();
+    let slow_save = OnDrop(Box::new(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        saved.lock().unwrap().push("first saved");
+    }));
+    let (first, first_calibre) = connect("first opened", Some(slow_save));
+    drop(first);
+    let (_second, _) = connect("second opened", None);
+    first_calibre.join().unwrap();
+    assert_eq!(*order.lock().unwrap(), ["first opened", "first saved", "second opened"]);
 }
 
 #[test]

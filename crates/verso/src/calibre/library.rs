@@ -30,6 +30,8 @@ pub struct LibraryDevice {
     folder: PathBuf,
     path: PathBuf,
     records: Records,
+    /// Records changed since they were last saved.
+    dirty: bool,
     events: Box<dyn FnMut(Event) + Send>,
 }
 
@@ -50,14 +52,50 @@ impl LibraryDevice {
         })?;
         let pruned = records.prune();
         let adopted = adopt_usb(&mut records, &folder);
-        if pruned || adopted {
-            save(&records, &path);
+        let mut device = Self { store, folder, path, records, dirty: pruned || adopted, events };
+        if let Err(message) = device.persist() {
+            device.dirty = false;
+            return Err(message);
         }
-        Ok(Self { store, folder, path, records, events })
+        Ok(device)
     }
 
-    fn save(&self) {
-        save(&self.records, &self.path);
+    /// Saves the records if they changed; why they couldn't be.
+    fn persist(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        self.records.save(&self.path).map_err(|e| {
+            log::warn!("calibre: saving {}: {e:#}", self.path.display());
+            format!("Couldn't save {}: {e}", super::records::FILE)
+        })?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// [`Self::persist`], telling the screen when it fails.
+    fn persist_or_tell(&mut self) {
+        if let Err(message) = self.persist() {
+            (self.events)(Event::Message(message));
+        }
+    }
+
+    /// Whether `name` is free for a new book: no file or sidecar takes it
+    /// in the folder, and no record (in any folder) is kept under it.
+    fn name_free(&self, candidate: &Path) -> anyhow::Result<bool> {
+        let name = candidate.file_name().unwrap_or_default().to_string_lossy();
+        Ok(!self.records.books.contains_key(name.as_ref()) && files::target_free(candidate, true)?)
+    }
+
+    /// `name` in the folder, or `Name (2).<ext>` and so on when it's taken.
+    fn free_name(&self, name: &str) -> Result<String, String> {
+        let error = |e: anyhow::Error| format!("Couldn't pick a file name: {e:#}");
+        if self.name_free(&self.folder.join(name)).map_err(error)? {
+            return Ok(name.to_owned());
+        }
+        let next =
+            files::next_free_name_where(&self.folder, name.as_ref(), true, |c| self.name_free(c)).map_err(error)?;
+        Ok(next.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
     /// The `lpath` and file of a book calibre sends again: recorded under
@@ -104,9 +142,11 @@ fn adopt_usb(records: &mut Records, folder: &Path) -> bool {
         return false;
     };
     let path = root.join(USB_METADATA);
+    // The folder too: books already there count once it becomes the
+    // destination.
     let stamp = std::fs::metadata(&path).ok().map(|m| {
         let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        format!("{}:{}", m.len(), modified.map_or(0, |d| d.as_secs()))
+        format!("{}:{}:{}", folder.display(), m.len(), modified.map_or(0, |d| d.as_secs()))
     });
     if stamp.is_none() || records.usb_adopted == stamp {
         return false;
@@ -155,12 +195,6 @@ fn adopt_usb(records: &mut Records, folder: &Path) -> bool {
     log::info!("calibre: adopted {adopted} book(s) from {}", path.display());
     records.usb_adopted = stamp;
     true
-}
-
-fn save(records: &Records, path: &Path) {
-    if let Err(e) = records.save(path) {
-        log::warn!("calibre: saving {}: {e:#}", path.display());
-    }
 }
 
 /// A book being received. A write that fails is remembered rather than
@@ -235,12 +269,14 @@ impl Device for LibraryDevice {
 
     fn set_device_info(&mut self, info: Value) {
         self.records.device_info = info;
-        self.save();
+        self.dirty = true;
+        self.persist_or_tell();
     }
 
     fn books(&mut self) -> Vec<Value> {
         if self.records.prune() {
-            self.save();
+            self.dirty = true;
+            self.persist_or_tell();
         }
         let books = self.records.books.iter().map(|(lpath, record)| {
             let mut metadata = record.metadata.clone();
@@ -262,7 +298,10 @@ impl Device for LibraryDevice {
             None => {
                 let base = book.lpath.rsplit(['/', '\\']).next().unwrap_or_default();
                 let name = intake::sanitize_book_name(base).map_err(|e| e.to_string())?;
-                let name = free_name(&self.folder, &name)?;
+                let name = self.free_name(&name)?;
+                if !book.may_rename && self.records.books.contains_key(book.lpath) {
+                    return Err("Another book from calibre is already on the device under this name.".into());
+                }
                 let lpath = if book.may_rename { name.clone() } else { book.lpath.to_owned() };
                 (name, lpath)
             }
@@ -316,47 +355,53 @@ impl Device for LibraryDevice {
             format!("Couldn't save the book: {e}")
         })?;
         self.records.books.insert(lpath.to_owned(), Record { file: collections::normalize(&target), metadata });
-        self.save();
+        self.dirty = true;
         log::info!("calibre: received {}", target.display());
         let book = intake::library_book(&target, book_metadata, hasher.finish()).map_err(|e| e.to_string())?;
         intake::add_book(&self.store, book).map_err(|e| e.to_string())?;
-        Ok(())
+        // Unsaved, calibre wouldn't list the book at the next connection.
+        self.persist()
     }
 
-    fn update(&mut self, metadata: Value) {
+    fn update(&mut self, metadata: Value, last: bool) {
         let lpath = metadata.get("lpath").and_then(Value::as_str).unwrap_or_default();
         if let Some(record) = self.records.books.get_mut(lpath) {
             record.metadata = metadata;
-            self.save();
+            self.dirty = true;
+        }
+        if last {
+            self.persist_or_tell();
         }
     }
 
-    fn delete(&mut self, lpath: &str) -> Option<String> {
-        let record = self.records.books.remove(lpath)?;
-        self.save();
+    fn delete(&mut self, lpath: &str) -> Result<String, String> {
+        let Some(record) = self.records.books.get(lpath) else { return Ok(String::new()) };
+        let file = record.file.clone();
         let uuid = record.metadata.get("uuid").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let failed = |e: String| {
+            log::warn!("calibre: deleting {}: {e}", file.display());
+            format!("Couldn't delete {}: {e}", file.file_name().unwrap_or_default().to_string_lossy())
+        };
         let worker = self.store.running_library_worker();
         let id = worker
             .as_ref()
-            .and_then(|worker| worker.current().books.iter().find(|b| b.path == record.file).map(|b| b.id.clone()));
+            .and_then(|worker| worker.current().books.iter().find(|b| b.path == file).map(|b| b.id.clone()));
         match (worker, id) {
-            (Some(worker), Some(id)) => match files::delete_book(&id, &record.file, &self.store) {
-                Ok(deletion) => {
-                    worker.apply_sync(deletion.changes);
-                }
-                Err(e) => log::warn!("calibre: deleting {}: {e:#}", record.file.display()),
-            },
+            (Some(worker), Some(id)) => {
+                let deletion = files::delete_book(&id, &file, &self.store).map_err(|e| failed(format!("{e:#}")))?;
+                worker.apply_sync(deletion.changes);
+            }
             // Not in the library yet: the file alone, which the next scan
             // would otherwise find.
-            _ => {
-                if let Err(e) = std::fs::remove_file(&record.file)
-                    && e.kind() != io::ErrorKind::NotFound
-                {
-                    log::warn!("calibre: deleting {}: {e}", record.file.display());
-                }
-            }
+            _ => match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e.to_string())),
+                _ => {}
+            },
         }
-        Some(uuid)
+        self.records.books.remove(lpath);
+        self.dirty = true;
+        self.persist_or_tell();
+        Ok(uuid)
     }
 
     fn open(&mut self, lpath: &str) -> Option<(File, u64)> {
@@ -371,16 +416,11 @@ impl Device for LibraryDevice {
     }
 }
 
-/// `name` in `folder`, or `Name (2).<ext>` and so on when it's taken.
-fn free_name(folder: &Path, name: &str) -> Result<String, String> {
-    let plain = folder.join(name);
-    let free = files::target_free(&plain, true).map_err(|e| format!("Couldn't pick a file name: {e:#}"))?;
-    if free {
-        return Ok(name.to_owned());
+impl Drop for LibraryDevice {
+    /// Metadata calibre streamed without its last record still gets saved.
+    fn drop(&mut self) {
+        self.persist_or_tell();
     }
-    let next =
-        files::next_free_name(folder, name.as_ref(), true).map_err(|e| format!("Couldn't pick a file name: {e:#}"))?;
-    Ok(next.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

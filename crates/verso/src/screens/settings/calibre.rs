@@ -62,10 +62,15 @@ impl CalibrePage {
     }
 
     /// Saves what was typed; an address that can't be one stays, with a
-    /// toast. Empty is Automatic, or no password.
+    /// toast. Empty is Automatic, or no password. The password is kept as
+    /// typed: calibre hashes its spaces too.
     fn save_field(&mut self, cx: &mut EventCx) {
         let Some((field, panel)) = &self.editing else { return };
-        let (field, typed) = (*field, panel.field.value().trim().to_owned());
+        let field = *field;
+        let typed = match field {
+            Field::Address => panel.field.value().trim().to_owned(),
+            Field::Password => panel.field.value().to_owned(),
+        };
         let store = &self.env.store;
         let saved = match field {
             Field::Address if !typed.is_empty() && parse_address(&typed).is_none() => {

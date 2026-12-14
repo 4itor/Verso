@@ -373,9 +373,11 @@ stored_secrets() {
                 value_at(login, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
             }
-            # The calibre address and password, by the same rule.
-            if (match(settings, /"calibre"[ \t\r\n]*:[ \t\r\n]*[{][^}]*[}]/)) {
-                calibre = substr(settings, RSTART, RLENGTH)
+            # The calibre address and password, by the same rule. The
+            # password may hold a brace, so the object is scanned, not
+            # matched.
+            calibre = object_at(settings, "\"calibre\"[ \t\r\n]*:[ \t\r\n]*[{]")
+            if (calibre != "") {
                 value_at(calibre, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(calibre, "\"password\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
             }

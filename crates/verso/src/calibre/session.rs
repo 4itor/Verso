@@ -88,10 +88,12 @@ pub trait Device {
     fn begin(&mut self, book: &Incoming) -> Result<(Self::Part, String), String>;
     /// Adds a fully written book to the library and records `metadata`.
     fn finish(&mut self, part: Self::Part, lpath: &str, metadata: Value) -> Result<(), String>;
-    /// Calibre's newer metadata for a book on the device.
-    fn update(&mut self, metadata: Value);
-    /// Deletes a book; its uuid if it was known.
-    fn delete(&mut self, lpath: &str) -> Option<String>;
+    /// Calibre's newer metadata for a book on the device; `last` when it's
+    /// the last of the batch calibre streams, so the device can save once.
+    fn update(&mut self, metadata: Value, last: bool);
+    /// Deletes a book: its uuid (empty if it wasn't known), or why the book
+    /// is still there.
+    fn delete(&mut self, lpath: &str) -> Result<String, String>;
     /// A book's file and length, for calibre to copy it back.
     fn open(&mut self, lpath: &str) -> Option<(Self::File, u64)>;
     fn event(&mut self, event: Event);
@@ -177,8 +179,11 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
             Op::Noop => return self.noop(&payload),
             Op::SendBooklists => {}
             Op::SendBookMetadata => {
+                let index = payload.get("index").and_then(Value::as_u64);
+                let count = payload.get("count").and_then(Value::as_u64);
+                let last = index.zip(count).is_none_or(|(index, count)| index + 1 >= count);
                 if let Some(data) = payload.get("data").filter(|data| data.is_object()) {
-                    self.device.update(strip(data.clone()));
+                    self.device.update(strip(data.clone()), last);
                 }
             }
             Op::SendBook => self.receive(payload)?,
@@ -352,11 +357,23 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
             .map(|lpaths| lpaths.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
         self.ok(json!({}))?;
+        let mut deleted = 0;
         for lpath in &lpaths {
-            let uuid = self.device.delete(lpath).unwrap_or_default();
+            // Calibre drops the book from its list whatever the reply says;
+            // one that stays is listed again at the next connection.
+            let uuid = match self.device.delete(lpath) {
+                Ok(uuid) => {
+                    deleted += 1;
+                    uuid
+                }
+                Err(message) => {
+                    self.device.event(Event::Message(message));
+                    String::new()
+                }
+            };
             self.ok(json!({ "uuid": uuid }))?;
         }
-        self.device.event(Event::Deleted { count: lpaths.len() });
+        self.device.event(Event::Deleted { count: deleted });
         Ok(())
     }
 

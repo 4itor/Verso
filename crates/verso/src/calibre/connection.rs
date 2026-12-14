@@ -12,6 +12,11 @@
 //! Calibre sends a `NOOP` every few seconds to a connected device, so a read
 //! that waits [`READ_TIMEOUT`] means calibre is gone (a laptop that slept).
 //! Stopping shuts the socket down, which ends the blocked read at once.
+//!
+//! Wi-Fi is held and sleep put off only during an attempt: once it ended
+//! (not found, refused, lost), nothing is connected until Try again.
+//! Devices open one at a time ([`DEVICES`]): a closed screen's thread may
+//! still be saving `calibre.json` when the next one opens it.
 
 use super::session::{self, Device, End, Event};
 use super::wire::Conn;
@@ -44,6 +49,8 @@ const RESEND: Duration = Duration::from_secs(2);
 /// One search at a time: a connection stopped while searching may still
 /// hold the port (and its firewall rule) when the next one starts.
 static SEARCH: Mutex<()> = Mutex::new(());
+/// Held from opening a device until it's dropped (`Platform::devices`).
+static DEVICES: Mutex<()> = Mutex::new(());
 
 type Hook<T> = Box<dyn Fn() -> T + Send + Sync>;
 
@@ -66,6 +73,8 @@ pub struct Platform {
     pub search: Duration,
     /// How long to wait for a network after Wi-Fi is on.
     pub network_wait: Duration,
+    /// One open device at a time, across connections.
+    pub devices: &'static Mutex<()>,
 }
 
 impl Platform {
@@ -83,6 +92,7 @@ impl Platform {
             calibre: CALIBRE_PORTS.iter().map(|&p| SocketAddr::from((Ipv4Addr::BROADCAST, p))).collect(),
             search: Duration::from_secs(10),
             network_wait: crate::transfer::NETWORK_WAIT,
+            devices: &DEVICES,
         }
     }
 }
@@ -233,16 +243,18 @@ where
     D: Device,
     F: FnMut(Box<dyn FnMut(Event) + Send>) -> Result<D, String>,
 {
-    let Some(_hold) = wait_network(platform, shared) else {
-        if !shared.stopping() {
-            log::error!("calibre: no Wi-Fi network");
-            shared.update(waker, |s| s.phase = Phase::Failed(Failure::Wifi));
-        }
-        return;
-    };
-    let awake = Mutex::new(Awake::new(platform));
     loop {
-        let phase = attempt(platform, address, open, shared, waker, &awake);
+        let phase = {
+            let Some(_hold) = wait_network(platform, shared) else {
+                if !shared.stopping() {
+                    log::error!("calibre: no Wi-Fi network");
+                    shared.update(waker, |s| s.phase = Phase::Failed(Failure::Wifi));
+                }
+                return;
+            };
+            let awake = Mutex::new(Awake::new(platform));
+            attempt(platform, address, open, shared, waker, &awake)
+        };
         if shared.stopping() {
             return;
         }
@@ -260,9 +272,7 @@ where
             if std::mem::take(&mut inner.retry) {
                 break;
             }
-            let due = awake.lock().unwrap_or_else(|e| e.into_inner()).due_in();
-            inner = shared.wake.wait_timeout(inner, due).unwrap_or_else(|e| e.into_inner()).0;
-            awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
+            inner = shared.wake.wait(inner).unwrap_or_else(|e| e.into_inner());
         }
         inner.status = Status { revision: inner.status.revision + 1, ..Status::default() };
         drop(inner);
@@ -349,6 +359,11 @@ where
     });
     log::info!("calibre: connecting to port {}", target.port());
 
+    // Declared before the device, so it's released after the device drops.
+    let _device = platform.devices.lock().unwrap_or_else(|e| e.into_inner());
+    if shared.stopping() {
+        return Phase::Starting;
+    }
     let mut device = {
         let waker = waker.clone();
         let shared = shared.clone();
@@ -528,10 +543,6 @@ impl<'a> Awake<'a> {
         }
     }
 
-    fn due_in(&self) -> Duration {
-        self.platform.postpone_every.saturating_sub(self.last.elapsed()).max(Duration::from_millis(10))
-    }
-
     fn postpone(&mut self) {
         self.last = Instant::now();
         if let Err(e) = (self.platform.postpone_sleep)()
@@ -542,8 +553,8 @@ impl<'a> Awake<'a> {
     }
 }
 
-/// The socket, keeping the Kindle awake on every read: calibre's `NOOP`s
-/// arrive every few seconds.
+/// The socket, keeping the Kindle awake on every read and write: calibre's
+/// `NOOP`s arrive every few seconds, and a book copied back is all writes.
 struct Ticking<'a, 'p> {
     stream: TcpStream,
     awake: &'a Mutex<Awake<'p>>,
@@ -558,6 +569,7 @@ impl Read for Ticking<'_, '_> {
 
 impl Write for Ticking<'_, '_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
         self.stream.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {

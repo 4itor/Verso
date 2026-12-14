@@ -46,6 +46,7 @@ fn platform(markers: PathBuf) -> Platform {
         calibre: Vec::new(),
         search: Duration::from_secs(1),
         network_wait: Duration::from_secs(1),
+        devices: Box::leak(Box::new(std::sync::Mutex::new(()))),
     }
 }
 

@@ -373,6 +373,15 @@ fn fit_stem(stem: &std::ffi::OsStr, max: usize) -> std::ffi::OsString {
     text[..end].into()
 }
 pub fn next_free_name(parent: &Path, name: &std::ffi::OsStr, book: bool) -> Result<PathBuf> {
+    next_free_name_where(parent, name, book, |candidate| target_free(candidate, book))
+}
+/// [`next_free_name`] with `free` deciding whether a numbered name is free.
+pub fn next_free_name_where(
+    parent: &Path,
+    name: &std::ffi::OsStr,
+    book: bool,
+    free: impl Fn(&Path) -> Result<bool>,
+) -> Result<PathBuf> {
     // A book keeps its whole extension: `Book (2).fb2.zip`.
     let (stem, extension) = match name.to_str().map(super::format::split_name) {
         _ if !book => (name, None),
@@ -392,7 +401,7 @@ pub fn next_free_name(parent: &Path, name: &std::ffi::OsStr, book: bool) -> Resu
             numbered.push(extension);
         }
         let candidate = parent.join(numbered);
-        if target_free(&candidate, book)? {
+        if free(&candidate)? {
             return Ok(candidate);
         }
     }
