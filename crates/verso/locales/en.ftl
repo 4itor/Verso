@@ -2266,6 +2266,8 @@ web-hl-count =
         [one] { $count } highlight
        *[other] { $count } highlights
     }
+web-hl-copy = Copy
+web-hl-copied = Copied
 web-hl-download-label = Download highlights for { $name }
 web-hl-download-title = Download Markdown highlights
 web-hl-empty = No highlights yet.
@@ -2279,6 +2281,9 @@ web-hl-preview-error = Couldn't load this book's highlights.
 web-hl-preview-label = Preview highlights for { $name }
 web-hl-preview-loading = Loading highlights…
 web-hl-preview-note = Note
+web-hl-preview-search-empty = No highlights match “{ $query }”.
+web-hl-preview-search-label = Search this book's highlights
+web-hl-preview-search-placeholder = Search highlights…
 web-hl-preview-title = Preview highlights
 web-hl-preview-untitled = Untitled
 web-hl-preview-untitled-chapter = Untitled chapter

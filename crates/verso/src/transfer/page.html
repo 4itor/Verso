@@ -320,6 +320,14 @@ a.shot-viewer-btn { text-decoration: none; }
   font-size: .72rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
 }
 .hlp-meta { margin: .65rem 0 0; color: var(--ink2); font-size: .8rem; }
+.hlp-searchbar { padding: .55rem .9rem; border-bottom: 1px solid var(--line); background: #fff; }
+.hlp-searchbar input { width: 100%; }
+.hlp-foot { display: flex; align-items: center; gap: .6rem; margin: .65rem 0 0; }
+.hlp-foot .hlp-meta { flex: 1; margin: 0; }
+.hlp-copy { flex: none; padding: .3rem .7rem; font-size: .88rem; }
+/* The textarea text is copied from: kept focusable and selectable (a
+   display:none one copies nothing), just invisible. */
+.copy-source { position: fixed; top: 0; left: 0; border: 0; padding: 0; opacity: 0; pointer-events: none; }
 .hlp-bookmark {
   display: flex; align-items: baseline; gap: .55rem; padding: .55rem .2rem;
   color: var(--ink2); font-size: .92rem; border-bottom: 1px dashed var(--line);
@@ -663,6 +671,10 @@ footer a { color: inherit; }
     <span id="hl-preview-bar-title" class="hlp-bar-title"></span>
     <a class="btn" id="hl-preview-download" download="" data-i18n="web-download">Download</a>
   </div>
+  <div class="hlp-searchbar">
+    <input type="search" id="hl-preview-search" placeholder="Search highlights…" aria-label="Search this book's highlights"
+           data-i18n-placeholder="web-hl-preview-search-placeholder" data-i18n-aria="web-hl-preview-search-label">
+  </div>
   <div class="hlp-scroll" id="hl-preview-scroll">
     <article class="hlp-page" id="hl-preview-body" aria-live="polite"></article>
   </div>
@@ -893,7 +905,7 @@ function route() {
   if (tab === "highlights" && rest.length) r.id = rest[0];
   else if (tab === "screenshots" && rest.length) r.name = rest[0];
   else if (tab === "files") r.path = rest.join("/");
-  else if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
+  if (tab === "books" || tab === "highlights") r.q = params.get("q") || "";
   return r;
 }
 
@@ -996,9 +1008,12 @@ async function applyRoute(r, load = false) {
     if (load) await loadHighlights();
     // A 401 meanwhile shows sign-in: keep the route for after it.
     if (serial !== routeSerial || $("app").hidden || !r.id) return;
+    const previewQ = r.q || "";
+    if ($("hl-preview-search").value !== previewQ) $("hl-preview-search").value = previewQ;
     const book = libraryData.books.find((b) => b.id === r.id && b.has_highlights);
     if (!book) writeRoute(parentRoute(r), "replace");
     else if (hlPreviewId !== book.id) openHighlightPreview(book, opener);
+    else renderPreviewCards();
   } else if (r.tab === "screenshots") {
     if (load) await loadScreenshots();
     if (serial !== routeSerial || $("app").hidden || !r.name) return;
@@ -1371,11 +1386,13 @@ function openPreviewRoute(book, opener) {
 // first appears. Each fetch has a serial, so a slow answer for a book the
 // reader already left is dropped.
 let hlPreviewSerial = 0;
+let hlPreviewData = null;
 let hlPreviewId = null;
 let hlPreviewReturnFocus = null;
 
 async function openHighlightPreview(book, opener) {
   const serial = ++hlPreviewSerial;
+  hlPreviewData = null;
   hlPreviewId = book.id;
   const label = book.title || book.filename;
   hlPreviewReturnFocus = opener && document.contains(opener) ? opener : null;
@@ -1445,6 +1462,16 @@ function previewNote(text) {
 }
 
 function renderHighlightPreview(data) {
+  hlPreviewData = data;
+  for (const r of data.records || []) {
+    r._fold = fold([(r.quotation || ""), r.note || "", r.chapter || ""].join("\n"));
+  }
+  renderPreviewCards();
+}
+
+function renderPreviewCards() {
+  const data = hlPreviewData;
+  if (!data) return;
   const records = data.records || [];
   const body = $("hl-preview-body");
   const head = document.createElement("div");
@@ -1469,27 +1496,31 @@ function renderHighlightPreview(data) {
   stats.textContent = counts.join(" · ");
   head.appendChild(stats);
 
+  const rawQ = $("hl-preview-search").value.trim();
+  const q = fold(rawQ);
+  const shown = q ? records.filter((r) => r._fold.includes(q)) : records;
   const chapters = new Map();
-  for (const r of records) {
+  for (const r of shown) {
     const name = (r.chapter || "").replace(/\s+/g, " ").trim() || tr("web-hl-preview-untitled-chapter");
     if (!chapters.has(name)) chapters.set(name, []);
     chapters.get(name).push(r);
   }
 
   const parts = [head];
+  if (q && shown.length === 0) parts.push(previewEmpty(tr("web-hl-preview-search-empty", { query: rawQ })));
   for (const [name, entries] of chapters) {
     const h = document.createElement("h3");
     h.className = "hlp-chapter";
     h.textContent = name;
     const ul = document.createElement("ul");
     ul.className = "hlp-list";
-    for (const r of entries) ul.appendChild(r.kind === "bookmark" ? previewBookmark(r) : previewHighlight(r));
+    for (const r of entries) ul.appendChild(r.kind === "bookmark" ? previewBookmark(r) : previewHighlight(r, data.title, data.author));
     parts.push(h, ul);
   }
   body.replaceChildren(...parts);
 }
 
-function previewHighlight(r) {
+function previewHighlight(r, bookTitle, bookAuthor) {
   const li = document.createElement("li");
   const fig = document.createElement("figure");
   fig.className = "hlp-quote";
@@ -1513,13 +1544,22 @@ function previewHighlight(r) {
   if (style !== "highlight" || color !== "yellow") meta.push(tr(STYLE_KEYS[style]) + " · " + tr(COLOR_KEYS[color]));
   const date = previewDate(r.created);
   if (date) meta.push(date);
+  const foot = document.createElement("div");
+  foot.className = "hlp-foot";
   if (meta.length) {
-    const cap = document.createElement("figcaption");
+    const cap = document.createElement("span");
     cap.className = "hlp-meta";
     cap.textContent = meta.join(" · ");
     if (r.created) cap.title = r.created;
-    fig.appendChild(cap);
+    foot.appendChild(cap);
   }
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "btn hlp-copy";
+  copy.textContent = tr("web-hl-copy");
+  copy.addEventListener("click", () => copyHighlight(r, bookTitle, bookAuthor, copy));
+  foot.appendChild(copy);
+  fig.appendChild(foot);
   li.appendChild(fig);
   return li;
 }
@@ -1549,6 +1589,8 @@ function previewBookmark(r) {
 
 function closeHighlightPreview() {
   hlPreviewSerial++;
+  hlPreviewData = null;
+  $("hl-preview-search").value = "";
   hlPreviewId = null;
   const preview = $("hl-preview");
   if (preview.hidden) return;
@@ -1562,6 +1604,45 @@ function closeHighlightPreview() {
 
 $("hl-preview-close").appendChild(svgIcon("icon-close"));
 $("hl-preview-close").addEventListener("click", leaveOverlay);
+$("hl-preview-search").addEventListener("input", () => {
+  renderPreviewCards();
+  if (hlPreviewId) writeRoute({ tab: "highlights", id: hlPreviewId, q: $("hl-preview-search").value.trim() }, "replace");
+});
+
+// Copy a highlight: the quotation, then the note on its own line, then the
+// book's title and author. navigator.clipboard needs a secure context and
+// this page is plain HTTP, so copy from a hidden readonly textarea instead
+// (the long-press menu is the screenshot version of the same constraint).
+async function copyHighlight(r, title, author, btn) {
+  const parts = [(r.quotation || "").trim()];
+  const note = (r.note || "").trim();
+  if (note) parts.push(note);
+  const t = (title || "").trim() || tr("web-hl-preview-untitled");
+  const a = (author || "").trim();
+  parts.push("— " + t + (a ? ", " + a : ""));
+  const text = parts.join("\n");
+  let ok = false;
+  const ta = document.createElement("textarea");
+  ta.className = "copy-source";
+  ta.readOnly = true;
+  ta.value = text;
+  document.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  ta.remove();
+  if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {}
+  }
+  if (ok && btn) {
+    btn.textContent = tr("web-hl-copied");
+    btn.disabled = true;
+    setTimeout(() => { btn.textContent = tr("web-hl-copy"); btn.disabled = false; }, 1500);
+  }
+}
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("hl-preview").hidden) {
     ev.preventDefault();

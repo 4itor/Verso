@@ -56,6 +56,12 @@ def main():
             page.click('.hl-open')
             page.wait('document.querySelector("#hl-preview-body .hlp-list")')
             page.shot(OUT / f'highlights-preview-{width}.png')
+            page.js('const s = document.getElementById("hl-preview-search");'
+                    ' s.value = "lighthouse"; s.dispatchEvent(new Event("input", { bubbles: true }))')
+            page.wait('document.querySelector("#hl-preview-body").textContent.includes("lighthouse")'
+                      ' && !document.querySelector("#hl-preview-body").textContent.includes("wind had dropped")')
+            page.shot(OUT / f'highlights-preview-search-{width}.png')
+            page.js('document.getElementById("hl-preview-close").click()')
     print(OUT)
 
 
