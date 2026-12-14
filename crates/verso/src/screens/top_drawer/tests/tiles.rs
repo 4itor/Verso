@@ -30,7 +30,7 @@ fn saved_tiles_show_in_their_order_and_ask_for_their_actions() {
     let last = MAX_DRAWER_TILES - 1;
     assert_eq!(
         (kinds[0], kinds[1], kinds[last - 1], kinds[last]),
-        (Tile::Wifi, Tile::Bluetooth, Tile::Exit, Tile::Settings)
+        (Tile::Wifi, Tile::Bluetooth, Tile::Sleep, Tile::Settings)
     );
     assert!(!kinds.contains(&Tile::About), "About, the last before Settings, gives way");
     assert_eq!(d.layout().tiles.len(), MAX_DRAWER_TILES);

@@ -29,7 +29,6 @@ compile_error!("Enable a backend: `desktop` (default), `kindle` or `kobo`.");
 
 mod annotations;
 mod app;
-#[allow(dead_code)] // the Calibre screen is still to come
 mod calibre;
 mod clock;
 mod dictionary;
@@ -268,12 +267,13 @@ fn start_screens(
             return Ok(stack);
         }
         "transfer" => Box::new(screens::transfer::TransferScreen::new(theme, rect, store, worker.waker())),
+        "calibre" => Box::new(screens::calibre::CalibreScreen::new(theme, rect, store, worker.waker())),
         "downloads" => Box::new(screens::downloads::DownloadsScreen::new(theme, rect, store, worker.waker())),
         "get-dictionaries" => {
             Box::new(screens::get_dictionaries::GetDictionaries::new(theme, rect, store, worker.waker()))
         }
         other => bail!(
-            "unknown screen {other:?}; try home, library, {}, transfer, downloads, get-dictionaries, catalogs or gallery",
+            "unknown screen {other:?}; try home, library, {}, transfer, calibre, downloads, get-dictionaries, catalogs or gallery",
             screens::settings::simulator_names()
         ),
     }])

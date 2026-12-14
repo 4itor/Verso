@@ -1128,10 +1128,11 @@ mod tests {
         // Not a list: as if missing, and the rest of the file still reads.
         let s: Settings = serde_json::from_str(r#"{"drawer_tiles":"wifi","page_flash":3}"#)?;
         assert_eq!((s.drawer_tiles.as_slice(), s.page_flash), (LEGACY_DRAWER_TILES.as_slice(), 3));
-        // Every tile fits: the eleven every device shows are under the cap,
-        // and the four only some show don't count toward it.
+        // Every tile: the four only some devices show don't count toward
+        // the cap, and past it the last before Settings (About) gives way.
         let all = serde_json::to_string(&serde_json::json!({ "drawer_tiles": Tile::ALL }))?;
-        assert_eq!(read(&all)?, Tile::ALL);
+        let capped: Vec<Tile> = Tile::ALL.into_iter().filter(|&k| k != Tile::About).collect();
+        assert_eq!(read(&all)?, capped);
         Ok(())
     }
     /// A language adds its layout once, in the keyboard's order, and never

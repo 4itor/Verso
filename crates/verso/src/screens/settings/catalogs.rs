@@ -127,6 +127,17 @@ pub(super) fn catalog_folder_summary(store: &Store) -> String {
     }
 }
 
+/// Calibre's *Send books to* value: the chosen folder, or the default
+/// Calibre folder in the first library folder.
+pub(super) fn calibre_folder_summary(store: &Store) -> String {
+    let roots = store.library_folders();
+    match (store.settings().calibre.folder, roots.first()) {
+        (Some(folder), _) => folder_label(&folder, &roots),
+        (None, Some(first)) => folder_label(&first.join(crate::calibre::DEFAULT_FOLDER), &roots),
+        (None, None) => crate::calibre::DEFAULT_FOLDER.to_owned(),
+    }
+}
+
 /// A folder's label inside its library roots, as the web app's folder
 /// lists spell them (`transfer::books::folder_label`; Phase 9 shares it).
 fn folder_label(folder: &std::path::Path, roots: &[PathBuf]) -> String {
@@ -1201,14 +1212,16 @@ impl Screen for CatalogPresetScreen {
 }
 
 // ---------------------------------------------------------------------------
-// Save books to: a choice of the library folders, like Library folders
-// above it. The folders come from Books' index snapshot (`Env::library`,
+// Save books to (and calibre's Send books to, `page`): a choice of the
+// library folders, like Library folders above it. The folders come from Books' index snapshot (`Env::library`,
 // shared as-is when Settings opened over Books; never read from disk or
 // waited on here, and none means the library folders alone); each is a
 // row with its label, a check where chosen, and the built-in default
 // first.
 
 pub(super) struct CatalogFolderScreen {
+    /// `CatalogFolder`, or `CalibreFolder` for where calibre sends books.
+    page: PageId,
     store: Store,
     /// Books' index snapshot (`Env::library`), shared as-is; the
     /// subfolders it names are the ones offered. Held for the screen's
@@ -1224,15 +1237,16 @@ pub(super) struct CatalogFolderScreen {
 
 impl CatalogFolderScreen {
     pub(super) fn new(
+        page: PageId,
         t: &Theme,
         screen: Rect,
         store: Store,
         library: Option<Arc<crate::library::LibraryIndex>>,
     ) -> Self {
         let l10n = store.l10n();
-        let picker = PagedChecklist::new(PageId::CatalogFolder.title(l10n), t, screen);
+        let picker = PagedChecklist::new(page.title(l10n), t, screen);
         let settings_seen = store.settings_saves();
-        let mut this = Self { store, library, picker, folders: Vec::new(), settings_seen };
+        let mut this = Self { page, store, library, picker, folders: Vec::new(), settings_seen };
         this.reload(t);
         this
     }
@@ -1278,14 +1292,23 @@ impl CatalogFolderScreen {
         // and once per row before).
         let settings = self.store.settings();
         let roots = crate::store::folder_paths(&settings);
-        let chosen = settings.catalog_folder;
+        let calibre = self.page == PageId::CalibreFolder;
+        let chosen = if calibre { settings.calibre.folder } else { settings.catalog_folder };
         self.folders = self.offered(&roots);
+        let (label, sub) = match roots.first() {
+            Some(first) if calibre => (
+                crate::calibre::DEFAULT_FOLDER.into(),
+                l10n.fmt("calibre-folder-default-sub", &[("folder", folder_label(first, &roots).into())]),
+            ),
+            _ if calibre => (crate::calibre::DEFAULT_FOLDER.into(), l10n.t("calibre-folder-default").into_owned()),
+            _ => (l10n.t("catalog-folder-default-row"), l10n.t("catalog-folder-auto").into_owned()),
+        };
         let mut rows = vec![{
-            let mut row = list::Row::new(l10n.t("catalog-folder-default-row"));
+            let mut row = list::Row::new(label);
             if chosen.is_none() {
                 row = row.check();
             }
-            row.sub(l10n.t("catalog-folder-auto").into_owned())
+            row.sub(sub)
         }];
         for folder in &self.folders {
             let mut row = list::Row::new(folder_label(folder, &roots));
@@ -1297,11 +1320,15 @@ impl CatalogFolderScreen {
         self.picker.set_rows(rows, t);
     }
 
-    /// Saves the choice and pops back to the Catalogs list.
+    /// Saves the choice and pops back to the page with its link.
     fn choose(&mut self, index: usize, cx: &mut EventCx) -> Action {
         let folder = if index == 0 { None } else { self.folders.get(index - 1).cloned() };
         let store = self.store.clone();
-        save(&store, cx, "settings-what-catalog-folder", |s| s.catalog_folder = folder);
+        if self.page == PageId::CalibreFolder {
+            save(&store, cx, "settings-what-calibre-folder", |s| s.calibre.folder = folder);
+        } else {
+            save(&store, cx, "settings-what-catalog-folder", |s| s.catalog_folder = folder);
+        }
         self.settings_seen = self.store.settings_saves();
         Action::Pop
     }
@@ -1319,11 +1346,11 @@ impl CatalogFolderScreen {
 
 impl Screen for CatalogFolderScreen {
     fn name(&self) -> &'static str {
-        PageId::CatalogFolder.log_name()
+        self.page.log_name()
     }
 
     fn relayout_state(&self, state: &mut RelayoutState) {
-        state.settings.push(SettingsScreen::Page(PageId::CatalogFolder));
+        state.settings.push(SettingsScreen::Page(self.page));
     }
 
     fn can_auto_turn(&self) -> bool {

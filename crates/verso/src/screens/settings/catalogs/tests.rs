@@ -527,13 +527,13 @@ fn save_books_to_lists_only_library_folders() {
     store.save_library(&crate::library::LibraryIndex::default()).unwrap();
 
     let t = Theme::for_dpi(300);
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
+    let mut screen = CatalogFolderScreen::new(PageId::CatalogFolder, &t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     assert_eq!(screen.offered_folders(), &[root.clone(), sub.clone()], "only library folders, roots first");
     assert!(!screen.offered_folders().contains(&other));
 
     // No Books under Settings: the roots alone, from the saved folders.
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), None);
+    let mut screen = CatalogFolderScreen::new(PageId::CatalogFolder, &t, SCREEN, store.clone(), None);
     draw(&mut screen, &t, SCREEN);
     assert_eq!(screen.offered_folders(), std::slice::from_ref(&root), "no snapshot, no subfolders");
 
@@ -547,7 +547,7 @@ fn save_books_to_lists_only_library_folders() {
         },
         ..Default::default()
     });
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
+    let mut screen = CatalogFolderScreen::new(PageId::CatalogFolder, &t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     let first = screen.row_rect(0);
     let (action, _) = tap(&mut screen, &t, SCREEN, first);
@@ -563,7 +563,7 @@ fn save_books_to_lists_only_library_folders() {
         },
         ..Default::default()
     });
-    let mut screen = CatalogFolderScreen::new(&t, SCREEN, store.clone(), Some(snapshot));
+    let mut screen = CatalogFolderScreen::new(PageId::CatalogFolder, &t, SCREEN, store.clone(), Some(snapshot));
     draw(&mut screen, &t, SCREEN);
     let third = screen.row_rect(2);
     let (action, _) = tap(&mut screen, &t, SCREEN, third);

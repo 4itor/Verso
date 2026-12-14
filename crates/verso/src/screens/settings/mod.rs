@@ -16,6 +16,7 @@
 //! tile's own page from a long press on it.
 mod about;
 mod advanced;
+mod calibre;
 mod catalogs;
 mod dark_mode;
 mod display;
@@ -96,6 +97,8 @@ pub enum PageId {
     Refresh,
     Catalogs,
     CatalogFolder,
+    Calibre,
+    CalibreFolder,
 }
 
 impl PageId {
@@ -116,7 +119,7 @@ impl PageId {
     /// `PageId` cannot carry (`SettingsScreen::Catalog` /
     /// `CatalogPreset`), so generic walks (search, the turn sweep) never
     /// meet them; the Catalogs list stays searchable instead.
-    pub const ALL: [PageId; 35] = [
+    pub const ALL: [PageId; 37] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -152,6 +155,8 @@ impl PageId {
         Self::Refresh,
         Self::Catalogs,
         Self::CatalogFolder,
+        Self::Calibre,
+        Self::CalibreFolder,
     ];
 
     /// Fixed English page name for logs, screen stacks, and diagnostics.
@@ -196,6 +201,8 @@ impl PageId {
             Self::Refresh => "Full refresh",
             Self::Catalogs => "Catalogs",
             Self::CatalogFolder => "Save books to",
+            Self::Calibre => "Calibre",
+            Self::CalibreFolder => "Send books to",
         }
     }
 
@@ -240,6 +247,8 @@ impl PageId {
             Self::Refresh => "settings-page-refresh",
             Self::Catalogs => "settings-page-catalogs",
             Self::CatalogFolder => "settings-page-catalog-folder",
+            Self::Calibre => "settings-page-calibre",
+            Self::CalibreFolder => "settings-page-calibre-folder",
         };
         l10n.t(key)
     }
@@ -269,7 +278,9 @@ impl PageId {
             | Self::Covers
             | Self::ProgressBars
             | Self::TextFiles
-            | Self::CatalogFolder => Icon::Folder,
+            | Self::CatalogFolder
+            | Self::CalibreFolder => Icon::Folder,
+            Self::Calibre => Icon::Library,
             Self::Catalogs => Icon::Globe,
             Self::Home => Icon::Home,
             Self::Lookup => Icon::TextSize,
@@ -302,6 +313,8 @@ impl PageId {
                 Some(Self::Library)
             }
             Self::Catalogs | Self::CatalogFolder => Some(Self::Library),
+            Self::Calibre => Some(Self::Library),
+            Self::CalibreFolder => Some(Self::Calibre),
             Self::SyncServer | Self::ProgressSyncOptions => Some(Self::ProgressSync),
             Self::Text | Self::PageLayout | Self::Pages | Self::TapZones | Self::Highlights | Self::ProgressSync => {
                 Some(Self::Reading)
@@ -365,6 +378,8 @@ impl PageId {
             Self::Refresh => "settings-kw-refresh",
             Self::Catalogs => "settings-kw-catalogs",
             Self::CatalogFolder => "settings-kw-catalog-folder",
+            Self::Calibre => "settings-kw-calibre",
+            Self::CalibreFolder => "settings-kw-calibre-folder",
             Self::Reading | Self::Advanced => return Vec::new(),
         };
         l10n.keywords(key)
@@ -408,6 +423,8 @@ impl PageId {
             Self::Refresh => "refresh",
             Self::Catalogs => "catalogs",
             Self::CatalogFolder => "catalog-folder",
+            Self::Calibre => "calibre",
+            Self::CalibreFolder => "calibre-folder",
         }
     }
 
@@ -455,6 +472,8 @@ impl PageId {
             Self::Refresh => refresh::summary(&s, l10n),
             Self::Catalogs => catalogs::catalogs_summary(store),
             Self::CatalogFolder => catalogs::catalog_folder_summary(store),
+            Self::Calibre => calibre::summary(&s, l10n),
+            Self::CalibreFolder => catalogs::calibre_folder_summary(store),
         }
     }
 
@@ -510,7 +529,10 @@ impl PageId {
             Self::ProgressSyncOptions => page!(progress_sync::SyncOptionsPage::new(store)),
             Self::Refresh => page!(refresh::RefreshPage::new(store)),
             Self::Catalogs => page!(catalogs::CatalogsPage::new(env.clone())),
-            Self::CatalogFolder => Box::new(catalogs::CatalogFolderScreen::new(t, screen, store, env.library.clone())),
+            Self::CatalogFolder | Self::CalibreFolder => {
+                Box::new(catalogs::CatalogFolderScreen::new(self, t, screen, store, env.library.clone()))
+            }
+            Self::Calibre => page!(calibre::CalibrePage::new(screen, env.clone())),
         }
     }
 
@@ -547,8 +569,10 @@ impl PageId {
             Self::ProgressSyncOptions => progress_sync::SyncOptionsPage::new(store).sections(),
             Self::Refresh => refresh::RefreshPage::new(store).sections(),
             Self::Catalogs => catalogs::CatalogsPage::new(env.clone()).sections(),
+            Self::Calibre => calibre::CalibrePage::new(screen, env.clone()).sections(),
             Self::LibraryFolders
             | Self::CatalogFolder
+            | Self::CalibreFolder
             | Self::TopDrawer
             | Self::Text
             | Self::PageLayout

@@ -35,7 +35,7 @@ pub fn shown_tiles(saved: &[Tile], support: TileSupport) -> Vec<Tile> {
 
 impl Tile {
     /// Every tile, in the order the Top Drawer editor lists those not shown.
-    pub const ALL: [Tile; 16] = [
+    pub const ALL: [Tile; 17] = [
         Tile::Wifi,
         Tile::Bluetooth,
         Tile::Ssh,
@@ -47,6 +47,7 @@ impl Tile {
         Tile::Sync,
         Tile::Screenshot,
         Tile::Transfer,
+        Tile::Calibre,
         Tile::Sleep,
         Tile::Exit,
         Tile::Report,
@@ -64,6 +65,7 @@ impl Tile {
             Tile::Orientation => l10n.t("tile-orientation"),
             Tile::Refresh => l10n.t("tile-refresh"),
             Tile::Transfer => l10n.t("tile-transfer"),
+            Tile::Calibre => l10n.t("tile-calibre"),
             Tile::Settings => l10n.t("tile-settings"),
             Tile::Sleep => l10n.t("tile-sleep"),
             Tile::Exit => l10n.t("tile-exit"),
@@ -81,6 +83,7 @@ impl Tile {
         match self {
             // Wi-Fi & transfer holds the SSH and transfer rows.
             Tile::Wifi | Tile::Ssh | Tile::Transfer => Some(PageId::Wifi),
+            Tile::Calibre => Some(PageId::Calibre),
             Tile::DarkMode => Some(PageId::DarkMode),
             // Auto-rotate and Page turn animation rows.
             Tile::Orientation | Tile::PageAnimation => Some(PageId::Display),
@@ -103,6 +106,7 @@ impl Tile {
             Tile::Orientation => Icon::Portrait,
             Tile::Refresh => Icon::Refresh,
             Tile::Transfer => Icon::Transfer,
+            Tile::Calibre => Icon::Library,
             Tile::Settings => Icon::Settings,
             Tile::Sleep => Icon::Power,
             Tile::Exit => Icon::Exit,

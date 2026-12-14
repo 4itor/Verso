@@ -635,6 +635,7 @@ pub(super) mod tests {
         use crate::i18n::L10n;
         use crate::platform::Waker;
         use crate::screens::{
+            calibre::CalibreScreen,
             developer::DeveloperScreen,
             dictionary_folders::DictionaryFolders,
             downloads::DownloadsScreen,
@@ -719,6 +720,18 @@ pub(super) mod tests {
                 Point::new(screen.right() - t.margin - lang_w / 2, screen.y + t.margin + t.button_h / 2),
             ),
             ("Transfer", Box::new(TransferScreen::with_device(&t, screen, store.clone(), device, waker())), back_p),
+            (
+                "Calibre",
+                Box::new(CalibreScreen::with_platform(
+                    &t,
+                    screen,
+                    store.clone(),
+                    waker(),
+                    Box::new(crate::calibre::connection::Platform::current),
+                    Some(crate::calibre::connection::Status::default()),
+                )),
+                back_p,
+            ),
             (
                 "Update",
                 Box::new(update.expect("built above")),
