@@ -116,10 +116,40 @@ if [ "$(device_hash_of wordforms-ru)" != "$(hash_of wordforms-ru)" ]; then
             rmdir $APP/wordforms.new"
 fi
 # The SSH server (Settings → Developer), its mDNS responder and the keys
-# folder. Unpacked next to bin/ and moved in, because a running server keeps
-# its binary open. (Verso restarts a responder left on the old binary.)
-tar -C "$STAGE/tools" --owner=0 --group=0 -cf - . | ssh "$HOST" "rm -rf $APP/bin.new && mkdir -p $APP/bin.new $APP/bin $APP/ssh &&
-    tar -xf - -C $APP/bin.new && for f in $APP/bin.new/*; do mv -f \$f $APP/bin/; done && rmdir $APP/bin.new"
+# folder. Unpacked next to bin/; only files whose bytes changed are replaced.
+# Never rename over a running binary: on the Kindle's /mnt/us (fsp) it crashes
+# on its next page-in, and dropbear re-execs its own file for every connection,
+# so SSH dies mid-deploy. A changed file's old copy is moved aside, like an
+# update does, into update/deploy-old/ (where Verso's runs_replaced sees a
+# process still on it and restarts it). Old copies are deleted at the next
+# deploy unless a process still runs one (/proc/*/exe), so a server that
+# wasn't restarted keeps its file.
+SWAP_TOOLS='cd $APP && OLD=$APP/update/deploy-old && mkdir -p $OLD bin ssh && rm -rf bin.new && mkdir bin.new &&
+    tar -xf - -C bin.new &&
+    RUNNING=$(for p in /proc/[0-9]*/exe; do readlink $p; done 2>/dev/null; true) &&
+    for o in $OLD/*; do
+        [ -f $o ] || continue
+        printf "%s\n" "$RUNNING" | grep -qxF "$o" || rm -f $o
+    done &&
+    CHANGED= &&
+    for f in bin.new/*; do
+        [ -f $f ] || continue
+        n=${f##*/}
+        if cmp -s $f bin/$n; then rm -f $f; continue; fi
+        if [ -e bin/$n ]; then
+            d=$OLD/$n.$$; i=0
+            while [ -e $d ]; do i=$((i+1)); d=$OLD/$n.$$.$i; done
+            mv -f bin/$n $d
+        fi &&
+        mv -f $f bin/$n && CHANGED="$CHANGED $n"
+    done &&
+    rmdir bin.new && echo "$CHANGED"'
+changed=$(tar -C "$STAGE/tools" --owner=0 --group=0 -cf - . | ssh "$HOST" "APP=$APP; $SWAP_TOOLS")
+case " $changed " in
+    *" dropbear "* | *" verso-mdns "*)
+        echo "==> changed:$changed"
+        echo "    a running SSH server or mDNS responder still runs its old copy; Verso restarts it at its next launch (with --no-run: start Verso, or toggle SSH in its Top Drawer)" ;;
+esac
 # The licence, notices and user guide that ship with the app.
 tar -C "$STAGE/app" --owner=0 --group=0 -cf - LICENSE NOTICE.md guide | ssh "$HOST" "mkdir -p $APP/guide && tar -xf - -C $APP"
 # Copy under a temporary name first, so a broken transfer never leaves half a binary.

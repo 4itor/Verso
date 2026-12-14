@@ -25,9 +25,8 @@ pub fn ensure(label: &str, pid: i32, name: &str) {
         if !runs_replaced(pid, &binary().to_string_lossy()) {
             return;
         }
-        // deploy.sh renames the new binary into place, and an update moves
-        // the old one aside; the old process keeps running the old code
-        // until restarted.
+        // deploy.sh and an update move the old binary aside (into update/);
+        // the old process keeps running the old code until restarted.
         log::info!("mDNS: restarting the responder to run the updated binary");
         terminate(pid);
     }
