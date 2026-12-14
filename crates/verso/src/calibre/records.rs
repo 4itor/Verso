@@ -23,6 +23,11 @@ pub struct Records {
     pub device_info: Value,
     /// By `lpath`.
     pub books: BTreeMap<String, Record>,
+    /// The size and modified time of the USB `metadata.calibre` last
+    /// adopted from (`library::adopt_usb`), so an unchanged one isn't read
+    /// again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usb_adopted: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -146,3 +146,30 @@ fn refusals_name_the_reason_and_leave_nothing_behind() {
     assert_eq!(std::fs::read_dir(env.folder()).unwrap().count(), 0, "no book or part file is left");
     assert_eq!(listed(&mut device), []);
 }
+
+#[test]
+fn books_calibre_sent_over_usb_are_adopted_rather_than_sent_again() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.folder()).unwrap();
+    std::fs::write(env.folder().join("Old Book.epub"), epub()).unwrap();
+    // The USB and MTP drivers' list at the storage root, lowercased by MTP.
+    let root = env.library.parent().unwrap();
+    let listed_over_usb = json!([
+        { "lpath": "library/calibre/old book.epub", "uuid": "u0", "title": "Old", "size": 1, "cover": "x", "thumbnail": [1] },
+        { "lpath": "library/calibre/gone.epub", "uuid": "u9", "title": "Gone" },
+    ]);
+    std::fs::write(root.join("metadata.calibre"), listed_over_usb.to_string()).unwrap();
+
+    let mut device = env.device();
+    assert_eq!(listed(&mut device), [("Old Book.epub".into(), "u0".into())]);
+    let book = device.books().remove(0);
+    assert_eq!(book["size"], epub().len());
+    assert!(book.get("cover").is_none() && book.get("thumbnail").is_none(), "{book}");
+    // Sent again after all (calibre updated it): replaced in place.
+    assert_eq!(send(&mut device, "Old Book.epub", "u0", true, &epub()).unwrap(), "Old Book.epub");
+    drop(device);
+
+    // Deleted in Verso, it stays gone while metadata.calibre is unchanged.
+    std::fs::remove_file(env.folder().join("Old Book.epub")).unwrap();
+    assert_eq!(listed(&mut env.device()), []);
+}

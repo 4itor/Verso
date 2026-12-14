@@ -9,6 +9,10 @@
 //! its metadata) replaces the file in place, so the library keeps its
 //! reading state. Deletes go through `library::files::delete_book`, like
 //! the book menu's.
+//!
+//! Books calibre put in the folder earlier over USB or MTP are adopted from
+//! its `metadata.calibre` when a session starts ([`adopt_usb`]), so calibre
+//! doesn't send them again as duplicates.
 
 use super::records::{Record, Records};
 use super::session::{Device, Event, Incoming, Space};
@@ -44,7 +48,9 @@ impl LibraryDevice {
             log::warn!("calibre: reading {}: {e:#}", path.display());
             format!("Couldn't read {}.", super::records::FILE)
         })?;
-        if records.prune() {
+        let pruned = records.prune();
+        let adopted = adopt_usb(&mut records, &folder);
+        if pruned || adopted {
             save(&records, &path);
         }
         Ok(Self { store, folder, path, records, events })
@@ -81,6 +87,74 @@ fn destination(store: &Store, folder: &Path, roots: &[PathBuf]) -> Result<PathBu
         worker.apply_sync(vec![PathChange::AddEmpty(checked.clone())]);
     }
     Ok(checked)
+}
+
+/// The file calibre's USB and MTP drivers keep their book list in, at the
+/// root of the device's storage, with each book's `lpath` relative to it.
+const USB_METADATA: &str = "metadata.calibre";
+
+/// Adopts the books calibre sent to `folder` over USB or MTP, listed in its
+/// `metadata.calibre`, so calibre sees them on the device rather than
+/// sending them again. Only books directly in `folder` that no record holds
+/// yet; the MTP driver lowercases `lpath`s, so they match regardless of
+/// case. The file is only read, and again only once it changed. Whether
+/// any record changed.
+fn adopt_usb(records: &mut Records, folder: &Path) -> bool {
+    let Some(root) = folder.ancestors().find(|dir| dir.join(USB_METADATA).is_file()) else {
+        return false;
+    };
+    let path = root.join(USB_METADATA);
+    let stamp = std::fs::metadata(&path).ok().map(|m| {
+        let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        format!("{}:{}", m.len(), modified.map_or(0, |d| d.as_secs()))
+    });
+    if stamp.is_none() || records.usb_adopted == stamp {
+        return false;
+    }
+    let held: std::collections::HashSet<_> = records.books.values().map(|r| r.file.clone()).collect();
+    let mut wanted = std::collections::HashMap::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let found = entry.path();
+        let file = collections::normalize(&found);
+        if held.contains(&file) || !file.is_file() || BookFormat::from_path(&file).is_none() {
+            continue;
+        }
+        if let Ok(relative) = found.strip_prefix(root) {
+            let lpath = relative.to_string_lossy().replace('\\', "/").to_lowercase();
+            wanted.insert(lpath, file);
+        }
+    }
+    let read = std::fs::read(&path).map_err(anyhow::Error::from);
+    let listed: Vec<Value> = match read.and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)) {
+        Ok(listed) => listed,
+        Err(e) => {
+            log::warn!("calibre: reading {}: {e:#}", path.display());
+            return false;
+        }
+    };
+    let mut adopted = 0;
+    for mut metadata in listed {
+        let lpath = metadata.get("lpath").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+        let has_uuid = metadata.get("uuid").and_then(Value::as_str).is_some_and(|u| !u.is_empty());
+        let Some(file) = wanted.remove(&lpath).filter(|_| has_uuid) else { continue };
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if records.books.contains_key(&name) {
+            continue;
+        }
+        if let Some(map) = metadata.as_object_mut() {
+            // The driver's own cover path and stale size mean nothing here.
+            map.remove("cover");
+            if let Ok(m) = file.metadata() {
+                map.insert("size".into(), m.len().into());
+            }
+            map.insert("lpath".into(), name.clone().into());
+        }
+        records.books.insert(name, Record { file, metadata: super::session::strip(metadata) });
+        adopted += 1;
+    }
+    log::info!("calibre: adopted {adopted} book(s) from {}", path.display());
+    records.usb_adopted = stamp;
+    true
 }
 
 fn save(records: &Records, path: &Path) {
@@ -243,6 +317,7 @@ impl Device for LibraryDevice {
         })?;
         self.records.books.insert(lpath.to_owned(), Record { file: collections::normalize(&target), metadata });
         self.save();
+        log::info!("calibre: received {}", target.display());
         let book = intake::library_book(&target, book_metadata, hasher.finish()).map_err(|e| e.to_string())?;
         intake::add_book(&self.store, book).map_err(|e| e.to_string())?;
         Ok(())
