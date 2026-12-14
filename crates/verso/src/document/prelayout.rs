@@ -3,6 +3,9 @@
 //! is likely to open next, so crengine's cache holds their layout, contents
 //! and page map, and their first open is as fast as a reopen. The process can be killed at any moment
 //! (a tapped book never waits behind it); crengine's cache survives that.
+//! Before it starts the child, the book thread checks whether any book needs
+//! laying out (reading home.json, library.json and the books/ listing), so a
+//! re-arm with nothing new costs no process.
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -593,7 +596,7 @@ impl Runner {
         // The child would choose nothing, and costs a process, a reader thread
         // and its own parse of library.json: skip it. Reads what the child
         // reads (home.json, library.json, the books/ listing, one
-        // books/<id>.json per candidate for its language).
+        // books/<id>.json per pick for its language).
         let checking = Instant::now();
         self.record();
         let record = self.record.as_ref().expect("loaded");
@@ -1152,8 +1155,14 @@ mod tests {
     }
 
     thread_local!(static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    // The record file's bytes as they were when the spawner last ran.
+    thread_local!(static RECORD_AT_SPAWN: std::cell::RefCell<(std::path::PathBuf, Vec<u8>)> = Default::default());
     fn counting_spawner(_: &Job) -> Result<Child> {
         SPAWNS.with(|n| n.set(n.get() + 1));
+        RECORD_AT_SPAWN.with(|r| {
+            let mut r = r.borrow_mut();
+            r.1 = std::fs::read(&r.0).unwrap_or_default();
+        });
         anyhow::bail!("not spawned in tests")
     }
 
@@ -1194,8 +1203,7 @@ mod tests {
         let (home, index) = (runner.store.home_summary().unwrap_or_default(), runner.store.library());
         let picked = candidates_for_job(&home, &index, Some(&HashSet::new()), &Record::default(), &job, |_| None);
         runner.laid_out(&picked[0].key, &path, 0);
-        runner.runs = 0;
-        runner.start(&Job { dpi: 300, ..job.clone() }, |_| {});
+        runner.start(&job, |_| {});
         assert_eq!(SPAWNS.with(|n| n.get()), 1, "nothing to lay out");
         let saved = Record::load(&Record::path(dir.path()));
         assert!(saved.has(&picked[0].key, &path, &picked[0].stamp));
@@ -1207,5 +1215,25 @@ mod tests {
         runner.store.save_library(&self::index(vec![changed])).unwrap();
         runner.start(&job, |_| {});
         assert_eq!(SPAWNS.with(|n| n.get()), 2);
+
+        // An unsaved note for book A, with book B eligible: the child that
+        // starts reads the record from disk, so A's note is there first.
+        let noted = dir.path().join("noted.epub");
+        std::fs::write(&noted, vec![b'c'; MIN_CACHED_SIZE as usize]).unwrap();
+        let mut a = at(2, noted.to_str().unwrap());
+        a.stamp = stamp_of(&noted).unwrap();
+        let mut b = runner.store.library().books[0].clone();
+        b.stamp = stamp_of(&path).unwrap();
+        let both = self::index(vec![a.clone(), b]);
+        runner.store.save_library(&both).unwrap();
+        let (home, index) = (runner.store.home_summary().unwrap_or_default(), runner.store.library());
+        let picked = candidates_for_job(&home, &index, Some(&HashSet::new()), &Record::default(), &job, |_| None);
+        let key = &picked.iter().find(|p| p.path == noted).unwrap().key;
+        runner.laid_out(key, &noted, 0);
+        RECORD_AT_SPAWN.with(|r| r.borrow_mut().0 = Record::path(dir.path()));
+        runner.start(&job, |_| {});
+        assert_eq!(SPAWNS.with(|n| n.get()), 3);
+        let on_disk = RECORD_AT_SPAWN.with(|r| String::from_utf8(r.borrow().1.clone()).unwrap());
+        assert!(on_disk.contains("noted.epub"), "A's note is saved before the spawn: {on_disk}");
     }
 }
