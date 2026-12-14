@@ -548,6 +548,14 @@ Reader Menu.
   - **Screenshot**, which saves a picture of the screen three seconds after
     you tap it (see below).
 
+Hold a tile for about half a second to open its settings instead of switching
+it. Dark mode opens **Dark mode**, and Wi-Fi, SSH and Transfer open **Wi-Fi &
+transfer**. Orientation and Animation open **Display**, Refresh opens **Full
+refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading** and Sync
+opens **Progress sync**. The settings open over the screen you are on, so Back
+returns you to it. You can lift your finger anywhere, and nothing on the
+settings page changes. The other tiles do nothing when held.
+
 Choose and order the tiles in **Settings → Display → Interface → Top Drawer**. Tap a tile's
 number to turn it off, ▲ or ▼ to move it, or a tile under **More tiles** to add
 it. **Settings** always stays last. **Reset to default** brings back the tiles
