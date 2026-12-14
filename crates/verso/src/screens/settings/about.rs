@@ -284,7 +284,10 @@ impl AboutPage {
     }
 
     fn lines(&self, id: RowId) -> Vec<Line> {
-        let l10n = self.env.store.l10n();
+        self.lines_with(id, self.env.store.l10n())
+    }
+
+    fn lines_with(&self, id: RowId, l10n: L10n) -> Vec<Line> {
         if id == "device" {
             self.device_lines(l10n).into_iter().map(|(label, v)| (label, v.clone(), v)).collect()
         } else {
@@ -432,7 +435,7 @@ impl Page for AboutPage {
         cx.section_label(&heading, Rect::new(rect.x, rect.y, rect.w, label_h));
         let value_style = t.body.gray(INK2);
         let gap = self.group_gap(id, t);
-        let lines = self.lines(id);
+        let lines = self.lines_with(id, cx.l10n);
         for (i, (label, full, plain)) in lines.into_iter().enumerate() {
             let shift = if i >= RESOURCE_GROUP_SPLIT { gap } else { 0 };
             let line = Rect::new(rect.x, rect.y + label_h + i as i32 * line_h + shift, rect.w, line_h);
