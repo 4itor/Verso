@@ -24,7 +24,10 @@ const ADDRESS_CHECK: Duration = Duration::from_secs(10);
 /// How often to poll `/proc/<pid>/stat` when `pidfd_open` is unavailable
 /// (Linux < 5.3). Verso sends SIGTERM when it stops or restarts the SSH
 /// server, so this only catches an external stop (KOReader stopping
-/// dropbear) or a crash, and a slow check saves battery.
+/// dropbear) or a crash, and a slow check saves battery. That is safe
+/// because a stop signal ends the wait at once, whenever it arrives: the
+/// signals are blocked except inside `ppoll`, so one can't land between
+/// the `STOP` check and the sleep.
 const WATCH_POLL_INTERVAL: Duration = ADDRESS_CHECK;
 /// Return to poll after a bounded batch so signals and the watched pidfd
 /// cannot be starved by a continuously readable multicast socket.
@@ -114,6 +117,7 @@ fn serve(
     let mut written: Option<String> = None;
     let mut probing = responder.label().to_owned();
     let mut buf = [0u8; 9000];
+    let unblocked = block_signals();
     loop {
         if STOP.load(Ordering::Relaxed) {
             return "signal";
@@ -155,13 +159,14 @@ fn serve(
             deadline = deadline.min(Instant::now() + interval);
         }
         let wait = deadline.saturating_duration_since(Instant::now());
-        let timeout = wait.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+        let timeout = libc::timespec { tv_sec: wait.as_secs() as libc::time_t, tv_nsec: wait.subsec_nanos() as _ };
         let mut fds = vec![libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
         if let Some(fd) = watch.and_then(Watcher::pidfd) {
             fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         }
-        // SAFETY: `fds` is a valid array of pollfd for the length given.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        // SAFETY: `fds` is a valid array of pollfd for the length given, and
+        // `timeout` and `unblocked` are valid for the call.
+        let ready = unsafe { libc::ppoll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, &timeout, &unblocked) };
         if ready < 0 {
             let e = io::Error::last_os_error();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -337,10 +342,29 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
+/// Blocks the stop signals in this thread and returns the mask to wait with,
+/// so `ppoll` is the only place they are delivered.
+fn block_signals() -> libc::sigset_t {
+    // SAFETY: plain sigset and pthread_sigmask calls on locals.
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut blocked, signal);
+        }
+        let mut unblocked: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut unblocked);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigdelset(&mut unblocked, signal);
+        }
+        unblocked
+    }
+}
+
 fn install_signal_handlers() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic, which is
-        // async-signal-safe. No SA_RESTART, so poll returns EINTR at once.
+        // async-signal-safe. No SA_RESTART, so ppoll returns EINTR at once.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
@@ -514,9 +538,25 @@ mod tests {
         assert!(!watcher.is_alive());
     }
 
+    /// Kills and reaps the watched child, and puts the signal dispositions
+    /// back (the handlers are process-wide), even if an assertion fails.
+    struct Cleanup(std::process::Child);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                // SAFETY: restoring the default disposition.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
+            STOP.store(false, Ordering::Relaxed);
+        }
+    }
+
     #[test]
     fn sigterm_wakes_a_slow_poll_loop_at_once() {
-        let mut child = Command::new("sleep")
+        let child = Command::new("sleep")
             .arg("60")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -524,6 +564,7 @@ mod tests {
             .spawn()
             .expect("spawn sleep");
         let watcher = Watcher::poll(child.id() as i32, None).expect("watch child");
+        let _cleanup = Cleanup(child);
         let socket = UdpSocket::bind("127.0.0.1:0").expect("bind");
         socket.set_nonblocking(true).expect("nonblocking");
         STOP.store(false, Ordering::Relaxed);
@@ -532,19 +573,19 @@ mod tests {
         let serving = std::thread::spawn(move || {
             tx.send(unsafe { libc::pthread_self() }).unwrap();
             let mut responder = Responder::new("verso-test", 1, Instant::now());
-            let started = Instant::now();
-            let reason = serve(&socket, Some(&watcher), None, &mut responder);
-            (reason, started.elapsed())
+            serve(&socket, Some(&watcher), None, &mut responder)
         });
         let thread = rx.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // Long enough for a host's link to finish probing and announcing
+        // (about 3 s), so the loop is idle in a 10 s wait and only the
+        // signal can end it.
+        std::thread::sleep(Duration::from_secs(4));
+        let sent = Instant::now();
         // To the serving thread only, so the test binary keeps running.
         // SAFETY: the thread is still serving, so its id is valid.
         unsafe { libc::pthread_kill(thread, libc::SIGTERM) };
-        let (reason, elapsed) = serving.join().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        STOP.store(false, Ordering::Relaxed);
+        let reason = serving.join().unwrap();
+        let elapsed = sent.elapsed();
         assert_eq!(reason, "signal");
         assert!(elapsed < Duration::from_secs(2), "slept on for {elapsed:?} with a {ADDRESS_CHECK:?} poll");
     }

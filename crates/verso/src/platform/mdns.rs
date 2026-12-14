@@ -19,17 +19,24 @@ fn binary() -> PathBuf {
 const LOG: &str = "/tmp/verso-mdns.log";
 
 /// Starts the responder for the process `pid` called `name` (the SSH
-/// server), unless it's already running the current build.
+/// server), unless one already runs the current build and watches `pid` or
+/// Verso itself (Wi-Fi transfer's, shared). One watching a server that's
+/// gone is dying, so it's replaced.
 pub fn ensure(label: &str, pid: i32, name: &str) {
-    if let Some(pid) = verso_mdns::running_pid() {
-        if !runs_replaced(pid, &binary().to_string_lossy()) {
+    if let Some(running) = verso_mdns::running_pid() {
+        let current = !runs_replaced(running, &binary().to_string_lossy());
+        if current && (watches(running, pid) || watches(running, std::process::id() as i32)) {
             return;
         }
-        // deploy.sh renames the new binary into place, and an update moves
-        // the old one aside; the old process keeps running the old code
-        // until restarted.
-        log::info!("mDNS: restarting the responder to run the updated binary");
-        terminate(pid);
+        if current {
+            log::info!("mDNS: replacing a responder that watches another process");
+        } else {
+            // deploy.sh renames the new binary into place, and an update
+            // moves the old one aside; the old process keeps running the
+            // old code until restarted.
+            log::info!("mDNS: restarting the responder to run the updated binary");
+        }
+        terminate(running);
     }
     let binary = binary();
     if !binary.exists() {

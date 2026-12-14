@@ -53,9 +53,9 @@ fn wifi_goes_off_only_after_the_grace_with_no_holds_and_a_hold_cancels_it() {
     let hold = c.hold();
     assert_eq!(step(&mut c, t + GRACE), None);
     // Its grace starts when it's dropped.
-    let later = t + Duration::from_secs(100);
+    let later = t + GRACE + Duration::from_secs(10);
     c.release(hold, later);
-    assert_eq!(step(&mut c, t + GRACE), None);
+    assert_eq!(step(&mut c, later + GRACE - Duration::from_secs(1)), None);
     assert_eq!(c.status(later + GRACE).pending, Some(false));
     assert_eq!(step(&mut c, later + GRACE), Some(false));
     assert_eq!(c.status(later + GRACE).state, Some(State::Auto));
