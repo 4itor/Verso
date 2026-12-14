@@ -781,7 +781,9 @@ books reopen instantly.
   - **Crop margins** trims blank margins automatically.
   - **Contrast**, from `-3` to `+5`.
 - **Layout:** open it with **Layout** in the Reader Menu, or from **Settings →
-  Reading → Page layout**. It's a full-screen editor.
+  Reading → Page layout**. It's a full-screen editor. While reading, you can
+  also hold the bottom bar to open it. When the bottom bar is off, holding the
+  progress line at the bottom works too.
   - **Top bar** (off by default) and **Bottom bar** (on by default, showing the
     chapter title, page / total and percent) each have three slots: left,
     centre and right. Tap any slot to choose what goes there (such as chapter
@@ -1013,8 +1015,9 @@ headwords automatically:
 ### Using the lookup card
 
 Tap the word in the card's header to edit it. Use `‹` and `›`, or tap the
-dictionary's name, to switch between matches. In portrait, `⤢` expands the
-card. **Tap any word in a definition** to look that word up too, up to 24 levels
+dictionary's name, to switch between matches. Hold the dictionary's name to
+open **Manage dictionaries**; Back returns to the card. In portrait, `⤢`
+expands the card. **Tap any word in a definition** to look that word up too, up to 24 levels
 deep; `←` steps back.
 
 The card first opens expanded. After that, it opens at the size you last chose
