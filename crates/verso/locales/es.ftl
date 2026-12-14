@@ -463,7 +463,7 @@ developer-keep-awake-error = No se pudo cambiar «Mantener activo»
 
 ## Top Drawer & Rotation
 
-tile-dark-mode = Modo oscuro
+tile-dark-mode = Oscuro
 tile-orientation = Orientación
 tile-refresh = Refrescar
 tile-transfer = Transf. Wi-Fi
@@ -497,7 +497,7 @@ drawer-to-device = A { $device }
 drawer-problem-report = Informe de problemas
 drawer-ram-cpu = RAM y CPU
 drawer-tile-animation = Animación
-drawer-tile-swap-keys = Invertir teclas
+drawer-tile-swap-keys = Invertir
 drawer-tile-sync = Sincronizar
 drawer-in-seconds = En { $seconds } segundos
 drawer-wifi-off = Wi-Fi apagado
@@ -516,7 +516,7 @@ orientation-landscape-left = Horizontal izq.
 orientation-portrait-flipped = Vertical invertida
 orientation-landscape-flipped = Horizontal invertida
 rotation-tap-top = Toca el lado que deba quedar arriba.
-rotation-auto-rotate = Rotación automática
+rotation-auto-rotate = Autorrotar
 keyboard-search = Buscar
 pager-counter = { $current } de { $total }
 
@@ -838,7 +838,7 @@ settings-page-interface-font = Fuente de la interfaz
 settings-page-progress-sync = Sincronización
 settings-page-sync-server = Servidor
 settings-page-sync-options = Ajustes sincr.
-settings-page-refresh = Refresco completo
+settings-page-refresh = Refresco total
 settings-page-catalogs = Catálogos
 settings-page-catalog-one = Catálogo
 settings-page-catalog-folder = Guardar libros en
@@ -1002,7 +1002,7 @@ advanced-kw-developer = depuración
 
 ## Settings: Dark Mode & Display & Interface
 
-dark-preset-fewer-flashes = Menos parpadeos
+dark-preset-fewer-flashes = Sin parpadeo
 dark-preset-fewer-flashes-note = Nunca parpadea en modo oscuro. Se acumula ghosting.
 dark-preset-balanced = Equilibrado
 dark-preset-balanced-note = Parpadea igual que el modo claro y solo en partes cambiadas de imágenes. Por defecto.
@@ -1014,7 +1014,7 @@ dark-use = Usar modo oscuro
 dark-preset = Preajuste
 dark-preset-search = Preajuste de modo oscuro
 dark-full-refresh = Refresco completo
-dark-refresh-as-light = Igual que claro
+dark-refresh-as-light = Igual
 dark-refresh-every-6 = Cada 6
 dark-refresh-every-12 = Cada 12
 dark-refresh-every-24 = Cada 24
@@ -2671,7 +2671,7 @@ home-open-library-prompt = Abre un libro de la Biblioteca para empezar a leer
 home-recent-heading = Libros recientes
 home-send-books = Enviar libros por Wi-Fi
 home-start-reading = Empezar a leer
-home-stats-goal-met = Meta cumplida · { $amount } hoy
+home-stats-goal-met = Meta cumplida · { $amount }
 home-stats-goal-met-short = Meta cumplida hoy
 home-stats-goal-min = { $done } / { $goal } hoy
 home-stats-goal-min-short = { $done }/{ $goal }
@@ -2687,9 +2687,9 @@ home-stats-goal-pages-today =
     }
 home-stats-none-week = Nada esta semana
 home-stats-none-yet = Aún sin lecturas
-home-stats-pages-week = { $amount } esta semana
+home-stats-pages-week = Semana: { $amount }
 home-stats-today = { $duration } hoy
-home-stats-week = { $duration } esta semana
+home-stats-week = Semana: { $duration }
 home-title = Inicio
 home-update-action = Actualizar
 home-update-available = Verso { $version } disponible
@@ -2713,7 +2713,7 @@ library-action-rename = Renombrar…
 library-action-search-folder = Buscar en esta carpeta
 library-action-search-group = Buscar en este grupo
 library-action-select = Seleccionar
-library-action-select-all = Seleccionar todo
+library-action-select-all = Todo
 library-action-synopsis = Sinopsis
 library-action-unpin = Desfijar de Inicio
 library-add-books-hint = Añade libros y toca Refrescar.

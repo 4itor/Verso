@@ -112,6 +112,7 @@ impl Page for SyncOptionsPage {
             wifi_rule_names(l10n),
             Some(index(&WIFI_RULES, &sync.wifi)),
         )
+        .proportional()
         .enabled(wifi_auto)
         .note(l10n.t(if wifi_auto { "sync-opt-wifi-auto-note" } else { "sync-opt-wifi-manual-note" }))
         .keywords(l10n.keywords("sync-opt-kw-wifi"));
