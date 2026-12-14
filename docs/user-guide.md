@@ -1071,6 +1071,13 @@ already signed in keep working.
 
 The page uses the same language as Verso's interface.
 
+Each tab, open picture, highlights view and Files folder has its own place
+in the page address. The browser's **Back** and **Forward** move between
+them, so Back closes an open picture or preview instead of leaving the
+page. Back closes an open dialog first, without closing the picture or
+preview under it. Reloading the page, or opening an address you copied or
+bookmarked, takes you back to where you were.
+
 Verso turns Wi-Fi on if needed; if it turned Wi-Fi on itself, it turns it off
 again afterwards (right away when Automatic Wi-Fi is off, or after 3 minutes
 when it's on). Transfer stops when you tap **Done**, when the Kindle sleeps,
@@ -1085,12 +1092,21 @@ when you exit to connect over USB, or after 10 minutes without activity.
 - **Highlights:** the books you highlighted in, with a search of their own.
   Tap a book's title or its eye button to preview its highlights, notes and
   bookmarks on the page, grouped by chapter and shown in each highlight's
-  style and colour. The preview has no page numbers. Chapters appear in the
-  order you first highlighted in them, which can differ from the book's order.
+  style and colour. The preview has no page numbers, and you can search
+  inside it. Chapters appear in the order you first highlighted in them,
+  which can differ from the book's order. **Copy** on a highlight card copies
+  its text, its note when it has one, and the book's title and author.
   Download one book's highlights as Markdown, or all of them with **Download
-  all (.zip)**.
-- **Screenshots:** the pictures taken with the Screenshot tile, newest first.
-  You can download or delete each one, or download them all as one zip.
+  all (.zip)**. The **All highlights** view searches the text of every
+  highlight and note in every book. You can filter it to notes, bookmarks or
+  one colour at a time, and each result names its book and opens that book's
+  preview.
+- **Screenshots:** the pictures taken with the Screenshot tile. **Newest**
+  shows them newest first and **Oldest** reverses the order. You can download
+  or delete each one, or download them all as one zip. Opening one shows it
+  full-screen, with **Download** and **Delete** buttons and buttons to step
+  to the previous and next picture. Long-press the picture to use your
+  phone's own menu for it, such as saving it to your photos or sharing it.
 - **Dictionaries:** upload StarDict archives or loose files, and remove
   installed dictionaries. Verso rescans its dictionaries when you tap **Done**.
 - **Files:** browse `/mnt/us`, with shortcuts to *Books*, *Fonts*,
