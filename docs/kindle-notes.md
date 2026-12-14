@@ -169,7 +169,7 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   `/tmp/verso-fb-rotate`), `SIGCONT` `JunoStatusBarDriver` and
   `awesome`, restore `/tmp/verso-fb.dump`, re-enable `pillow`, start
   `app://com.lab126.booklet.home`, `start -n statusbar` (after `awesome`, so Home never waits for it), restore the title bar (a failed restore keeps the note for the next launch), clear stray
-  `preventScreenSaver` or port-80 firewall markers, restore Wi-Fi, `start -n` each
+  `preventScreenSaver`, port-80 or calibre UDP firewall markers, restore Wi-Fi, `start -n` each
   allowlisted name in `/tmp/verso-services-stopped` (a marker left by a killed
   launcher is used the same way), finish log writes, **then
   `SIGCONT volumd` last** (a pending USB plug may unmount `/mnt/us` at once).
@@ -291,7 +291,8 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
 - **Firewall:** the Kindle drops inbound TCP/UDP by default. Verso adds/removes
   `iptables` `INPUT`/`OUTPUT` `conntrack` rules for port 2222 (SSH) and port 80
   (Wi-Fi transfer; `verso.sh` cleans up via `/tmp/verso-transfer-firewall` after
-  a crash), and `verso-mdns` manages UDP 5353 on `wlan0`. Older kernels lack
+  a crash), inbound UDP 8134 during calibre discovery (calibre's reply to the
+  broadcast `hello`, like KOReader; marker `/tmp/verso-calibre-firewall`), and `verso-mdns` manages UDP 5353 on `wlan0`. Older kernels lack
   `conntrack` (`-m state` instead) and older `iptables` lacks `-C` (exit 2);
   `verso_mdns::iptables` falls back for both.
 - **`/mnt/us` is FUSE (`fsp`) over the ext4 `/mnt/base-us`:** other apps
