@@ -23,6 +23,7 @@
 #                                                 a Kobo line when DIR
 #                                                 (either layout) has a Kobo
 #                                                 release, the install guide
+#                                                 and the sponsors link
 set -euo pipefail
 
 die() {
@@ -86,6 +87,8 @@ body() {
         break
     done
     printf '\nInstall guide: https://verso-reader.app/install\n'
+    # The website's release notes drop this line and the one above by their labels.
+    printf '\nSupport Verso: https://github.com/sponsors/ShaderCompilation\n'
 }
 
 case "${1:-}" in
