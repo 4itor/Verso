@@ -145,7 +145,9 @@ const PIDFILE_GRACE: Duration = Duration::from_millis(500);
 fn terminate(pid: i32) {
     // SAFETY: plain kill(2) on a PID just checked to be the responder.
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    if !wait_until(Duration::from_secs(1), || !alive(pid)) {
+    // Its shutdown runs iptables at least twice; a responder still exiting
+    // would hold the pidfile lock and make the next one give up.
+    if !wait_until(Duration::from_secs(2), || !alive(pid)) {
         log::warn!("mDNS: the responder didn't stop");
     }
 }

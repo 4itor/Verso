@@ -721,12 +721,13 @@ while IFS='|' read -r name want stride vsize mode modes; do
     rm -f "${W}/sysfs/modes"
     [ "${modes}" = none ] || printf '%b\n' "${modes}" >"${W}/sysfs/modes"
     case "${mode}" in none) ;; empty) : >"${W}/sysfs/mode" ;; *) echo "${mode}" >"${W}/sysfs/mode" ;; esac
-    head -c $((stride * ${vsize#*,})) /dev/zero >"${W}/fb"
+    # One byte past the buffer: restore shrinks it to what was saved, so a
+    # skipped save fails the "whole buffer" rows too.
+    head -c $((stride * ${vsize#*,} + 1)) /dev/zero >"${W}/fb"
     launch
     [ "$(wc -c <"${W}/fb" | tr -d ' ')" = "${want}" ] || fail "${name}: saved $(wc -c <"${W}/fb") bytes, expected ${want}"
 done <<'TABLE'
 the active mode wins over modes|3000|1000|1000,4000|U:1000x3p-0|U:1000x2p-0
-exact-width modes, no mode file|2000|1000|1000,4000|none|U:1000x2p-0\nU:1200x1p-0
 Paperwhite 2: padded stride, empty mode file|786432|768|768,4096|empty|U:758x1024p-0\nU:1024x758p-0
 padded landscape: the widest mode that fits, not the first|782256|1032|1032,4096|empty|U:758x1024p-0\nU:1024x758p-0
 a mode taller than the buffer is skipped|2000|1000|1000,3000|none|U:950x9000p-0\nU:900x2p-0

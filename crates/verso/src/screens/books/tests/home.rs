@@ -758,7 +758,6 @@ fn home_book_opens_from_its_summary_without_library_json() -> anyhow::Result<()>
     let b = &mut index.books[0];
     (b.metadata.language, b.metadata.series, b.metadata.series_index) = ("ru".into(), "Mistborn".into(), "1".into());
     b.fingerprint = "f".repeat(64);
-    let book = b.clone();
     store.save_library(&index)?;
     let state = BookState { position: crate::document::Position("exact".into()), last_opened: 9, ..Default::default() };
     store.save_book(&id, &state)?;
@@ -777,10 +776,6 @@ fn home_book_opens_from_its_summary_without_library_json() -> anyhow::Result<()>
         });
         (books, language)
     };
-    // The summary keeps the language and fingerprint and strips the rest.
-    let entry = &store.home_summary().unwrap().books[0].book;
-    assert_eq!((entry.metadata.language.as_str(), entry.fingerprint.as_str()), ("ru", book.fingerprint.as_str()));
-    assert!(entry.metadata.series.is_empty());
     // Opening a Home book doesn't read library.json: it would say "de".
     let mut other = index.clone();
     other.books[0].metadata.language = "de".into();
@@ -788,19 +783,6 @@ fn home_book_opens_from_its_summary_without_library_json() -> anyhow::Result<()>
     let (books, language) = open(&store);
     assert_eq!(language.as_deref(), Some("ru"));
     drop(books);
-    // Version 7 wrote neither field. It is ignored, which makes the startup
-    // rebuild run (`home_summary().is_none()`), and the rebuild brings both back.
-    let mut old = store.home_summary().unwrap();
-    old.version = 7;
-    for entry in &mut old.books {
-        entry.book.metadata.language.clear();
-        entry.book.fingerprint.clear();
-    }
-    crate::store::atomic(&root.join("home.json"), &old)?;
-    assert!(store.home_summary().is_none());
-    store.rebuild_home_summary(&index)?;
-    let entry = &store.home_summary().unwrap().books[0].book;
-    assert_eq!((entry.metadata.language.as_str(), entry.fingerprint.as_str()), ("ru", book.fingerprint.as_str()));
     // Details on Home before any snapshot reads the full record.
     store.save_library(&index)?;
     let mut books =

@@ -1,7 +1,7 @@
 //! The responder process: the socket, timers and lifecycle around
 //! [`Responder`].
 //!
-//! Event-driven: it sleeps in `poll` on the socket and on a pidfd for the
+//! Event-driven: it sleeps in `ppoll` on the socket and on a pidfd for the
 //! process it serves (falling back to `/proc` polling on Linux < 5.3), waking
 //! for packets, for probe and announce timers, and every 10 s to check the
 //! address. When the watched process exits, or on SIGTERM, it withdraws its
