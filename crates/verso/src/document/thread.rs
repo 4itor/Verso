@@ -285,6 +285,9 @@ pub enum Reply {
         /// The publisher's; empty when the book has none.
         page_map: PageMap,
         pages: usize,
+        /// Book pages each of `pages` shows side by side: 2 when this layout
+        /// has two pages per screen, else 1.
+        columns: u32,
         current: usize,
         /// The part of `current` shown first (0 for books).
         part: usize,
@@ -1212,6 +1215,7 @@ impl EngineLoop {
         let (current, part) = d.here();
         let pdf = d.pdf_view();
         let pages = d.doc().page_count();
+        let columns = if d.cre().is_some_and(|c| c.two_pages()) { 2 } else { 1 };
         let metadata = d.doc().metadata();
         log::info!("book language {:?}", metadata.language);
         let started = Instant::now();
@@ -1240,6 +1244,7 @@ impl EngineLoop {
             toc,
             page_map,
             pages,
+            columns,
             current,
             part,
             lost,

@@ -91,7 +91,13 @@ pub struct Reader {
     /// The publisher's page numbers; empty when the book has none, and then
     /// book pages show as screen pages.
     page_map: PageMap,
+    /// Screens in the layout on hand.
     pages: usize,
+    /// Book pages each of those screens shows: two in two-page landscape,
+    /// else one. The engine's answer for that layout, not the settings',
+    /// which can be ahead of it while a relayout is under way. Counts that
+    /// mean book pages (statistics, characters per page) multiply by this.
+    columns: u32,
     target: usize,
     /// The part of `target` to show: 0 for books; `LAST_PART` for a PDF
     /// page turned back onto, until it arrives.
@@ -482,6 +488,7 @@ impl Reader {
             contents_pending: false,
             page_map: PageMap::default(),
             pages: 0,
+            columns: 1,
             target: 0,
             target_part: 0,
             pdf: None,
@@ -636,7 +643,7 @@ impl Reader {
                 text,
                 &self.bars.starts,
                 self.pages,
-                self.columns() as usize,
+                self.columns as usize,
             )
         } else {
             Default::default()
@@ -762,12 +769,6 @@ impl Reader {
                 self.font_px(),
                 self.book_rtl(),
             )
-    }
-    /// Book pages per screen shown: two in two-page landscape, else one.
-    /// Page numbers from the engine are screens; counts that mean book
-    /// pages (reading statistics, characters per page) multiply by this.
-    pub(super) fn columns(&self) -> u32 {
-        if self.two_pages_now() { 2 } else { 1 }
     }
     /// Whether this book reads right-to-left (tap zones, swipes, wipe animation).
     /// A comic's direction is the sheet's override, else ComicInfo's; a

@@ -67,13 +67,13 @@ fn generated_pages_follow_the_picture_book_rule_and_show_during_a_preview() {
     assert_eq!(r3.stable_pages(), crate::document::GeneratedPages::Screen);
     assert_eq!(book_page(&r3).as_deref(), Some("8 / 20"));
     // Two pages per screen: the check divides by pages x columns, so 150
-    // characters per screen (75 per page) is still a picture book.
+    // characters per screen (75 per page) is still a picture book. The
+    // columns are the layout's, not the settings' (off here): a relayout
+    // under way must not pair the old page count with the new columns.
     let name4 = "stable-pages-picture4";
     remove_store(name4);
     let (mut r4, _c4) = test_reader(name4);
-    r4.screen = Rect::new(0, 0, 1200, 800);
-    r4.settings.page_layout.two_pages = true;
-    assert_eq!(r4.columns(), 2);
+    r4.columns = 2;
     r4.pages = 20;
     place_text_page(&mut r4, 7, 900);
     test_cx(&t, |cx| r4.receive(Reply::TextMap { generation: 1, map: map(3_000) }, cx));

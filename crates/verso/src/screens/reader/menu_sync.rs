@@ -36,7 +36,7 @@ impl Reader {
         if self.pages == 0 {
             return;
         }
-        let pages = self.pages as u64 * u64::from(self.columns());
+        let pages = self.pages as u64 * u64::from(self.columns);
         self.bars.stable_screen = Some(text.length == 0 || text.length / pages < 100);
     }
     /// Page numbers as the reader shows them: main pages when notes are

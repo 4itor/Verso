@@ -226,7 +226,9 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         progress: 0,
         pdf: None,
     });
-    let ((two_screen_pages, ..), _) = full(until(&is_page));
+    let replies = until(&is_page);
+    assert!(matches!(replies.first(), Some(Reply::Opened { columns: 2, .. })), "the layout reports its columns");
+    let ((two_screen_pages, ..), _) = full(replies);
     assert!(two_screen_pages < pages, "two pages per screen: {two_screen_pages} screens vs {pages} pages");
     // 13 pt at 300 dpi is 54 px: 1200 >= 20 * 54, still two pages, so the
     // preview stays partial.

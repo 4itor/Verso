@@ -236,6 +236,7 @@ fn an_untagged_books_shaping_follows_its_library_title() {
     assert_eq!(r.effective_shaping(), TextShaping::Full);
     // The engine names it in Latin: the shaping opening chose stays.
     let opened = Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Metadata { title: "Rihla".into(), ..Metadata::default() },

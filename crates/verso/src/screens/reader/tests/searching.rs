@@ -276,6 +276,7 @@ fn a_pdf_hit_opens_the_part_holding_it_and_is_marked_there_only() {
         l10n: L10n::default(),
     };
     let opened = Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Default::default(),

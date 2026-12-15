@@ -439,7 +439,7 @@ impl Reader {
             page,
             &self.persistence,
             cx,
-            self.columns(),
+            self.columns,
             self.font_px(),
         )
     }
@@ -459,7 +459,7 @@ impl Reader {
             page,
             &self.persistence,
             cx,
-            self.columns(),
+            self.columns,
             self.font_px(),
         )
     }

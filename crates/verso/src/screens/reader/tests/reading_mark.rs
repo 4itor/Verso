@@ -228,7 +228,7 @@ fn two_page_reading_mark_snaps_to_its_own_page() {
     r.screen = crate::geom::Rect::new(0, 0, 1200, 800);
     r.dpi = 300;
     r.settings.page_layout.two_pages = true;
-    assert_eq!(r.columns(), 2);
+    r.columns = 2;
     r.pages = 10;
     r.layout = LayoutState::Idle { trying: false };
     let geometry = r.page_geometry(theme.dpi);

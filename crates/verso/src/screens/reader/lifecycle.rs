@@ -64,7 +64,7 @@ impl Reader {
                     number: page.number,
                     offset: page.offset,
                     // A two-page screen counts as the pages it shows.
-                    pages: u64::from(self.columns()),
+                    pages: u64::from(self.columns),
                 };
                 self.stats.show(at, mark, self.stats_turn);
             }

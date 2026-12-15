@@ -123,6 +123,7 @@ impl Reader {
                 toc,
                 page_map,
                 pages,
+                columns,
                 current,
                 part,
                 lost,
@@ -149,6 +150,7 @@ impl Reader {
                 self.bars.ticks = None;
                 self.page_map = page_map;
                 self.pages = pages.max(1);
+                self.columns = columns;
                 self.bars.flows = flows;
                 self.bars.starts = starts;
                 self.pdf = pdf;

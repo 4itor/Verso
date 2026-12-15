@@ -154,7 +154,7 @@ fn a_two_page_screen_counts_as_two_pages_read() -> anyhow::Result<()> {
     let store = r.store.clone();
     r.screen = crate::geom::Rect::new(0, 0, 1200, 800);
     r.settings.page_layout.two_pages = true;
-    assert_eq!(r.columns(), 2, "two pages in landscape at the default size");
+    r.columns = 2;
     r.pages = 40;
     r.layout = LayoutState::Idle { trying: false };
     let start = Instant::now();
@@ -249,6 +249,7 @@ fn failed_opens_keep_state_successful_presentation_unhides_keeps_finished_and_sa
     };
     r.receive(
         Reply::Opened {
+            columns: 1,
             contents_pending: false,
             generation: 1,
             metadata: Metadata::default(),
@@ -425,6 +426,7 @@ fn jumps_never_mark_the_book_and_a_forward_turn_onto_the_last_page_does() {
     test_cx(&theme, |cx| {
         opened.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 1,
                 metadata: Metadata::default(),
@@ -748,6 +750,7 @@ fn an_untitled_book_is_named_by_its_file() {
     let (mut r, _) = test_reader("untitled");
     r.book_path = Some("/books/Field Notes.pdf".into());
     let opened = |title: &str| Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Metadata { title: title.into(), ..Metadata::default() },
