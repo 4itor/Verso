@@ -819,6 +819,18 @@ books reopen instantly.
     margin is the same in portrait and landscape, so in landscape a wider side
     margin gives shorter lines. PDFs and comics ignore text margins,
     leaving space only for enabled bars and the progress line.
+  - **Two pages in landscape** (off by default, beside the margins) lays out
+    reflowable books as two pages side by side, like an open book. It works
+    only when the screen is wide, so in portrait you still see one page.
+    You also see one page when the font is so large that the screen is
+    narrower than 20 times the font size, and in right-to-left books. A page
+    turn moves a whole screen, which is two pages. Selecting, looking up
+    words, highlights, notes, links, images and search work on both pages,
+    and a selection can run from the left page into the right one. **Page
+    numbers** and reading stats count both pages. PDFs and comics aren't
+    affected: they keep their own **Page view**. A reading mark on the right
+    page doesn't follow its line when the layout changes, such as when you
+    rotate the Kindle or switch this off, so it may sit beside other text.
 - **Page numbers** (**Settings → Reading → Pages**) chooses whether
   Contents, the Reader Menu, the Notes list, Search results and the Back pill
   show *Screen pages* (default) or *Book pages*. *Book pages* uses the
