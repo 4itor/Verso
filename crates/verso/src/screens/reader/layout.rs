@@ -42,8 +42,8 @@ const SKETCH_GAP_MM: f32 = 5.0;
 /// Margin cell width from which steppers show `" mm"` instead of `(MM)` in the header.
 const MARGIN_UNIT_MIN_MM: f32 = 35.0;
 /// Width reserved for the `MARGINS` heading in its header row, beside the
-/// two-pages switch: enough for `MARGINS (MM)`.
-const MARGINS_HEADING_MM: f32 = 21.0;
+/// two-pages switch: enough for `MARGINS (MM)` in every language.
+const MARGINS_HEADING_MM: f32 = 22.0;
 const RESET_W_MM: f32 = 14.5;
 
 /// Bar values for the editor when no book is open.
@@ -1052,17 +1052,19 @@ mod tests {
             assert_eq!(view.show_two_pages, view.margins_hdr.is_some(), "{size:?}");
             // Margins (full-screen only): 3-col steppers and Reset pill.
             if let Some(hdr) = view.margins_hdr {
-                let heading =
-                    if view.show_unit { l10n.t("layout-margins-cap") } else { l10n.t("layout-margins-mm-cap") };
                 let avail = view.two_label.x - hdr.x - t.mm(2.0);
-                assert!(text.width(&heading, t.section) <= avail as f32, "{size:?}: {heading} cut short");
-                // Two-pages label, at its smallest style.
-                let two_lbl = l10n.t("layout-two-pages");
-                assert!(
-                    text.width(&two_lbl, t.caption) <= view.two_label.w as f32,
-                    "{size:?}: {two_lbl} cut short ({})",
-                    view.two_label.w
-                );
+                for lang in crate::i18n::locales() {
+                    let heading =
+                        if view.show_unit { lang.t("layout-margins-cap") } else { lang.t("layout-margins-mm-cap") };
+                    assert!(text.width(&heading, t.section) <= avail as f32, "{size:?}: {heading} cut short");
+                    // Two-pages label, at its smallest style.
+                    let two_lbl = lang.t("layout-two-pages");
+                    assert!(
+                        text.width(&two_lbl, t.caption) <= view.two_label.w as f32,
+                        "{size:?}: {two_lbl} cut short ({})",
+                        view.two_label.w
+                    );
+                }
                 let reset_w = text.width(&l10n.t("layout-reset"), t.caption.weight(Weight::SemiBold));
                 assert!(reset_w + t.mm(3.0) as f32 <= view.reset_pill.w as f32, "{size:?}: Reset pill too narrow");
                 let sample_val =
