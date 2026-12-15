@@ -72,6 +72,11 @@ pub struct Layout {
     pub margins: [u32; 4],
     pub font_size: u32,
     pub shaping: TextShaping,
+    /// The book reads right-to-left (its declared page progression, else
+    /// its language's script), whatever the flip-page-turns setting says:
+    /// it bars two pages side by side. Resolved per book like `shaping`.
+    #[serde(default)]
+    pub rtl: bool,
     /// Punctuation hangs into the margin. Settings → Advanced; doesn't move
     /// page breaks, so it isn't part of the pre-layout key.
     pub hanging_punctuation: bool,
@@ -152,6 +157,19 @@ pub fn effective_shaping(setting: TextShaping, language: &str, title: &str) -> T
         TextShaping::Full
     } else {
         TextShaping::Light
+    }
+}
+
+/// Whether a book reads right-to-left: its declared page progression
+/// when it has one, else whether its language's script is right-to-left.
+/// The direction itself, without the flip-page-turns setting: the reader
+/// gates page turns on that setting, but the two-page decision, opens and
+/// pre-layout always use this.
+pub fn book_is_rtl(progression: Option<crate::library::PageProgression>, language: &str) -> bool {
+    match progression {
+        Some(crate::library::PageProgression::Rtl) => true,
+        Some(crate::library::PageProgression::Ltr) => false,
+        None => crate::gfx::script_for_language(language).is_some_and(crate::gfx::is_rtl_script),
     }
 }
 

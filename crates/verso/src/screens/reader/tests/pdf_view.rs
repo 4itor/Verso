@@ -50,6 +50,7 @@ fn pdf_turns_step_through_parts_then_pages_in_each_view_forward_and_back() {
             };
             if x == 0 {
                 let opened = Reply::Opened {
+                    columns: 1,
                     contents_pending: false,
                     generation: 1,
                     metadata: Default::default(),
@@ -94,6 +95,7 @@ fn a_pdf_view_change_is_saved_and_lays_out_again_at_the_same_page_with_full() {
     let width = PdfView { view: pdf::View::Width, ..PdfView::default() };
     r.saved_pdf_view(Some(width.clone()));
     let opened = |generation, part, view: &PdfView| Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation,
         metadata: Default::default(),
@@ -168,6 +170,7 @@ fn a_pdf_contrast_change_draws_the_page_again_calmly_without_a_layout() {
         Arc::new(page)
     };
     let opened = |generation, view: &PdfView| Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation,
         metadata: Default::default(),
@@ -225,6 +228,7 @@ fn switching_panels_reanchors_to_the_pages_first_part() {
     let (mut r, commands) = test_reader("pdf-panels-anchor");
     let width = PdfView { view: pdf::View::Width, ..PdfView::default() };
     let opened = |generation, part, view: &PdfView| Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation,
         metadata: Default::default(),
@@ -305,6 +309,7 @@ fn a_long_press_zooms_into_the_pressed_panel_and_back_out() {
     test_cx(&theme, |cx| {
         r.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 1,
                 metadata: Default::default(),

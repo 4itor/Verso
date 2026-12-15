@@ -139,6 +139,7 @@ fn grayscale_pages_restore_after_menus_usb_and_wake_with_or_without_bars() {
         };
         let mut reader = Reader::new(
             screen,
+            150,
             Rc::new(Worker::stub()),
             Store::at(root.clone()),
             "book".into(),
@@ -198,6 +199,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
     let (worker, _commands) = Worker::recording_stub();
     let mut r = Reader::new(
         screen,
+        300,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join("verso-redraw-test-unused")),
         "book".into(),
@@ -245,6 +247,7 @@ fn cache_replies_and_bare_touches_do_not_invalidate_but_pages_and_controls_do() 
     };
     r.receive(
         Reply::Opened {
+            columns: 1,
             contents_pending: false,
             generation: 1,
             metadata: Metadata::default(),

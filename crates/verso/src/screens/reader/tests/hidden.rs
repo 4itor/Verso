@@ -27,6 +27,7 @@ fn open_reader(name: &str, settings: Settings) -> Reader {
     let (worker, _commands) = Worker::recording_stub();
     let mut r = Reader::new(
         Rect::new(0, 0, 600, 800),
+        300,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join(format!("verso-{name}-{}", std::process::id()))),
         "book".into(),
@@ -387,6 +388,7 @@ fn notes_reader(name: &str, saved: BookState) -> Reader {
     test_cx(&Theme::for_dpi(150), |cx| {
         r.receive(
             Reply::Opened {
+                columns: 1,
                 generation: 1,
                 metadata: Metadata::default(),
                 toc: Default::default(),
@@ -588,6 +590,7 @@ fn sections_reader(name: &str, saved: BookState) -> Reader {
     test_cx(&t, |cx| {
         r.receive(
             Reply::Opened {
+                columns: 1,
                 generation: 1,
                 metadata: Metadata::default(),
                 toc: vec![
@@ -680,6 +683,7 @@ fn a_left_out_chapter_is_out_of_the_counts_until_counted_in_again() {
         r.menu(cx);
         r.receive(
             Reply::Opened {
+                columns: 1,
                 generation: r.cache.generation,
                 metadata: Metadata::default(),
                 toc: Default::default(),

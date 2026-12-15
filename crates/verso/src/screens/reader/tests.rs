@@ -36,6 +36,7 @@ fn test_reader(name: &str) -> (Reader, std::sync::mpsc::Receiver<Command>) {
     let (worker, commands) = Worker::recording_stub();
     let reader = Reader::new(
         Rect::new(0, 0, 600, 800),
+        150,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join(format!("verso-{name}-{}", std::process::id()))),
         "book".into(),

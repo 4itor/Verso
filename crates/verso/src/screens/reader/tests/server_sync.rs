@@ -16,6 +16,7 @@ fn sync_reader(t: &Setup, generation: u64) -> Reader {
     let id = t.book.id.clone();
     let mut reader = Reader::new(
         Rect::new(0, 0, 600, 800),
+        150,
         Rc::new(worker),
         store,
         id,

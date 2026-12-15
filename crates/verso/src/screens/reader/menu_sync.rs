@@ -36,7 +36,8 @@ impl Reader {
         if self.pages == 0 {
             return;
         }
-        self.bars.stable_screen = Some(text.length == 0 || text.length / (self.pages as u64) < 100);
+        let pages = self.pages as u64 * u64::from(self.columns);
+        self.bars.stable_screen = Some(text.length == 0 || text.length / pages < 100);
     }
     /// Page numbers as the reader shows them: main pages when notes are
     /// left out of progress.
@@ -86,9 +87,13 @@ impl Reader {
     }
     pub(super) fn sync_overlay_rtl(&mut self) {
         let rtl = self.is_rtl();
+        let book_rtl = self.book_rtl();
         match &mut self.overlay {
             Overlay::Menu(menu) => menu.set_rtl(rtl),
-            Overlay::Layout(view) => view.set_rtl(rtl),
+            Overlay::Layout(view) => {
+                view.set_rtl(rtl);
+                view.set_book_rtl(book_rtl);
+            }
             _ => {}
         }
     }
@@ -183,7 +188,7 @@ impl Reader {
         let moves = if self.pdf.is_some() {
             layout.moves_fixed(&self.settings.page_layout)
         } else {
-            layout.moves_text(&self.settings.page_layout)
+            layout.moves_text(&self.settings.page_layout, self.screen.w, self.screen.h, self.font_px(), self.book_rtl())
         };
         self.settings.page_layout = layout;
         if moves {
@@ -357,7 +362,16 @@ impl Reader {
                 needs_relayout |= if self.pdf.is_some() {
                     saved.page_layout.moves_fixed(&self.settings.page_layout)
                 } else {
-                    saved.page_layout.moves_text(&self.settings.page_layout)
+                    // The decision at the saved font size: that is the
+                    // layout about to be applied, tracking any size change
+                    // saved with it (which relayouts below regardless).
+                    saved.page_layout.moves_text(
+                        &self.settings.page_layout,
+                        self.screen.w,
+                        self.screen.h,
+                        saved.typography.font_px(self.dpi as f32),
+                        self.book_rtl(),
+                    )
                 };
                 self.settings.page_layout = saved.page_layout.clone();
             }

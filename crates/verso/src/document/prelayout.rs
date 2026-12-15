@@ -86,7 +86,7 @@ pub fn key(
     p.normalize();
     let px = t.font_px(dpi as f32);
     let g = p.geometry(layout.width as i32, layout.height as i32, dpi as f32);
-    let text = format!(
+    let mut text = format!(
         "{}|{font_hash:08x}|{}x{}@{dpi}|{:?}|{:?}|{}|{}|{px}|{}|{}|{}|{:?}|{}|{}|{:?}|{}|{}|{}|{},{},{}|{language}",
         env!("CARGO_PKG_VERSION"),
         layout.width,
@@ -109,6 +109,12 @@ pub fn key(
         g.top,
         g.bottom
     );
+    // Only the effective decision goes in, and only when it shows two
+    // pages: layouts that show one (the setting off, portrait, a huge
+    // font, right-to-left) keep the key they had before the setting.
+    if p.effective_two_pages(layout.width as i32, layout.height as i32, px, layout.rtl) {
+        text.push_str("|two-pages");
+    }
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.bytes() {
         hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
@@ -275,8 +281,9 @@ pub struct Candidate {
     pub key: String,
 }
 
-/// Like `candidates`, resolving each book's language and effective shaping
-/// (`Light` → `Full` for RTL/complex scripts) so its cache key matches `Books::open_book`.
+/// Like `candidates`, resolving each book's language, effective shaping
+/// (`Light` → `Full` for RTL/complex scripts) and direction so its cache
+/// key matches `Books::open_book`.
 pub fn candidates_for_job(
     home: &Summary,
     index: &LibraryIndex,
@@ -291,7 +298,8 @@ pub fn candidates_for_job(
             let saved = saved_language(&b.id);
             let language = crate::library::language::resolve(&b.metadata.language, saved.as_ref());
             let shaping = super::effective_shaping(job.layout.shaping, &language, &b.metadata.title);
-            let layout = Layout { shaping, ..job.layout.clone() };
+            let rtl = super::book_is_rtl(b.metadata.page_progression, &language);
+            let layout = Layout { shaping, rtl, ..job.layout.clone() };
             let book_key = key(&layout, &job.typography, &job.page, job.dpi, job.font_hash, &language);
             (!record.skips(&book_key, &b.path, &b.stamp)).then(|| Candidate {
                 path: b.path.clone(),
@@ -1019,6 +1027,7 @@ mod tests {
             margins: [83; 4],
             font_size: 42,
             shaping: TextShaping::Light,
+            rtl: false,
             hanging_punctuation: true,
         };
         let (t, p) = (Typography::default(), PageLayout::default());
@@ -1045,6 +1054,28 @@ mod tests {
         assert_eq!(k, key(&Layout { hanging_punctuation: false, ..layout.clone() }, &t, &p, 300, 7, "en"));
         assert_ne!(k, key(&Layout { width: 1696, height: 1272, ..layout.clone() }, &t, &p, 300, 7, "en"));
         assert_ne!(k, key(&Layout { shaping: TextShaping::Full, ..layout.clone() }, &t, &p, 300, 7, "en"));
+        // Only the effective two-page decision enters the key: in
+        // portrait, at a huge font or right-to-left it stays off and the
+        // key is the one-page key (before the setting existed).
+        let two_pages = PageLayout { two_pages: true, ..p.clone() };
+        let landscape = Layout { width: 1696, height: 1272, ..layout.clone() };
+        assert_eq!(k, key(&layout, &t, &two_pages, 300, 7, "en"), "portrait keeps the old key");
+        assert_ne!(
+            key(&landscape, &t, &two_pages, 300, 7, "en"),
+            key(&landscape, &t, &p, 300, 7, "en"),
+            "landscape with two pages is another layout"
+        );
+        assert_eq!(
+            key(&Layout { rtl: true, ..landscape.clone() }, &t, &two_pages, 300, 7, "en"),
+            key(&landscape, &t, &p, 300, 7, "en"),
+            "right-to-left shows one page"
+        );
+        let huge = Typography { size_pt: 24.0, ..t.clone() };
+        assert_eq!(
+            key(&landscape, &huge, &two_pages, 300, 7, "en"),
+            key(&landscape, &huge, &p, 300, 7, "en"),
+            "over the font limit shows one page"
+        );
         assert_ne!(k, key(&layout, &t, &p, 300, 8, "en"), "a font file added or removed");
         assert_ne!(k, key(&layout, &t, &p, 300, 7, "ar"), "a detected language crengine hyphenates in");
         let job_key = key(&layout, &t, &p, 300, 7, "");
@@ -1086,6 +1117,7 @@ mod tests {
                 margins: [83; 4],
                 font_size: 42,
                 shaping: TextShaping::Light,
+                rtl: false,
                 hanging_punctuation: true,
             },
             typography: Typography::default(),
@@ -1182,6 +1214,7 @@ mod tests {
                 margins: [83; 4],
                 font_size: 42,
                 shaping: TextShaping::Light,
+                rtl: false,
                 hanging_punctuation: true,
             },
             typography: Typography::default(),

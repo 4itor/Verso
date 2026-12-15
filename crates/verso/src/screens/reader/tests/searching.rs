@@ -12,6 +12,7 @@ fn search_hits_highlight_navigate_and_return_to_where_search_began() {
     let theme = Theme::for_dpi(150);
     let mut r = Reader::new(
         screen,
+        150,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join("verso-search-reader-unused")),
         "book".into(),
@@ -275,6 +276,7 @@ fn a_pdf_hit_opens_the_part_holding_it_and_is_marked_there_only() {
         l10n: L10n::default(),
     };
     let opened = Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Default::default(),

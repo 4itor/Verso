@@ -33,7 +33,7 @@ fn the_detected_language_is_saved_and_used_for_lookups() {
     wait(&mut r);
     assert_eq!(r.book_language(), "de");
     // A Latin language keeps `Light` shaping: no relayout.
-    assert!(!r.layout.busy() && !r.language.pending_shaping_relayout);
+    assert!(!r.layout.busy() && !r.language.pending_relayout);
     assert!(commands.try_iter().all(|c| !matches!(c, Command::Layout { .. })));
     r.persistence.flush().unwrap();
     let saved = r.store.book("book").language.unwrap();
@@ -141,7 +141,7 @@ fn detected_rtl_language_relayouts_in_full_and_defers_while_trying_text() {
             r.on_tick(cx);
         });
         commands.try_iter().find_map(|c| match c {
-            Command::Layout { shaping, language, preview: false, .. } => Some((shaping, language)),
+            Command::Layout { shaping, language, rtl, preview: false, .. } => Some((shaping, language, rtl)),
             _ => None,
         })
     };
@@ -162,8 +162,8 @@ fn detected_rtl_language_relayouts_in_full_and_defers_while_trying_text() {
     wait(&mut r);
     assert_eq!(r.book_language(), "ar");
     assert_eq!((r.jump, r.pending_position.as_ref()), (0, Some(&destination)));
-    assert_eq!(full_layout(&mut r, &commands), Some((Some(TextShaping::Full), Some("ar".into()))));
-    assert!(!r.language.pending_shaping_relayout);
+    assert_eq!(full_layout(&mut r, &commands), Some((Some(TextShaping::Full), Some("ar".into()), Some(true))));
+    assert!(!r.language.pending_relayout);
 
     // 2. While a layout is under way, the Full relayout waits for it to land.
     let (mut r, commands) = test_reader("rtl-relayout-running");
@@ -172,10 +172,30 @@ fn detected_rtl_language_relayouts_in_full_and_defers_while_trying_text() {
     r.start_language_detection();
     wait(&mut r);
     assert!(commands.try_iter().all(|c| !matches!(c, Command::Layout { .. })), "deferred while laying out");
-    assert!(r.language.pending_shaping_relayout);
+    assert!(r.language.pending_relayout);
     let generation = r.cache.generation;
     test_cx(&theme, |cx| r.display(test_page(generation, 0), cx));
-    assert_eq!(full_layout(&mut r, &commands), Some((Some(TextShaping::Full), Some("ar".into()))));
+    assert_eq!(full_layout(&mut r, &commands), Some((Some(TextShaping::Full), Some("ar".into()), Some(true))));
+
+    // 4. Detection flipping the direction (FreeType shaping unchanged)
+    // relayouts when it flips the two-page decision.
+    let (mut r, commands) = test_reader("rtl-direction-two-pages");
+    r.screen = Rect::new(0, 0, 1200, 800);
+    r.settings.page_layout.two_pages = true;
+    r.settings.text_shaping = TextShaping::FreeType;
+    r.layout = LayoutState::Idle { trying: false };
+    r.book_path = Some(epub_path.clone());
+    assert!(r.two_pages_now(), "two pages in landscape while the direction is unknown");
+    r.start_language_detection();
+    wait(&mut r);
+    assert_eq!(r.book_language(), "ar");
+    assert!(!r.two_pages_now(), "right-to-left shows one page");
+    assert_eq!(
+        full_layout(&mut r, &commands),
+        Some((Some(TextShaping::FreeType), Some("ar".into()), Some(true))),
+        "the direction change alone relayouts, carrying the new direction"
+    );
+    assert!(!r.language.pending_relayout);
 
     // 3. While trying text settings, the Full relayout is deferred until close_text().
     let (mut r, commands) = test_reader("rtl-relayout-trying");
@@ -191,15 +211,15 @@ fn detected_rtl_language_relayouts_in_full_and_defers_while_trying_text() {
     r.start_language_detection();
     wait(&mut r);
     assert!(commands.try_iter().all(|c| !matches!(c, Command::Layout { .. })), "deferred while trying_text()");
-    assert!(r.language.pending_shaping_relayout);
+    assert!(r.language.pending_relayout);
     r.close_text();
     let layout = commands.try_iter().find_map(|c| match c {
-        Command::Layout { shaping, language, preview: false, .. } => Some((shaping, language)),
+        Command::Layout { shaping, language, rtl, preview: false, .. } => Some((shaping, language, rtl)),
         _ => None,
     });
-    assert_eq!(layout, Some((Some(TextShaping::Full), Some("ar".into()))));
+    assert_eq!(layout, Some((Some(TextShaping::Full), Some("ar".into()), Some(true))));
 
-    for name in ["rtl-relayout-idle", "rtl-relayout-running", "rtl-relayout-trying"] {
+    for name in ["rtl-relayout-idle", "rtl-relayout-running", "rtl-relayout-trying", "rtl-direction-two-pages"] {
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("verso-{name}-{}", std::process::id())));
     }
 }
@@ -216,6 +236,7 @@ fn an_untagged_books_shaping_follows_its_library_title() {
     assert_eq!(r.effective_shaping(), TextShaping::Full);
     // The engine names it in Latin: the shaping opening chose stays.
     let opened = Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Metadata { title: "Rihla".into(), ..Metadata::default() },
@@ -265,6 +286,7 @@ fn rtl_direction_precedence_and_live_updates() {
     saved.rtl_page_turns = false;
     r.sync_settings(&saved);
     assert!(!r.is_rtl());
+    assert!(r.book_rtl(), "the direction itself ignores the flip setting");
     saved.rtl_page_turns = true;
     r.sync_settings(&saved);
     assert!(r.is_rtl());

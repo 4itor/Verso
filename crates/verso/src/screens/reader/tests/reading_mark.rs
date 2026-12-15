@@ -4,7 +4,7 @@
 use super::*;
 use crate::geom::Point;
 use crate::gfx::{Canvas, IconRenderer, TextRenderer};
-use crate::screens::reader::reading_mark::{detect_line_centers, dot_center};
+use crate::screens::reader::reading_mark::{detect_line_centers, dot_center, text_scan_range};
 use crate::store::{MarginSide, ReadingMark};
 
 /// Paints a horizontal band of ink across the text column on a 600x800 Gray8 page.
@@ -168,7 +168,13 @@ fn margin_long_press_snaps_to_nearest_line_center_and_moves_to_adjacent_line() {
     let page = Arc::new(page);
     r.shown = Some(page.clone());
 
-    let lines = detect_line_centers(&page, r.screen, &geometry, &theme);
+    let lines = detect_line_centers(
+        &page,
+        r.screen,
+        &geometry,
+        &theme,
+        text_scan_range(r.screen, &geometry, MarginSide::Left, 1, 0),
+    );
     assert_eq!(lines.len(), 2, "expected 2 text lines and skipped illustration, got {lines:?}");
     // Weighted center stays inside the dense x-height body (near 207) rather than
     // being dragged to the geometric midpoint (210) by the sparse descender.
@@ -214,4 +220,56 @@ fn margin_long_press_snaps_to_nearest_line_center_and_moves_to_adjacent_line() {
     assert!((ci.y - 480).abs() <= 1, "expected unsnapped fallback at 480, got {}", ci.y);
 
     remove_store("reading-mark-snap");
+}
+#[test]
+fn two_page_reading_mark_snaps_to_its_own_page() {
+    let (mut r, _commands) = test_reader("reading-mark-two-pages");
+    let theme = Theme::for_dpi(300);
+    r.screen = crate::geom::Rect::new(0, 0, 1200, 800);
+    r.dpi = 300;
+    r.settings.page_layout.two_pages = true;
+    r.columns = 2;
+    r.pages = 10;
+    r.layout = LayoutState::Idle { trying: false };
+    let geometry = r.page_geometry(theme.dpi);
+    let mut page = (*test_page(1, 5)).clone();
+    let mut pixels = vec![255u8; 1200 * 800];
+    let paint = |pixels: &mut [u8], (x0, x1): (i32, i32), y0: usize, y1: usize| {
+        for y in y0..=y1 {
+            for x in (x0 + 4)..(x1 - 4) {
+                pixels[y * 1200 + x as usize] = 0;
+            }
+        }
+    };
+    let font_px = r.font_px();
+    let left = text_scan_range(r.screen, &geometry, MarginSide::Left, 2, font_px);
+    let right = text_scan_range(r.screen, &geometry, MarginSide::Right, 2, font_px);
+    paint(&mut pixels, left, 200, 214);
+    paint(&mut pixels, right, 260, 274);
+    page.pixels = pixels.into();
+    let page = Arc::new(page);
+    r.shown = Some(page.clone());
+    assert_eq!(detect_line_centers(&page, r.screen, &geometry, &theme, left), vec![207]);
+    assert_eq!(detect_line_centers(&page, r.screen, &geometry, &theme, right), vec![267]);
+    let left_p = Point::new(geometry.side / 2, 260);
+    test_cx(&theme, |cx| {
+        r.on_gesture(Gesture::Down(left_p), cx);
+        r.on_gesture(Gesture::LongPress(left_p), cx);
+        r.on_gesture(Gesture::End(left_p), cx);
+    });
+    let placed = r.reading_mark.mark.clone().expect("dot placed in the left margin");
+    assert_eq!(placed.side, MarginSide::Left);
+    let center = dot_center(&placed, r.screen, &geometry, &theme);
+    assert!((center.y - 207).abs() <= 1, "snapped to the left page line: {}", center.y);
+    let right_p = Point::new(r.screen.w - geometry.side / 2, 207);
+    test_cx(&theme, |cx| {
+        r.on_gesture(Gesture::Down(right_p), cx);
+        r.on_gesture(Gesture::LongPress(right_p), cx);
+        r.on_gesture(Gesture::End(right_p), cx);
+    });
+    let placed = r.reading_mark.mark.clone().expect("dot placed in the right margin");
+    assert_eq!(placed.side, MarginSide::Right);
+    let center = dot_center(&placed, r.screen, &geometry, &theme);
+    assert!((center.y - 267).abs() <= 1, "snapped to the right page line: {}", center.y);
+    remove_store("reading-mark-two-pages");
 }

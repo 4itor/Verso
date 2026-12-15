@@ -61,6 +61,7 @@ fn huge_baseline() {
         margins: [60; 4],
         font_size: 40,
         shaping: TextShaping::Light,
+        rtl: false,
         hanging_punctuation: true,
     };
     let t = Typography::default();

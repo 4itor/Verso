@@ -149,6 +149,33 @@ fn only_the_bare_page_is_timed_and_closing_writes_the_sitting() -> anyhow::Resul
 }
 
 #[test]
+fn a_two_page_screen_counts_as_two_pages_read() -> anyhow::Result<()> {
+    let (mut r, _commands) = test_reader("two-page-stats");
+    let store = r.store.clone();
+    r.screen = crate::geom::Rect::new(0, 0, 1200, 800);
+    r.settings.page_layout.two_pages = true;
+    r.columns = 2;
+    r.pages = 40;
+    r.layout = LayoutState::Idle { trying: false };
+    let start = Instant::now();
+    let unix = crate::update::unix_now();
+    let moment = |secs: u64| Moment { mono: start + Duration::from_secs(secs), unix: unix + secs };
+    r.shown = Some(text_page(0));
+    r.stats_turn = Turn::Jump;
+    r.track_reading(moment(0));
+    r.shown = Some(text_page(1));
+    r.stats_turn = Turn::Forward;
+    r.track_reading(moment(30));
+    r.stats.stop(moment(60));
+    r.close()?;
+    let stats = store.book("book").stats.expect("written on close");
+    assert_eq!((stats.read_secs, stats.read_pages, stats.sessions), (60, 4, 1), "two screens of two pages");
+    drop(r);
+    remove_store("two-page-stats");
+    Ok(())
+}
+
+#[test]
 fn failed_opens_keep_state_successful_presentation_unhides_keeps_finished_and_saves_preserve_later_flags()
 -> anyhow::Result<()> {
     let root = std::env::temp_dir().join(format!("verso-reader-library-{}", std::process::id()));
@@ -165,6 +192,7 @@ fn failed_opens_keep_state_successful_presentation_unhides_keeps_finished_and_sa
     let screen = Rect::new(0, 0, 20, 20);
     let mut r = Reader::new(
         screen,
+        300,
         Rc::new(Worker::stub()),
         store.clone(),
         "book".into(),
@@ -221,6 +249,7 @@ fn failed_opens_keep_state_successful_presentation_unhides_keeps_finished_and_sa
     };
     r.receive(
         Reply::Opened {
+            columns: 1,
             contents_pending: false,
             generation: 1,
             metadata: Metadata::default(),
@@ -397,6 +426,7 @@ fn jumps_never_mark_the_book_and_a_forward_turn_onto_the_last_page_does() {
     test_cx(&theme, |cx| {
         opened.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 1,
                 metadata: Metadata::default(),
@@ -572,7 +602,7 @@ fn the_finished_sheet_counts_saved_and_unwritten_reading() {
         if secs > 0 {
             let at =
                 Moment { mono: Instant::now() - Duration::from_secs(secs), unix: crate::update::unix_now() - secs };
-            r.stats.show(at, PageMark { generation: 1, number: 4, offset: None }, Turn::Jump);
+            r.stats.show(at, PageMark { generation: 1, number: 4, offset: None, pages: 1 }, Turn::Jump);
         }
         tap_side(&mut r, &theme, true, 4);
         let Overlay::End(sheet) = &r.overlay else { panic!("the sheet opens") };
@@ -720,6 +750,7 @@ fn an_untitled_book_is_named_by_its_file() {
     let (mut r, _) = test_reader("untitled");
     r.book_path = Some("/books/Field Notes.pdf".into());
     let opened = |title: &str| Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 1,
         metadata: Metadata { title: title.into(), ..Metadata::default() },

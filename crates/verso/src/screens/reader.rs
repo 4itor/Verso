@@ -73,6 +73,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct Reader {
     screen: Rect,
+    /// The display density the book engine lays out at: turns the font
+    /// size into pixels for the two-page decision, which the engine
+    /// makes with the same density.
+    dpi: u32,
     worker: Rc<Worker>,
     store: Store,
     id: String,
@@ -87,7 +91,13 @@ pub struct Reader {
     /// The publisher's page numbers; empty when the book has none, and then
     /// book pages show as screen pages.
     page_map: PageMap,
+    /// Screens in the layout on hand.
     pages: usize,
+    /// Book pages each of those screens shows: two in two-page landscape,
+    /// else one. The engine's answer for that layout, not the settings',
+    /// which can be ahead of it while a relayout is under way. Counts that
+    /// mean book pages (statistics, characters per page) multiply by this.
+    columns: u32,
     target: usize,
     /// The part of `target` to show: 0 for books; `LAST_PART` for a PDF
     /// page turned back onto, until it arrives.
@@ -446,6 +456,7 @@ impl Reader {
     #[allow(clippy::too_many_arguments)] // screen services and the restored book state
     pub fn new(
         screen: Rect,
+        dpi: u32,
         worker: Rc<Worker>,
         store: Store,
         id: String,
@@ -464,6 +475,7 @@ impl Reader {
         Self {
             settings_seen: store.settings_saves(),
             screen,
+            dpi,
             persistence: Writer::new(store.clone(), id.clone(), worker.waker()),
             worker,
             store,
@@ -476,6 +488,7 @@ impl Reader {
             contents_pending: false,
             page_map: PageMap::default(),
             pages: 0,
+            columns: 1,
             target: 0,
             target_part: 0,
             pdf: None,
@@ -624,7 +637,14 @@ impl Reader {
         let text = self.bars.text.as_deref().filter(|t| t.length > 0);
         // A PDF has no text offsets to leave an entry out by.
         let manual = if self.pdf.is_none() {
-            manual_sections(&self.hidden_sections, &self.toc, text, &self.bars.starts, self.pages)
+            manual_sections(
+                &self.hidden_sections,
+                &self.toc,
+                text,
+                &self.bars.starts,
+                self.pages,
+                self.columns as usize,
+            )
         } else {
             Default::default()
         };
@@ -725,9 +745,34 @@ impl Reader {
     pub fn generation(&self) -> u64 {
         self.cache.generation
     }
+    /// The book's direction itself, whatever the flip-page-turns setting
+    /// says: its declared progression, else its language's script. The
+    /// two-page decision and the layouts sent to the engine use this, so
+    /// turning flipped page turns off cannot make the reader and the
+    /// engine disagree about the pages shown.
+    pub(super) fn book_rtl(&self) -> bool {
+        crate::document::book_is_rtl(self.page_progression, &self.book_language())
+    }
+    /// The font size in pixels at this display's density, as the engine
+    /// lays it out.
+    pub(super) fn font_px(&self) -> i32 {
+        self.settings.typography.font_px(self.dpi as f32)
+    }
+    /// Whether this screen shows two pages for the current settings, book
+    /// and screen: `PageLayout::effective_two_pages` with this reader's
+    /// direction, font and size. A PDF or comic always shows one.
+    pub(super) fn two_pages_now(&self) -> bool {
+        self.pdf.is_none()
+            && self.settings.page_layout.effective_two_pages(
+                self.screen.w,
+                self.screen.h,
+                self.font_px(),
+                self.book_rtl(),
+            )
+    }
     /// Whether this book reads right-to-left (tap zones, swipes, wipe animation).
     /// A comic's direction is the sheet's override, else ComicInfo's; a
-    /// book's is its declared progression, else its language's script.
+    /// book's is `book_rtl`, behind the flip-page-turns setting.
     pub(super) fn is_rtl(&self) -> bool {
         if !self.settings.rtl_page_turns {
             return false;
@@ -736,11 +781,7 @@ impl Reader {
             let declared = self.pdf.as_ref().and_then(|v| v.direction).or(self.comic_progression);
             return matches!(declared, Some(crate::library::PageProgression::Rtl));
         }
-        match self.page_progression {
-            Some(crate::library::PageProgression::Rtl) => true,
-            Some(crate::library::PageProgression::Ltr) => false,
-            None => crate::gfx::script_for_language(&self.book_language()).is_some_and(crate::gfx::is_rtl_script),
-        }
+        self.book_rtl()
     }
     /// The interface font or language changed and this reader was kept
     /// through the rebuild: its sheets and menus were placed in the old font,

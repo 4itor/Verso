@@ -950,6 +950,7 @@ fn a_retained_reader_rediscovers_after_dictionary_folders_change() -> anyhow::Re
     let theme = Theme::for_dpi(150);
     let mut r = Reader::new(
         screen,
+        150,
         Rc::new(Worker::stub()),
         store.clone(),
         "book".into(),
@@ -1100,6 +1101,7 @@ fn selection_composes_on_canvas_and_dismissal_or_sleep_restores_cached_pixels() 
         });
         let mut r = Reader::new(
             screen,
+            150,
             Rc::new(Worker::stub()),
             Store::at(std::env::temp_dir().join("verso-selection-draw-unused")),
             "book".into(),

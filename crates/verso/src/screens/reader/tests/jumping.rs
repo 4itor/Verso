@@ -387,6 +387,7 @@ fn repagination_keeps_the_latest_stable_destination_and_disables_old_page_number
         assert!(r.jump_position(None, Position("passage".into()), cx));
         r.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 2,
                 metadata: Metadata::default(),
@@ -466,6 +467,7 @@ fn in_flight_jump_survives_repagination() {
         assert!(matches!(commands.try_recv(), Ok(Command::Layout { generation: 2, .. })));
         r.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 2,
                 metadata: Metadata::default(),
@@ -556,6 +558,7 @@ fn contents_opened_while_book_is_opening_populates_when_contents_arrive() {
     test_cx(&theme, |cx| {
         r.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: true,
                 generation: r.cache.generation,
                 metadata: Metadata::default(),

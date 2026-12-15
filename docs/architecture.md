@@ -426,6 +426,11 @@ and Verso exits with `EXIT_RESTART` (87) for the launcher to relaunch cleanly.
   `crengine-sys`. Every reply carries a monotonic `generation` (preserved across
   orientation rebuilds via `RelayoutState::book_generation`) and request ID so
   stale replies are always dropped.
+- **Screens vs crengine pages:** the `verso_cre` interface counts screens.
+  With two pages in landscape a screen is two crengine pages (the shim's
+  `screen_range` spans both), so every page number, range and search slice
+  crossing the FFI is a screen; the Rust side never sees the internal page.
+  Only `PageLayout::effective_two_pages` decides whether two pages show.
 - **Complete font registration:** every font in the configured font directories
   must register (via `fonts.list` or file open) so crengine's `font_list_hash`
   stays stable across runs; omitting a font invalidates every cached `.cr3`.

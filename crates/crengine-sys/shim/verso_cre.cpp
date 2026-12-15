@@ -246,6 +246,8 @@ static void keep_page_bookmark(VersoCreDoc *doc, int page, const ldomXPointer &b
 static ldomXPointer page_bookmark(VersoCreDoc *doc) {
     LVDocView *v = doc->view;
     if (!v->IsRendered()) forget_page(doc); // getCurPage lays out first
+    // Internal page, on purpose: unique per screen, so the cache key below
+    // ("kept for the page shown") needs no screen conversion.
     int page = v->getCurPage(true);
     lUInt32 hash, partial;
     layout_key(v, hash, partial);
@@ -257,23 +259,53 @@ static ldomXPointer page_bookmark(VersoCreDoc *doc) {
     return bm;
 }
 
-// getPageDocumentRange(page) (-1 or past the end: the page shown), kept for
-// the last page asked while its layout stays. The range is shared: callers
-// only read it.
+// Page numbers crossing this interface are screens. A screen is one
+// visible page: in two-page typography it is two crengine pages (internal
+// 2s and 2s+1, the left first), elsewhere an internal page. crengine's
+// getPageCount/getCurPage/goToPage/getBookmarkPage already map screens
+// when setTwoVisiblePagesAsOnePageNumber is on (apply_typography); every
+// other page number below is internal and converted here.
+static bool two_pages_visible(LVDocView *v) {
+    return v->getTwoVisiblePagesAsOnePageNumber() && v->getVisiblePageCount() == 2;
+}
+
+// The document range of screen 'screen': from its left internal page's
+// start to its right one's end. An out-of-range screen (and a screen whose
+// pages have no range) gives a null range, never the current screen's:
+// search chunks count on that. The last screen of an odd internal count
+// has only its left page; a cover left page (internal 0) has a null range,
+// so that screen starts at its right page.
+static LVRef<ldomXRange> screen_range(LVDocView *v, int screen) {
+    if (screen < 0 || screen >= v->getPageCount()) return LVRef<ldomXRange>();
+    int left = v->getInternalPageNumber(screen);
+    LVRef<ldomXRange> first = v->getPageDocumentRange(left);
+    if (!two_pages_visible(v)) return first;
+    int right = left + 1;
+    if (right >= v->getPageCount(true)) return first; // odd last screen
+    LVRef<ldomXRange> second = v->getPageDocumentRange(right);
+    if (first.isNull()) return second; // cover (or empty) left page
+    if (second.isNull()) return first;
+    return LVRef<ldomXRange>(new ldomXRange(first->getStart(), second->getEnd()));
+}
+
+// screen_range(page) (-1 or past the end: the screen shown), kept for the
+// last screen asked while its layout stays. The range is shared: callers
+// only read it. Cached on the screen's internal left page, which is unique
+// per screen (and the layout key changes when the layout does).
 static LVRef<ldomXRange> page_range(VersoCreDoc *doc, int page) {
     LVDocView *v = doc->view;
     if (!v->IsRendered()) {
         forget_page(doc);
         v->checkRender(); // as getPageDocumentRange would, before the key is read
     }
-    // Keyed on the page it is, so a later page turn doesn't reuse it.
-    if (page < 0 || page >= v->getPageCount(true)) page = v->getCurPage(true);
+    if (page < 0 || page >= v->getPageCount()) page = v->getCurPage();
+    int left = v->getInternalPageNumber(page);
     lUInt32 hash, partial;
     layout_key(v, hash, partial);
-    if (page == doc->range_page && hash == doc->range_hash && partial == doc->range_partial)
+    if (left == doc->range_page && hash == doc->range_hash && partial == doc->range_partial)
         return doc->range;
-    doc->range = v->getPageDocumentRange(page);
-    doc->range_page = page;
+    doc->range = screen_range(v, page);
+    doc->range_page = left;
     doc->range_hash = hash;
     doc->range_partial = partial;
     return doc->range;
@@ -630,6 +662,11 @@ static bool word_at(VersoCreDoc *doc, lvPoint point, ldomXRange &range) {
 // in margins, interline gaps and the empty space past a short line to the
 // nearest visible text position on the page.
 static bool extend_at(LVDocView *v, lvPoint point, ldomXRange &range) {
+    // The blank right half of an odd last screen has no page to map to
+    // (windowToDocPoint would clamp into the missing page): pull the point
+    // to the left page's edge, where getNodeByPoint pulls it further in.
+    if (two_pages_visible(v) && v->getCurPage(true) + 1 >= v->getPageCount(true))
+        point.x = std::min(point.x, v->GetWidth() / 2);
     ldomXPointerEx p = v->getNodeByPoint(point, false, true);
     if (p.isNull() || !p.isText()) return false;
     if (unit_at(p, range)) return true;
@@ -1013,6 +1050,8 @@ static void scan_page_range(const LVRef<ldomXRange> &range, std::vector<ldomNode
 // The range stops before its end node, so an image there is missed by the walk:
 // the last thing on a page, or the whole of a picture-only page (start == end).
 // The end can also be the next page's first node, hence the page check.
+// Both page numbers are screens, so with two pages this is the end of the
+// right page and an image starting the next screen is still left out.
 static ldomNode *end_image(LVDocView *v, const LVRef<ldomXRange> &range) {
     if (range.isNull()) return NULL;
     ldomXPointer end = range->getEnd();
@@ -1080,6 +1119,8 @@ static void keep_images(VersoCreDoc *doc, std::vector<ldomNode *> &found) {
     LVDocView *v = doc->view;
     visible_images(v, found, doc->image_rects);
     doc->image_nodes.swap(found);
+    // Internal left page, on purpose: unique per screen (see page_bookmark),
+    // so the cached images are not reused on the next screen.
     doc->images_page = v->getCurPage(true);
     layout_key(v, doc->images_hash, doc->images_partial);
 }
@@ -1192,9 +1233,9 @@ static void collect_link_rects(LVDocView *v, const std::vector<ldomNode *> &anch
     }
 }
 
-// The links on the current page that point inside the book.
-static void current_links(LVDocView *v, std::vector<ldomNode *> &out) {
-    scan_page_range(v->getPageDocumentRange(-1), nullptr, &out);
+// The links on the current screen that point inside the book.
+static void current_links(VersoCreDoc *doc, std::vector<ldomNode *> &out) {
+    scan_page_range(page_range(doc, -1), nullptr, &out);
 }
 
 // The text line under each of range's segment rectangles (document
@@ -1271,7 +1312,7 @@ int verso_cre_search_step(VersoCreDoc *doc, int max_ms) {
     GUARD(-1, {
         doc->search_hits.clear();
         LVDocView *v = doc->view;
-        int pages = v->getPageCount();
+        int pages = v->getPageCount(); // screens: search_page counts screens
         auto started = std::chrono::steady_clock::now();
         while (doc->search_status == 0) {
             // Search a few pages at a time, ending each chunk on a block boundary.
@@ -1279,7 +1320,7 @@ int verso_cre_search_step(VersoCreDoc *doc, int max_ms) {
             while (end.isNull() && doc->search_page < pages) {
                 doc->search_page = std::min(pages, doc->search_page + SEARCH_PAGES_PER_CHUNK);
                 if (doc->search_page >= pages) break;
-                LVRef<ldomXRange> page = v->getPageDocumentRange(doc->search_page);
+                LVRef<ldomXRange> page = screen_range(v, doc->search_page);
                 if (page.isNull()) continue;
                 ldomXPointerEx boundary = block_boundary(page->getStart());
                 if (boundary.isNull()) doc->search_page = pages;
@@ -1391,7 +1432,9 @@ int verso_cre_select(VersoCreDoc *doc, int page, int mode, int x, int y,
         if (page < 0 || page >= v->getPageCount() || mode < 0 || mode > 3) return -1;
         if (v->getCurPage() != page)
             v->goToPage(page, false, true, false);
-        LVRef<ldomXRange> visible = v->getPageDocumentRange(page);
+        // 'page' is a screen; the visible range spans both its pages, so a
+        // selection crossing the gutter keeps both geometry and handles.
+        LVRef<ldomXRange> visible = screen_range(v, page);
         if (visible.isNull()) return 0;
         ldomXRange range;
         if (mode == 0 && !word_at(doc, lvPoint(x, y), range)) return 0;
@@ -1637,14 +1680,16 @@ int verso_cre_page_opening(VersoCreDoc *doc, const char *start, int max_chars) {
         }
         doc->opening_start = bm.toString();
         doc->opening_offset = offset_at(doc, ldomXPointerEx(bm));
-        auto visible = v->getPageDocumentRange(page);
+        // Screens: the opening words run to the end of this screen's right
+        // page (a bookmark on the right page included), bounded below.
+        auto visible = screen_range(v, page);
         if (bm.isNull() || visible.isNull()) return 0;
         // The range's end can be the first line of the next page (crengine
         // counts a line starting at the page's bottom edge), so the next
         // page's start bounds the page when it comes first.
         ldomXPointerEx page_end = visible->getEnd();
         if (page + 1 < v->getPageCount()) {
-            auto next = v->getPageDocumentRange(page + 1);
+            auto next = screen_range(v, page + 1);
             if (!next.isNull() && !next->getStart().isNull() && ldomXPointerEx(next->getStart()).compare(page_end) < 0)
                 page_end = next->getStart();
         }
@@ -2154,7 +2199,9 @@ int verso_cre_go_to_page(VersoCreDoc *doc, int page) {
     GUARD(-1, {
         LVDocView *v = doc->view;
         if (!v->IsRendered()) forget_page(doc); // goToPage lays out first
-        bool moved = v->goToPage(page, false, false, false);
+        // regulateTwoPages: a page past the end clamps to the last crengine
+        // page, which can be a screen's right one.
+        bool moved = v->goToPage(page, false, false, true);
         if (v->getPageCount() <= 0) return -1; // goToPage kept the bookmark
         // What goToPage(.., true) does, keeping the bookmark for page_info.
         // The view's bookmark is what a relayout (a new size or settings)
@@ -2311,19 +2358,29 @@ int verso_cre_hidden_ranges(VersoCreDoc *doc, VersoCreRange *out, int capacity) 
 }
 int verso_cre_pages(VersoCreDoc *doc, uint16_t *starts, uint16_t *flows, int capacity) {
     GUARD(-1, {
-        LVRendPageList *pages = doc->view->getPageList();
-        int n = pages->length();
+        LVDocView *v = doc->view;
+        LVRendPageList *pages = v->getPageList();
+        // One entry per screen: getPageCount() maps screens,
+        // getInternalPageNumber converts back. The page list itself stays
+        // internal, below.
+        int n = v->getPageCount();
         if (capacity > 0 && (starts || flows)) {
             int count = std::min(n, capacity);
             // The units of LVTocItem::_percent (updatePageNumbers).
-            long long h = starts ? doc->view->GetFullHeight() : 0;
+            long long h = starts ? v->GetFullHeight() : 0;
             for (int i = 0; i < count; ++i) {
-                LVRendPageInfo *page = (*pages)[i];
+                LVRendPageInfo *page = (*pages)[v->getInternalPageNumber(i)];
                 if (starts) {
                     long long y = h > 0 ? (long long)page->start * 10000 / h : 0;
                     starts[i] = (uint16_t)std::max(0LL, std::min(10000LL, y));
                 }
-                if (flows) flows[i] = page->flow;
+                if (flows) {
+                    // Main text on the right page makes the screen main: the
+                    // app may skip a screen in another flow when turning.
+                    int right = v->getInternalPageNumber(i, true);
+                    bool main = two_pages_visible(v) && right < pages->length() && (*pages)[right]->flow == 0;
+                    flows[i] = main ? 0 : page->flow;
+                }
             }
         }
         return n;
@@ -2401,6 +2458,10 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
     v->setFontSize(t->px);
     v->setDefaultInterlineSpace(t->line_spacing);
     v->setPageMargins(lvRect(t->margin, t->top, t->margin, t->bottom));
+    // onlyIfSane off: the caller decides and passes the result in;
+    // crengine's own fallback would desync it from the Rust side.
+    v->setTwoVisiblePagesAsOnePageNumber(true);
+    v->setVisiblePageCount(t->two_pages ? 2 : 1, false);
     lString8 css = doc->css;
     if (!t->publisher) {
         lString8 escaped;
@@ -2614,7 +2675,17 @@ int verso_cre_pagemap_entry(VersoCreDoc *doc, int index, int field, char *buf, i
     })
 }
 int verso_cre_images(VersoCreDoc *doc) {
-    GUARD(0, { return doc->view->getCurrentPageImageCount(); })
+    GUARD(0, {
+        LVDocView *v = doc->view;
+        if (!two_pages_visible(v)) return v->getCurrentPageImageCount();
+        // crengine's count covers the left internal page only; count the
+        // whole screen instead, as page_info's scan does.
+        LVRef<ldomXRange> range = page_range(doc, -1);
+        std::vector<ldomNode *> images;
+        scan_page_range(range, &images, nullptr);
+        if (ldomNode *end = end_image(v, range)) images.push_back(end);
+        return (int)images.size();
+    })
 }
 int verso_cre_embedded_fonts(VersoCreDoc *doc) {
     GUARD(0, { return doc->view->getDocument()->getEmbeddedFontList().length(); })
@@ -2679,7 +2750,7 @@ int verso_cre_page_links(VersoCreDoc *doc, int page, VersoCreRect *rects, int *l
             if (v->getCurPage() != page)
                 v->goToPage(page, false, true, false);
             std::vector<ldomNode *> anchors;
-            current_links(v, anchors);
+            current_links(doc, anchors);
             collect_link_rects(v, anchors, doc->link_rects, doc->link_ids);
         } else {
             int n = std::min((int)doc->link_rects.size(), capacity);
@@ -2750,7 +2821,7 @@ int verso_cre_link(VersoCreDoc *doc, int page, int link) {
         if (v->getCurPage() != page)
             v->goToPage(page, false, true, false);
         std::vector<ldomNode *> anchors;
-        current_links(v, anchors);
+        current_links(doc, anchors);
         if (link < 0 || link >= (int)anchors.size()) return -1;
         ldomNode *a = anchors[link];
         if (!a) return 0;

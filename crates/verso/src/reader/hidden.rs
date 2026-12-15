@@ -277,9 +277,10 @@ pub struct Manual {
 }
 
 /// Resolves `left_out`, the left-out Contents entries (each the entry with
-/// that position and level), in a layout of `page_count` pages that start at
-/// `starts` (`PageList::starts`). An entry runs to the next entry at the same
-/// or a higher level that starts at or after it, or to the book's end, so
+/// that position and level), in a layout of `page_count` pages (screens)
+/// that start at `starts` (`PageList::starts`), showing `columns` pages
+/// per screen. An entry runs to the next entry at the same or a higher
+/// level that starts at or after it, or to the book's end, so
 /// leaving out a parent covers its children. A page is left out only when no
 /// main text is on it: a section that starts or ends mid-page leaves that
 /// page main. An entry that isn't in the Contents, or (once `text` is known)
@@ -290,6 +291,7 @@ pub fn manual_sections(
     text: Option<&TextMap>,
     starts: &[u16],
     page_count: usize,
+    columns: usize,
 ) -> Manual {
     let mut manual = Manual::default();
     if left_out.is_empty() {
@@ -299,7 +301,7 @@ pub fn manual_sections(
     for (i, e) in toc.iter().enumerate() {
         index.entry((e.position.0.as_str(), e.level)).or_insert(i);
     }
-    let tops = PageTops::new(starts, page_count);
+    let tops = PageTops::new(starts, page_count, columns);
     let mut seen = HashSet::with_capacity(left_out.len());
     let mut spans = Vec::with_capacity(left_out.len());
     for section in left_out {
@@ -337,11 +339,14 @@ pub fn manual_sections(
 struct PageTops<'a> {
     starts: Option<&'a [u16]>,
     count: usize,
+    /// Pages per screen in this layout: a screen is this many pages tall
+    /// in book units, so its slack is a tenth of one page, not of a screen.
+    columns: usize,
 }
 
 impl<'a> PageTops<'a> {
-    fn new(starts: &'a [u16], count: usize) -> Self {
-        Self { starts: (count > 0 && starts.len() == count).then_some(starts), count }
+    fn new(starts: &'a [u16], count: usize, columns: usize) -> Self {
+        Self { starts: (count > 0 && starts.len() == count).then_some(starts), count, columns: columns.max(1) }
     }
 
     /// Where `page` starts; the end of the book past the last page.
@@ -376,7 +381,7 @@ impl<'a> PageTops<'a> {
     /// The runs of pages `spans` cover with no main text left on them.
     /// Entry and page starts are rounded to ten-thousandths of the book and a
     /// heading's margin can sit above its entry, so with page starts, up to
-    /// a tenth of a page (at least one unit) uncovered still counts as none:
+    /// a tenth of one column (at least one unit) uncovered still counts as none:
     /// an entry that starts within that of its page's top leaves out the page.
     fn covered(&self, spans: &Spans) -> Vec<Range<usize>> {
         let mut runs: Vec<Range<usize>> = Vec::new();
@@ -385,7 +390,7 @@ impl<'a> PageTops<'a> {
             let mut page = self.page_at(start).max(next);
             while page < self.count && self.top(page) < end {
                 let (top, bottom) = (self.top(page), self.top(page + 1));
-                let slack = if self.starts.is_some() { ((bottom - top) / 10).max(1) } else { 0 };
+                let slack = if self.starts.is_some() { ((bottom - top) / 10 / self.columns as u64).max(1) } else { 0 };
                 let main = (bottom - top).saturating_sub(spans.covered(top, bottom));
                 if main <= slack {
                     match runs.last_mut() {
@@ -528,7 +533,7 @@ mod tests {
         };
         let section = |position: &str, level| HiddenSection { position: position.into(), level };
         let resolve =
-            |left_out: &[HiddenSection], text, starts: &[u16]| manual_sections(left_out, &toc, text, starts, 10);
+            |left_out: &[HiddenSection], text, starts: &[u16]| manual_sections(left_out, &toc, text, starts, 10, 1);
         for (left_out, ranges, pages) in [
             // A level-3 entry ends at the next level-3 one, the last at the
             // level-2 one after it.
@@ -559,6 +564,21 @@ mod tests {
         assert_eq!(resolve(&[section("one.a.i", 3)], Some(&text), &nudged).pages, std::slice::from_ref(&(3..4)));
         nudged[3] = 2_850;
         assert_eq!(resolve(&[section("one.a.i", 3)], Some(&text), &nudged).pages, Vec::<Range<usize>>::new());
+        // With two pages per screen the slack is a tenth of one column:
+        // 75 units into a screen is within a tenth of the screen but not
+        // of a column, so the screen keeps its main page.
+        nudged[3] = 2_925;
+        assert_eq!(resolve(&[section("one.a.i", 3)], Some(&text), &nudged).pages, std::slice::from_ref(&(3..4)));
+        assert_eq!(
+            manual_sections(&[section("one.a.i", 3)], &toc, Some(&text), &nudged, 10, 2).pages,
+            Vec::<Range<usize>>::new()
+        );
+        nudged[3] = 2_950;
+        assert_eq!(
+            manual_sections(&[section("one.a.i", 3)], &toc, Some(&text), &nudged, 10, 2).pages,
+            std::slice::from_ref(&(3..4)),
+            "within a tenth of a column still counts as none"
+        );
         // Without page starts, entries start at the top of their page.
         assert_eq!(resolve(&[section("two.b", 2)], Some(&text), &[]).pages, std::slice::from_ref(&(6..7)));
         // Duplicates resolve once; an entry gone from the Contents (or at

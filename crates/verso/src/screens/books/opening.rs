@@ -241,9 +241,11 @@ impl Books {
         let (mut layout, typography, page) = self.open_settings(&settings, t);
         let language = crate::library::language::resolve(&book.metadata.language, saved.language.as_ref());
         layout.shaping = crate::document::effective_shaping(layout.shaping, &language, &book.metadata.title);
+        layout.rtl = crate::document::book_is_rtl(book.metadata.page_progression, &language);
         self.generation += 1;
         self.reader = Some(Reader::new(
             self.screen,
+            t.dpi as u32,
             self.worker.clone(),
             self.store.clone(),
             id,
@@ -304,6 +306,8 @@ impl Books {
             margins: [margin; 4],
             font_size: t.pt(settings.typography.size_pt) as u32,
             shaping: settings.text_shaping,
+            // Per book, set at open and in pre-layout candidates.
+            rtl: false,
             hanging_punctuation: settings.hanging_punctuation,
         };
         (layout, settings.typography.clone(), settings.page_layout.clone())

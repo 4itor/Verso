@@ -413,6 +413,8 @@ impl CreEngine {
             known_progress: None,
             counted: false,
             contrast: 0,
+            rtl: layout.rtl,
+            two_pages: false,
             metadata: None,
             hinting: self.hinting.get(),
         };
@@ -526,6 +528,11 @@ pub struct CreDocument {
     counted: bool,
     /// The `Typography::contrast` pages are drawn with.
     contrast: i32,
+    /// The book's direction (`Layout::rtl`), for the two-page decision in
+    /// `apply`; no shim state, so `Command::Layout` relayouts carry it.
+    rtl: bool,
+    /// Whether the last applied typography showed two pages per screen.
+    two_pages: bool,
     /// The title, authors and language, read once after the load.
     metadata: Option<Metadata>,
     /// The hinting it draws in.
@@ -553,6 +560,7 @@ impl CreDocument {
         let mut layout = layout.clone();
         layout.normalize();
         let g = layout.geometry(self.width as i32, self.height as i32, dpi as f32);
+        let two_pages = self.two_pages_for(&t, dpi, &layout);
         let settings = sys::VersoCreTypography {
             face: face.as_ptr(),
             px,
@@ -567,6 +575,7 @@ impl CreDocument {
             },
             publisher: (t.font == super::PUBLISHER_FONT) as c_int,
             weight: t.weight,
+            two_pages: two_pages as c_int,
             gamma_index: GAMMA_NONE + t.contrast,
             word_spacing: t.word_spacing,
             paragraphs: match t.paragraphs {
@@ -583,6 +592,7 @@ impl CreDocument {
         let rc = f(self.raw, &settings);
         if rc == 0 {
             self.contrast = t.contrast;
+            self.two_pages = two_pages;
         }
         Ok(rc)
     }
@@ -615,6 +625,25 @@ impl CreDocument {
 
     pub fn hinting(&self) -> FontHinting {
         self.hinting
+    }
+
+    /// The book's direction for the two-page decision (`Layout::rtl`):
+    /// no shim state, just the next `apply`'s decision.
+    pub fn set_rtl(&mut self, rtl: bool) {
+        self.rtl = rtl;
+    }
+
+    /// Whether the last applied typography showed two pages per screen.
+    pub fn two_pages(&self) -> bool {
+        self.two_pages
+    }
+
+    /// Whether `t` at `dpi` with `layout` would show two pages per screen
+    /// for this book at its size and direction: the decision `apply`
+    /// passes to the shim, so the book thread can tell a preview that
+    /// would cross it (and must lay out in full) from one that would not.
+    pub fn two_pages_for(&self, t: &Typography, dpi: u32, layout: &PageLayout) -> bool {
+        layout.effective_two_pages(self.width as i32, self.height as i32, t.font_px(dpi as f32), self.rtl)
     }
 
     pub fn set_shaping(&mut self, shaping: TextShaping) {

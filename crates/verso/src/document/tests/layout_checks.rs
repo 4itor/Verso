@@ -114,6 +114,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
             preview,
             shaping: None,
             language: None,
+            rtl: None,
         });
     };
     // (pages, current page, TOC pages) of an Opened, and its page.
@@ -196,6 +197,57 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     let map = map.expect("waited for above");
     assert!(map.opened.contains_key(&anchor.0), "the saved position's offset");
     assert!(clean_page.offset.or_else(|| map.opened.get(&clean_page.position.0).copied()).is_some());
+
+    // A preview crossing the two-page decision lays out in full: partial
+    // layout keeps the page width, and the decision halves or doubles it.
+    let two_pages = PageLayout { two_pages: true, ..page.clone() };
+    let landscape = Layout { width: 1200, height: 800, ..layout.clone() };
+    let relayout_two = |generation, typography: &Typography, position: &Position, preview| {
+        worker.send(Command::Layout {
+            generation,
+            typography: typography.clone(),
+            page: two_pages.clone(),
+            position: position.clone(),
+            pdf: None,
+            preview,
+            shaping: None,
+            language: None,
+            rtl: None,
+        });
+    };
+    worker.send(Command::Open {
+        generation: 61,
+        path: book.to_owned(),
+        language: String::new(),
+        layout: landscape,
+        typography: base.clone(),
+        page: two_pages.clone(),
+        position: anchor.clone(),
+        progress: 0,
+        pdf: None,
+    });
+    let replies = until(&is_page);
+    assert!(matches!(replies.first(), Some(Reply::Opened { columns: 2, .. })), "the layout reports its columns");
+    let ((two_screen_pages, ..), _) = full(replies);
+    assert!(two_screen_pages < pages, "two pages per screen: {two_screen_pages} screens vs {pages} pages");
+    // 13 pt at 300 dpi is 54 px: 1200 >= 20 * 54, still two pages, so the
+    // preview stays partial.
+    relayout_two(62, &Typography { size_pt: 13.0, ..base.clone() }, &anchor, true);
+    match until(&|r| matches!(r, Reply::Preview(_))).as_slice() {
+        [Reply::Preview(p)] => assert_eq!(p.generation, 62),
+        other => panic!("{} replies, not one preview", other.len()),
+    }
+    // 16 pt is 67 px: 1200 < 20 * 67 crosses to one page, ending partial
+    // mode with a full layout.
+    relayout_two(63, &Typography { size_pt: 16.0, ..base.clone() }, &anchor, true);
+    let (_, crossed_page) = full(until(&is_page));
+    assert_eq!(crossed_page.generation, 63, "the crossing preview laid out in full");
+    // Still one page at 17 pt: partial previews resume in the new layout.
+    relayout_two(64, &Typography { size_pt: 17.0, ..base.clone() }, &anchor, true);
+    match until(&|r| matches!(r, Reply::Preview(_))).as_slice() {
+        [Reply::Preview(p)] => assert_eq!(p.generation, 64),
+        other => panic!("{} replies, not one preview", other.len()),
+    }
 
     // A single-section book previews with full layouts.
     open(7, &single, &base, Position::default());
@@ -309,6 +361,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         preview: false,
         shaping: None,
         language: None,
+        rtl: None,
     });
     let replies = until(&is_page);
     assert!(matches!(replies.first(), Some(Reply::Opened { toc, .. }) if std::sync::Arc::ptr_eq(toc, &first)));
@@ -583,4 +636,54 @@ pub(super) fn alignment_checks(engine: &CreEngine, layout: &Layout) {
 
     drop(doc);
     let _ = std::fs::remove_file(&path);
+}
+/// The Layout editor's gutter (PageLayout::two_page_gutter) against what
+/// crengine actually lays out: in two-page landscape, selection rectangles
+/// of a whole screen's text show the left column starting at the side margin
+/// and the right column starting exactly half the gutter right of the
+/// screen's middle (crengine splits the screen symmetrically between the
+/// pages), for a small margin (where 0.8 em wins) and a large one (where
+/// the side margin wins). Line starts sit exactly on a column edge, unlike
+/// line ends (glyph bearings, hanging punctuation). The font is 40 px at
+/// 300 dpi so 0.8 em is even: crengine splits its middle margin with
+/// truncating division, which can put the true gap a pixel either side of
+/// the formula on odd splits.
+pub(super) fn two_page_gutter_checks(engine: &CreEngine, layout: &Layout) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader.epub");
+    let landscape = Layout { width: 1200, height: 800, ..layout.clone() };
+    let typography = Typography { size_pt: 9.6, ..Typography::default() };
+    let font_px = typography.font_px(300.0);
+    assert_eq!(font_px, 40);
+    for sides in [2, 20] {
+        let mut page = PageLayout { two_pages: true, ..PageLayout::default() };
+        page.margins.sides = sides;
+        let side = page.geometry(1200, 800, 300.0).side;
+        let mut doc = engine.open(&path, &landscape, Some((&typography, &page))).unwrap();
+        assert!(doc.two_pages(), "{sides} mm side margins: two pages in landscape");
+        let mut measured = None;
+        for s in 0..doc.page_count() {
+            doc.go_to_page(s);
+            let start = doc.position().unwrap();
+            doc.go_to_page(s + 1);
+            let end = doc.position().unwrap();
+            let sel =
+                doc.select(s, &SelectionQuery::Range(TextRange { start, end })).unwrap().expect("screen text selects");
+            let mid = 600;
+            let left: Vec<_> = sel.rects.iter().filter(|r| r.right() <= mid).collect();
+            let right: Vec<_> = sel.rects.iter().filter(|r| r.x >= mid).collect();
+            if left.len() < 8 || right.len() < 8 {
+                continue;
+            }
+            let left_start = left.iter().map(|r| r.x).min().unwrap();
+            let right_start = right.iter().map(|r| r.x).min().unwrap();
+            assert_eq!(left_start, side, "{sides} mm: the left column at the side margin");
+            measured = Some(2 * (right_start - mid));
+            break;
+        }
+        assert_eq!(
+            measured,
+            Some(PageLayout::two_page_gutter(side, font_px)),
+            "{sides} mm side margins ({side} px): crengine's gutter"
+        );
+    }
 }

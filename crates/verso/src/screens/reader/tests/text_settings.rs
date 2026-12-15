@@ -19,6 +19,7 @@ fn text_settings_errors_survive_rendering_and_retry_without_overwriting_other_se
         r.on_tick(cx);
         r.receive(
             Reply::Opened {
+                columns: 1,
                 contents_pending: false,
                 generation: 2,
                 metadata: Metadata::default(),
@@ -138,6 +139,41 @@ fn leaving_page_layout_relays_out_once_only_when_the_text_moves() {
     assert_eq!((sent[0].margins.sides, sent[0].margins.top, sent[0].top.on), (5, 9, true));
     assert_eq!(r.cache.generation, 2);
     assert_eq!(r.store.settings().page_layout, sent[0]);
+    let _ = std::fs::remove_dir_all(settings_path(&r).parent().unwrap());
+}
+
+#[test]
+fn flipping_two_pages_relays_out_only_where_the_decision_flips() {
+    let (mut r, commands) = test_reader("two-pages-flip");
+    let _ = std::fs::remove_file(settings_path(&r));
+    let theme = Theme::for_dpi(150);
+    r.layout = LayoutState::Idle { trying: false };
+    r.pages = 20;
+    r.shown = Some(test_page(1, 3));
+    // Portrait (the test reader's 600x800): turning two pages on saves
+    // the switch but lays out nothing, because the decision stays off.
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = true);
+    leave_layout_screen(&mut r, &theme);
+    assert!(layouts(&commands).is_empty(), "no relayout in portrait");
+    assert_eq!(r.cache.generation, 1);
+    assert!(r.store.settings().page_layout.two_pages, "the switch is saved");
+    // Landscape: both flips change the decision, so each relayouts once.
+    r.screen = Rect::new(0, 0, 1200, 800);
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = false);
+    leave_layout_screen(&mut r, &theme);
+    let sent = layouts(&commands);
+    assert_eq!(sent.len(), 1, "turning it off in landscape relayouts");
+    assert!(!sent[0].two_pages);
+    assert_eq!(r.cache.generation, 2);
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = true);
+    leave_layout_screen(&mut r, &theme);
+    let sent = layouts(&commands);
+    assert_eq!(sent.len(), 1, "turning it on in landscape relayouts");
+    assert!(sent[0].two_pages);
+    assert_eq!(r.cache.generation, 3);
     let _ = std::fs::remove_dir_all(settings_path(&r).parent().unwrap());
 }
 
@@ -357,6 +393,7 @@ fn text_sheet_previews_keep_the_anchor_refresh_calmly_and_save_nothing() {
     assert!(r.layout_notice());
     // A book that can't preview lays out in full, still calmly, still anchored.
     let opened = Reply::Opened {
+        columns: 1,
         contents_pending: false,
         generation: 4,
         metadata: Metadata::default(),
@@ -456,6 +493,7 @@ fn closing_the_text_sheet_lays_out_in_full_at_once_and_quietly() {
         assert!(r.layout_notice());
         assert!(commands.try_recv().is_err());
         let opened = Reply::Opened {
+            columns: 1,
             contents_pending: false,
             generation: generation + 3,
             metadata: Metadata::default(),
