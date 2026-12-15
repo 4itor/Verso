@@ -70,7 +70,7 @@ fn sending() -> Setup {
 impl Setup {
     /// A library book with one highlight.
     fn add(&self, id: &str, name: &str) {
-        let book = LibraryBook { path: self.file(name), annotation_id: format!("ann-{id}") };
+        let book = LibraryBook { path: self.file(name), annotation_id: format!("ann-{id}"), available: true };
         lock(&self.fake.highlights.library).insert(id.into(), book);
         self.highlight(id, &["1"]);
     }
@@ -337,6 +337,66 @@ fn only_pushed_syncable_library_books_are_sent() {
     assert_eq!(t.new_requests().last().unwrap(), "CLIP unpushed.epub +1 -0");
 }
 
+/// A detached or hidden folder, or a deleted file: the saved key and records
+/// are enough. The backfill takes only books that are there.
+#[test]
+fn an_unavailable_book_is_still_sent_but_not_backfilled() {
+    let t = sending();
+    t.add("b", "b.epub");
+    t.push_book("b", "b.epub");
+    lock(&t.fake.highlights.library).get_mut("a").unwrap().available = false;
+    std::fs::remove_file(t.data.join("a.epub")).unwrap();
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests().last().unwrap(), "CLIP a.epub +1 -1");
+    t.highlight("a", &["3"]);
+    t.service.send(Job::HighlightsOn);
+    t.push_book("b", "b.epub");
+    assert_eq!(t.new_requests().last().unwrap(), "CLIP b.epub +1 -0");
+    assert!(t.due().is_empty());
+}
+
+/// A server error may be one book's: it mustn't stop the same job at the
+/// same book every time.
+#[test]
+fn a_book_that_fails_lets_the_others_go_first() {
+    let t = sending();
+    t.add("b", "b.epub");
+    t.push_book("b", "b.epub");
+    t.new_requests();
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.annotated("b");
+    t.fail(Some(SyncError::Status(500)));
+    t.flush(Trigger::Close);
+    t.fail(None);
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP b.epub +1 -0", "CLIP a.epub +1 -1"]);
+}
+
+/// Exit waits briefly: a long send stops so the marks behind it are saved.
+#[test]
+fn quitting_stops_a_long_send_and_saves_the_marks_behind_it() {
+    let t = sending();
+    t.add("b", "b.epub");
+    t.push_book("b", "b.epub");
+    t.new_requests();
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.annotated("b");
+    let service = t.service.clone();
+    *lock(&t.fake.highlights.on_batch) = Some(Arc::new(move || {
+        service.send(Job::Annotated { book: "late".into() });
+        service.quit(Duration::ZERO);
+    }));
+    assert_eq!(t.sync_now(), Ok(()));
+    t.service.wait_idle();
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+    assert_eq!(t.due(), ["b", "late"]);
+    *lock(&t.fake.highlights.on_batch) = None;
+}
+
 #[test]
 fn a_book_that_cant_be_read_twice_is_dropped_until_it_changes() {
     let t = sending();
@@ -376,7 +436,7 @@ fn the_backfill_runs_once_per_login_and_switch_on_but_not_at_sleep() {
     lock(&t.config).check = Direction::Manual;
     t.add("a", "a.epub");
     t.add("text", "text.txt");
-    let plain = LibraryBook { path: t.file("plain.epub"), annotation_id: "none".into() };
+    let plain = LibraryBook { path: t.file("plain.epub"), annotation_id: "none".into(), available: true };
     lock(&t.fake.highlights.library).insert("plain".into(), plain);
     t.push("/body/p[1]");
     assert!(!t.clippings().backfilled, "the switch is off");

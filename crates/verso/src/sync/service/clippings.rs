@@ -9,6 +9,8 @@
 //!   now*'s answer, and only when those reached the server. Outside *Sync
 //!   now* a job sends at most [`BOOKS_PER_JOB`] books. Only a book whose
 //!   position the server has (`State::pushed`) is sent, under that key.
+//!   Quitting stops them after the request under way, so the jobs behind
+//!   are saved in the time exit gives.
 //! - What is about to be sent is saved before the first request
 //!   (`ClippingsState::record_sending`): a crash or a lost answer leaves
 //!   entries whose digest matches nothing, so they are sent again, or removed
@@ -31,20 +33,23 @@ use std::path::{Path, PathBuf};
 /// a wake holds Wi-Fi meanwhile.
 pub(super) const BOOKS_PER_JOB: usize = 5;
 
-/// An available library book, as sending its highlights needs it.
+/// A library book, as sending its highlights needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryBook {
     pub path: PathBuf,
     pub annotation_id: String,
+    /// Its file was there at the last scan and isn't hidden.
+    pub available: bool,
 }
 
 type ReadRecords = dyn Fn(&str) -> anyhow::Result<Vec<Annotation>> + Send;
 
 /// What sending highlights asks of the rest of Verso; tests replace it.
 pub(crate) struct Hooks {
-    /// The available library books by id (the first of a duplicate id).
-    /// `None` when there are none: a library not scanned or not readable
-    /// yet says nothing about which books are gone.
+    /// The library's books by id (of a duplicate id, the first available
+    /// one). Unavailable ones too: sending needs only the saved key and
+    /// records, not the file. `None` when there are none: a library not
+    /// scanned or not readable yet says nothing about which books are gone.
     pub library: Box<dyn Fn() -> Option<HashMap<String, LibraryBook>> + Send>,
     /// The `annotation_id`s with a manifest, for the backfill; `None` when
     /// they can't be listed.
@@ -71,9 +76,11 @@ impl Hooks {
 fn library_books(store: &crate::store::Store) -> Option<HashMap<String, LibraryBook>> {
     let mut books = HashMap::new();
     for book in store.library().books {
-        if book.available && !book.id.is_empty() {
-            books.entry(book.id).or_insert(LibraryBook { path: book.path, annotation_id: book.annotation_id });
+        if book.id.is_empty() || books.get(&book.id).is_some_and(|b: &LibraryBook| b.available || !book.available) {
+            continue;
         }
+        let found = LibraryBook { path: book.path, annotation_id: book.annotation_id, available: book.available };
+        books.insert(book.id, found);
     }
     (!books.is_empty()).then_some(books)
 }
@@ -92,8 +99,8 @@ pub(super) struct Highlights {
     /// Books whose records couldn't be read once; a second time they leave
     /// `due`.
     unread: HashSet<String>,
-    /// Books the server took only partly: the others go before them.
-    partly: HashSet<String>,
+    /// Books whose last send failed: the others go before them.
+    failed: HashSet<String>,
 }
 impl Highlights {
     /// For the `sync-state.json` at `state`, beside it.
@@ -105,7 +112,7 @@ impl Highlights {
             dirty: false,
             switched_on: false,
             unread: HashSet::new(),
-            partly: HashSet::new(),
+            failed: HashSet::new(),
         };
         this.load();
         this
@@ -151,7 +158,7 @@ impl Highlights {
 
     fn unmark(&mut self, book: &str) {
         self.unread.remove(book);
-        self.partly.remove(book);
+        self.failed.remove(book);
         self.dirty |= self.state.due.remove(book);
     }
 
@@ -247,7 +254,11 @@ impl Worker {
             return;
         }
         let hooks = &self.hooks.highlights;
-        let Some(library) = (hooks.library)() else { return };
+        let Some(mut library) = (hooks.library)() else { return };
+        library.retain(|_, book| book.available);
+        if library.is_empty() {
+            return;
+        }
         let Some(annotated) = (hooks.annotated)() else { return };
         let before = self.highlights.state.due.len();
         for (id, book) in library {
@@ -294,10 +305,10 @@ impl Worker {
         let mut ids: Vec<String> =
             state.state.due.iter().filter(|id| self.state.pushed.contains_key(*id)).cloned().collect();
         // A book that keeps failing mustn't hold up the others.
-        ids.sort_by_key(|id| (open != Some(id.as_str()), state.unread.contains(id) || state.partly.contains(id)));
+        ids.sort_by_key(|id| (open != Some(id.as_str()), state.unread.contains(id) || state.failed.contains(id)));
         for id in ids.iter().take(limit) {
-            if self.in_time().is_err() {
-                log::info!("sync: clippings: out of time before sleep");
+            if self.in_time().is_err() || self.quitting() {
+                log::info!("sync: clippings: out of time before sleep or quitting");
                 return;
             }
             let next = self.send_book(config, id, &library[id]);
@@ -336,6 +347,9 @@ impl Worker {
             }
         }
         for batch in batches(diff.upserts.into_iter().chain(diff.removals.into_iter().map(Item::removal))) {
+            if self.quitting() {
+                return Next::Stop;
+            }
             match self.in_time().and_then(|()| self.server(config).send_clippings(&key, &batch)) {
                 Ok(accepted) if accepted == batch.len() => {
                     self.highlights.state.record_accepted(id, &key, &book.annotation_id, &batch);
@@ -343,7 +357,7 @@ impl Worker {
                 }
                 Ok(accepted) => {
                     log::warn!("sync: clippings: the server took {accepted} of {}; keeping them", batch.len());
-                    self.highlights.partly.insert(id.to_owned());
+                    self.highlights.failed.insert(id.to_owned());
                     return Next::Book;
                 }
                 Err(e) => return self.highlights_failed(id, &e),
@@ -384,8 +398,16 @@ impl Worker {
             SyncError::Status(404 | 405) | SyncError::Unreadable => self.highlights_unsupported(),
             // The login works for positions, so it isn't the login.
             SyncError::Unauthorized if self.answered => self.highlights_unsupported(),
-            _ => Next::Stop,
+            // Maybe only this book's (a 500, a 413): another goes first next time.
+            _ => {
+                self.highlights.failed.insert(id.to_owned());
+                Next::Stop
+            }
         }
+    }
+
+    fn quitting(&self) -> bool {
+        lock(&self.shared).quitting
     }
 
     fn highlights_unsupported(&mut self) -> Next {

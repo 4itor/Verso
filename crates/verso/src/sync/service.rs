@@ -2,7 +2,7 @@
 //! `sync-state.json` and `sync-clippings.json` (highlights: `clippings`,
 //! below this module) and the only place that talks to the server. The UI
 //! only sends [`Job`]s and drains [`Reply`]s; it never waits. Only exit
-//! waits, briefly ([`Service::wait_idle_for`]), so the page quitting
+//! waits, briefly ([`Service::quit`]), so the page quitting
 //! queued ([`Job::Queue`]) is saved for the next launch to send.
 //!
 //! - A push is queued in `pending` first (the newest position per book), then
@@ -274,6 +274,8 @@ struct Shared {
     /// The open's page on screen, with that open's generation, for *Sync
     /// now*.
     page: Option<(u64, Local)>,
+    /// Verso is quitting: sending highlights stops for the jobs behind it.
+    quitting: bool,
 }
 
 /// The handle in `Store`. Dropping it ends the thread after its job.
@@ -441,6 +443,13 @@ impl Service {
         if let Some(jobs) = lock(&self.jobs).as_ref() {
             let _ = jobs.send(Message::Retry);
         }
+    }
+
+    /// For exit: stops sending highlights after the request under way (what
+    /// is left stays due), then waits like [`Self::wait_idle_for`].
+    pub fn quit(&self, timeout: Duration) -> bool {
+        lock(&self.shared).quitting = true;
+        self.wait_idle_for(timeout)
     }
 
     /// Waits up to `timeout` until every job sent before has run; false

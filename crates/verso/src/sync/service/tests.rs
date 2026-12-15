@@ -1237,9 +1237,9 @@ fn opened_books_filters_real_store_entries() -> anyhow::Result<()> {
     assert_eq!(ids, ["epub-zero", "pdf-open", "cbz-open", "cbt-open"]);
     assert_eq!(got[0].local, Local { position: Position("/body/p[1]".into()), progress: 0, at: 100 });
     assert_eq!(got[1].path, dir.path().join("doc.pdf"), "first entry wins on duplicate ID");
-    // Highlights go for available books only, whatever their format here.
+    // Highlights go whatever the format here, and for unavailable books too.
     let library = (super::clippings::Hooks::new(&store).library)().expect("non-empty library");
-    assert!(library.contains_key("epub-zero") && library.contains_key("txt") && !library.contains_key("tombstone"));
+    assert!(library["epub-zero"].available && library.contains_key("txt") && !library["tombstone"].available);
     assert_eq!(library["pdf-open"].path, dir.path().join("doc.pdf"));
     assert_eq!(library["pdf-open"].annotation_id, "pdf-open", "an index without one uses the id");
     // With notes left out of progress, the whole text's percentage goes out.
