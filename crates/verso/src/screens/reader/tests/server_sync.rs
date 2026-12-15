@@ -288,6 +288,7 @@ fn annotated_reader(t: &Setup) -> Reader {
     settings.progress_sync = t.config.lock().unwrap().clone();
     let mut reader = Reader::new(
         Rect::new(0, 0, 600, 800),
+        300,
         Rc::new(worker),
         store,
         "a".into(),
