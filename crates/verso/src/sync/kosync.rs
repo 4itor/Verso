@@ -151,6 +151,11 @@ impl Server for Kosync {
         let answer =
             self.client.put_json(&url, &self.headers(), body.to_string().as_bytes(), MAX_REPLY).map_err(fetch_error)?;
         if !(200..300).contains(&answer.status) {
+            if answer.status == 403
+                && let Some(code) = refusal_code(&answer.body)
+            {
+                log::info!("sync: clippings: the server refused a batch of {} (code {code})", items.len());
+            }
             return Err(status_error(&answer));
         }
         let accepted = serde_json::from_slice::<Value>(&answer.body)
@@ -243,6 +248,12 @@ fn metadata(details: &Details) -> Option<Value> {
         .map(|(k, v)| (k.to_owned(), Value::String(v.clone())))
         .collect();
     (!object.is_empty()).then_some(Value::Object(object))
+}
+
+/// The server's own `code` in a 403's body. Only a number: the rest of the
+/// body is the server's to write, and this is logged.
+fn refusal_code(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?.get("code")?.as_u64()
 }
 
 fn status_error(answer: &Answer) -> SyncError {

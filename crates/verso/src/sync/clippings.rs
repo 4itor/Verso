@@ -212,7 +212,7 @@ pub struct Sent {
 /// (`due`, not scoped to a login), and whether the server takes clippings
 /// at all. A missing or broken file loads empty (a broken one set aside as
 /// `.bad`), as `sync-state.json` does; everything here can be rebuilt.
-/// Saved once per book sent, not per batch.
+/// Saved twice per book sent (before and after), not per batch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClippingsState {
@@ -222,6 +222,9 @@ pub struct ClippingsState {
     pub removed: BTreeMap<String, BTreeSet<String>>,
     /// Books whose highlights changed since their last send.
     pub due: BTreeSet<String>,
+    /// Books that left `due` because the server refused a batch (403): due
+    /// again when they change or at the next *Sync now*.
+    pub refused: BTreeSet<String>,
     /// The server has no usable clippings API.
     pub unsupported: bool,
     /// The switch-on backfill (marking every library book due) ran.
@@ -240,26 +243,45 @@ impl ClippingsState {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         crate::store::atomic(path, self)
     }
-    /// Scopes `sent`, `removed`, `unsupported` and `backfilled` to `login`,
-    /// clearing them when it changes and keeping `due`. Returns `true`
-    /// when anything scoped was cleared.
+    /// Scopes `sent`, `removed`, `refused`, `unsupported` and `backfilled`
+    /// to `login`, clearing them when it changes and keeping `due`. Returns
+    /// `true` when anything scoped was cleared; otherwise the new login is
+    /// saved with the next change.
     pub fn for_login(&mut self, login: &str) -> bool {
         if self.login == login {
             return false;
         }
         self.login = login.to_owned();
-        let cleared = !self.sent.is_empty() || !self.removed.is_empty() || self.unsupported || self.backfilled;
+        let cleared = !self.sent.is_empty()
+            || !self.removed.is_empty()
+            || !self.refused.is_empty()
+            || self.unsupported
+            || self.backfilled;
         self.sent.clear();
         self.removed.clear();
+        self.refused.clear();
         self.unsupported = false;
         self.backfilled = false;
         cleared
     }
-    /// The book's sent digests under `key` and `annotation_id`, starting
-    /// the book over (empty digests, no removals for the old ones) when
-    /// either differs from the recorded one.
-    pub fn sent_digests(&mut self, book: &str, key: &Key, annotation_id: &str) -> BTreeMap<String, String> {
-        self.scoped(book, key, annotation_id).digests.clone()
+    /// The book's sent digests under `key` and `annotation_id`; empty (so
+    /// the book starts over, with no removals for the old ones) when either
+    /// differs from the recorded one.
+    pub fn sent_digests(&self, book: &str, key: &Key, annotation_id: &str) -> BTreeMap<String, String> {
+        let sent = self.sent.get(book).filter(|sent| sent.key == *key && sent.annotation_id == annotation_id);
+        sent.map(|sent| sent.digests.clone()).unwrap_or_default()
+    }
+    /// Notes what is about to be sent, to save before the first request: the
+    /// server may take a batch whose answer never arrives. An upsert's
+    /// digest becomes empty, which matches no item, so it is sent again, or
+    /// removed if its highlight is gone by then. A removal's id counts as
+    /// used at once. Scoped like [`Self::sent_digests`].
+    pub fn record_sending(&mut self, book: &str, key: &Key, annotation_id: &str, diff: &Diff) {
+        let sent = self.scoped(book, key, annotation_id);
+        sent.digests.extend(diff.upserts.iter().map(|item| (item.id().to_owned(), String::new())));
+        if !diff.removals.is_empty() {
+            self.removed.entry(book.to_owned()).or_default().extend(diff.removals.iter().cloned());
+        }
     }
     /// Records a fully accepted batch for a book: upserts store their
     /// digest, removals drop theirs and join the book's `removed` set, so
@@ -295,4 +317,4 @@ impl ClippingsState {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

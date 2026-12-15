@@ -309,6 +309,7 @@ fn the_stopped_note_shows_while_either_direction_is_automatic() {
         last: Some((100, Err(crate::sync::SyncError::Network("dns error: very long transport detail".into())))),
         last_login: Some(login.login()),
         stopped: None,
+        ..Default::default()
     };
     let sync = Config { on: true, ..login };
     assert_eq!(

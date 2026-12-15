@@ -121,6 +121,7 @@ fn every_page_fits_every_screen() {
                     last: Some((0, Err(long_net.clone()))),
                     last_login: Some(login),
                     stopped: None,
+                    ..Default::default()
                 },
             ];
             for status in statuses {

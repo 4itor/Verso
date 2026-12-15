@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// A plain highlight starting at `start`.
-fn record(start: &str) -> Annotation {
+pub(crate) fn record(start: &str) -> Annotation {
     Annotation {
         version: 1,
         kind: Kind::Highlight,

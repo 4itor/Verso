@@ -234,7 +234,7 @@ fn clippings_put_the_batch_under_the_book_and_return_accepted() {
 fn clippings_statuses_map_and_a_2xx_without_accepted_is_unreadable() {
     let server = Server::answering(|r| match r.header("x-auth-user").unwrap_or_default() {
         "wrong" => Reply::Status(401),
-        "banned" => Reply::Status(403),
+        "banned" => json(403, r#"{"code":2003,"message":"Invalid request"}"#),
         "busy" => Reply::Answer(429, "Retry-After: 30\r\n".into(), Vec::new()),
         "missing" => Reply::Status(404),
         "garbled" => json(200, "<html>"),
@@ -256,6 +256,8 @@ fn clippings_statuses_map_and_a_2xx_without_accepted_is_unreadable() {
         assert_eq!(Kosync::new(&settings, "KINDLE").send_clippings(&Key("abc".into()), &items), want, "{user}");
     }
     assert!(server.paths().iter().all(|p| p == "/api/v1/clippings/abc"), "{:?}", server.paths());
+    assert_eq!(refusal_code(br#"{"code":2003,"message":"Invalid request"}"#), Some(2003));
+    assert_eq!(refusal_code(br#"{"code":"reader"}"#), None, "only a number is logged");
 }
 
 /// A server with no clippings override answers 404 from the trait default.
