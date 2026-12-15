@@ -283,6 +283,9 @@ pub struct Imported {
     /// Books whose highlights were written, of the books to write.
     pub highlights_written: usize,
     pub highlights_total: usize,
+    /// Library ids of the books whose highlights changed (records added or
+    /// restyled).
+    pub highlighted: Vec<String>,
     /// What stopped the rest. Running the import again finishes them.
     pub error: Option<anyhow::Error>,
 }
@@ -338,8 +341,10 @@ pub fn import(
     store.record_finished(&finishes);
     let books_ms = started.elapsed().as_millis();
     let annotations_started = Instant::now();
-    let (highlights_written, records_written, highlights_error) =
+    let (highlights_written, records_written, changed, highlights_error) =
         save_annotations(store, &scan.annotations, &mut |done, total| progress(ImportPhase::Highlights, done, total));
+    let changed: std::collections::HashSet<String> = changed.into_iter().collect();
+    let highlighted = index.books.iter().filter(|b| changed.contains(&b.annotation_id)).map(|b| b.id.clone()).collect();
     let annotations_ms = annotations_started.elapsed().as_millis();
     let error = error.or(highlights_error);
     if written > 0 {
@@ -360,7 +365,14 @@ pub fn import(
         error.is_some(),
         started.elapsed().as_millis()
     );
-    Imported { written, total: states.len(), highlights_written, highlights_total: scan.annotations.len(), error }
+    Imported {
+        written,
+        total: states.len(),
+        highlights_written,
+        highlights_total: scan.annotations.len(),
+        highlighted,
+        error,
+    }
 }
 
 /// Adds each book's new records to its collection, restyles earlier imports,
@@ -371,14 +383,15 @@ fn save_annotations(
     store: &Store,
     books: &[(String, annotations::import::Preview)],
     progress: &mut dyn FnMut(usize, usize),
-) -> (usize, usize, Option<anyhow::Error>) {
+) -> (usize, usize, Vec<String>, Option<anyhow::Error>) {
     let total = books.len();
     if total == 0 {
-        return (0, 0, None);
+        return (0, 0, Vec::new(), None);
     }
     progress(0, total);
     let mut written = 0;
     let mut records_written = 0;
+    let mut changed = Vec::new();
     for (book, found) in books {
         let result = Collection::load(store, book).and_then(|mut c| {
             let before = c.records.len();
@@ -401,14 +414,22 @@ fn save_annotations(
             Ok(added) => {
                 written += 1;
                 records_written += added;
+                if added > 0 {
+                    changed.push(book.clone());
+                }
                 progress(written, total);
             }
             Err(e) => {
-                return (written, records_written, Some(e.context(format!("saving highlights for book {book}"))));
+                return (
+                    written,
+                    records_written,
+                    changed,
+                    Some(e.context(format!("saving highlights for book {book}"))),
+                );
             }
         }
     }
-    (written, records_written, None)
+    (written, records_written, changed, None)
 }
 
 /// What a [`Job`] reports.
@@ -964,6 +985,11 @@ mod tests {
         let imported = import(&store, &found, &index, &mut |phase, done, total| reports.push((phase, done, total)));
         assert_eq!((imported.written, imported.highlights_written, imported.error.is_none()), (2, 2, true));
         assert_eq!(
+            imported.highlighted,
+            [index.books[0].id.as_str(), index.books[2].id.as_str()],
+            "only the books whose highlights changed"
+        );
+        assert_eq!(
             reports,
             vec![
                 (ImportPhase::Progress, 0, 2),
@@ -985,6 +1011,7 @@ mod tests {
         let imported2 =
             import(&store2, &found2, &index2, &mut |phase, done, total| only_highlights.push((phase, done, total)));
         assert_eq!((imported2.written, imported2.highlights_written), (0, 2));
+        assert_eq!(imported2.highlighted, [index2.books[0].id.as_str(), index2.books[1].id.as_str()]);
         assert_eq!(
             only_highlights,
             vec![(ImportPhase::Highlights, 0, 2), (ImportPhase::Highlights, 1, 2), (ImportPhase::Highlights, 2, 2),]

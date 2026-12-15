@@ -15,7 +15,9 @@
 //! for the pill (`sync_pill`). An offer dealt with is recorded as `sync_seen` through the
 //! position writer. The service also knows the open book, so *Sync now*
 //! from Settings checks it too. Turning sync on or off in Settings starts
-//! or forgets it for the open book. The reader's side: `start_sync`,
+//! or forgets it for the open book. A saved highlight change is told to
+//! the service (`Job::Annotated`), whatever the sync settings. The
+//! reader's side: `start_sync`,
 //! `sync_config_changed`, `sync_presented`,
 //! `queue_sync`, `sync_closed`, `sync_on_wake`, `receive_sync`, `sync_later`,
 //! `record_sync_seen`.
@@ -149,6 +151,22 @@ impl Reader {
         }
         self.sync.sent = Some(page.position.clone());
         self.store.sync().send(Job::Queue { book: book.clone(), local: local(page) });
+    }
+
+    /// Tells sync once highlights are saved, whatever the sync settings
+    /// (`sync.book` is `None` while Off).
+    pub(super) fn sync_annotated(&mut self) {
+        if std::mem::take(&mut self.annotations.saved) {
+            self.store.sync().send(Job::Annotated { book: self.id.clone() });
+        }
+    }
+
+    /// Sleep: sends the page if it moved, else what is still waiting
+    /// (positions and highlights).
+    pub(super) fn sync_sleep(&mut self) {
+        if !self.queue_sync(Trigger::Sleep) && self.sync.book.is_some() {
+            self.store.sync().send(Job::Flush { trigger: Trigger::Sleep, battery: self.bars.battery });
+        }
     }
 
     /// Close, sleep and reading: queues the page shown when it moved; returns

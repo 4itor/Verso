@@ -277,3 +277,122 @@ fn close_on_same_page_flushes_after_an_offline_reading_push() {
     assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub page-1", "GET a.epub"]);
     assert!(t.state().pending.is_empty());
 }
+
+/// A reader for the setup's book with its annotations service running, sync
+/// Off: edits save to the setup's folder through the real worker.
+fn annotated_reader(t: &Setup) -> Reader {
+    let (worker, _commands) = Worker::recording_stub();
+    let store = Store::at(t.data.clone()).with_sync(t.service.clone());
+    let mut settings = with_bars(false, false);
+    settings.progress_sync = t.config.lock().unwrap().clone();
+    let mut reader = Reader::new(
+        Rect::new(0, 0, 600, 800),
+        Rc::new(worker),
+        store,
+        "a".into(),
+        1,
+        settings,
+        vec![],
+        Position::default(),
+    );
+    let mut book = crate::library::selection_tests::book(1);
+    book.id = "a".into();
+    book.annotation_id = "ann-a".into();
+    book.path = t.book.path.clone();
+    reader.annotations(book, &BookState::default());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reader.annotations.ready {
+        assert!(Instant::now() < deadline, "the annotations didn't load");
+        test_cx(&Theme::for_dpi(150), |cx| reader.on_background(cx));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    reader
+}
+
+fn a_highlight() -> crate::annotations::Annotation {
+    crate::annotations::Annotation {
+        version: 1,
+        kind: crate::annotations::Kind::Highlight,
+        style: crate::annotations::Style::Highlight,
+        color: crate::annotations::Color::Yellow,
+        id: "h1".into(),
+        book: "ann-a".into(),
+        fingerprint: String::new(),
+        range: crate::document::TextRange {
+            start: Position("/body/DocFragment[1]/p[1]/text().0".into()),
+            end: Position("/body/DocFragment[1]/p[1]/text().5".into()),
+        },
+        quotation: "A quote".into(),
+        created: "2026-11-15 03:08:00 UTC".into(),
+        chapter: "Chapter".into(),
+        note: None,
+        provenance: None,
+    }
+}
+
+fn due_books(t: &Setup) -> Vec<String> {
+    crate::sync::clippings::ClippingsState::load(&crate::sync::clippings::ClippingsState::path(&t.data))
+        .unwrap()
+        .due
+        .into_iter()
+        .collect()
+}
+
+/// A saved highlight edit marks its book due with sync Off and no network.
+#[test]
+fn a_saved_edit_marks_its_book_due_with_sync_off() {
+    let t = setup_with(None, Box::new(|_, _, _| Ok(None)));
+    let mut reader = annotated_reader(&t);
+    reader.annotations.add(a_highlight()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reader.annotations.pending {
+        assert!(Instant::now() < deadline, "the save didn't finish");
+        test_cx(&Theme::for_dpi(150), |cx| reader.on_background(cx));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    t.service.wait_idle();
+    assert_eq!(due_books(&t), ["a"]);
+    assert!(t.fake.requests().is_empty(), "marking due needs no network");
+}
+
+/// Stopping before a save's reply is read still marks the book due, after the
+/// flush in save_all saved it.
+#[test]
+fn close_sleep_and_quit_mark_a_book_whose_save_was_never_read() {
+    type Stop = fn(&mut Reader);
+    let stops: [(&str, Stop); 3] =
+        [("close", |r| r.close().unwrap()), ("sleep", |r| r.on_sleep()), ("quit", |r| r.on_quit().unwrap())];
+    for (name, stop) in stops {
+        let t = setup_with(None, Box::new(|_, _, _| Ok(None)));
+        let mut reader = annotated_reader(&t);
+        reader.annotations.add(a_highlight()).unwrap();
+        stop(&mut reader);
+        t.service.wait_idle();
+        assert_eq!(due_books(&t), ["a"], "{name}");
+    }
+}
+
+/// Sleep on the page last sent flushes what a reading push left pending
+/// instead of pushing the page again.
+#[test]
+fn sleep_on_an_unmoved_page_flushes() {
+    let reach: Box<Reach> = Box::new(|trigger, _, _| if trigger == Trigger::Reading { Err(Offline) } else { Ok(None) });
+    let t = setup_with(Some(Direction::Automatic), reach);
+    {
+        let mut cfg = t.config.lock().unwrap();
+        cfg.check = Direction::Manual;
+        cfg.send_every = 1;
+    }
+    let mut reader = sync_reader(&t, 1);
+    let start = Instant::now();
+    reader.shown = Some(test_page(1, 0));
+    reader.sync_presented(start);
+    reader.shown = Some(test_page(1, 1));
+    reader.sync_presented(start + Duration::from_secs(60));
+    t.service.wait_idle();
+    assert!(t.state().pending.contains_key("a"), "the reading push stayed offline");
+    reader.on_sleep();
+    t.service.wait_idle();
+    assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub page-1", "GET a.epub"]);
+    assert!(t.state().pending.is_empty(), "sleep's flush sent it");
+}

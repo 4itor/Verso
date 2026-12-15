@@ -1559,6 +1559,10 @@ sync-server-kw-test = check, login
 sync-send-details = Send book details
 sync-send-details-note = Sends each book's title, author, language and file name with its position, so the server can name it.
 sync-server-kw-details = sync, metadata, title, author, file name
+sync-send-highlights = Send highlights
+sync-send-highlights-note = Sends your highlights and their notes to the server. Nothing comes back, and the server may pass them on to services connected there.
+sync-send-highlights-unsupported = The server doesn't take highlights.
+sync-server-kw-highlights = sync, highlights, notes, clippings
 sync-opt-minutes =
     { $count ->
         [one] { $count } min

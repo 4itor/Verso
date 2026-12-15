@@ -121,6 +121,12 @@ impl Reader {
         self.leave_layout();
         let settings = self.flush_text_settings();
         let annotations = self.annotations.flush();
+        // Here, so sync reads the saved records, and before the caller's
+        // send for sleep or close.
+        if annotations.is_ok() && std::mem::take(&mut self.annotations.changed) {
+            self.annotations.saved = true;
+            self.sync_annotated();
+        }
         self.stop_reading();
         let position = self.flush_position();
         self.save_seed();

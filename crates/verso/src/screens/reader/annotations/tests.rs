@@ -100,6 +100,22 @@ fn import_errors_stay_separate_and_a_flushed_retry_clears_only_the_save_error() 
     assert!(state.importing, "queued import state survives the save acknowledgement");
     assert!(sent.is_empty());
 }
+#[test]
+fn a_failed_save_does_not_mark_sync_but_a_saved_one_does() {
+    let mut state = State { ready: true, ..Default::default() };
+    let mut sent = vec![];
+    let mut send = |c: Command| sent.push(c);
+    state.save();
+    state.apply(worker::Reply::Saved(Err("disk full".into())), 1, &mut send);
+    assert!(!state.saved, "a failed save tells sync nothing");
+    // Two saves in a row: the second's reply counts too.
+    state.save();
+    state.save();
+    for _ in 0..2 {
+        state.apply(worker::Reply::Saved(Ok(())), 1, &mut send);
+        assert!(std::mem::take(&mut state.saved), "a saved edit tells sync");
+    }
+}
 /// A loaded, resolved state: highlights "h0", "h1" on pages 2 and 6, and
 /// bookmarks "b0" (p. 4) and "b1", "b2" (both p. 6 after a size change).
 fn with_bookmarks() -> State {
