@@ -122,6 +122,35 @@ pub struct RelayoutState {
     pub book_generation: u64,
 }
 
+impl RelayoutState {
+    /// For the log: ids and flags only. `Debug` would print the next book's
+    /// title, authors and series, and a settings search's text, which the
+    /// problem report's path redaction can't catch.
+    pub fn summary(&self) -> String {
+        let settings: Vec<String> = self
+            .settings
+            .iter()
+            .map(|s| match s {
+                settings::SettingsScreen::List => "List".to_owned(),
+                settings::SettingsScreen::Page(page) => format!("{page:?}"),
+                settings::SettingsScreen::Catalog(_) => "Catalog".to_owned(),
+                settings::SettingsScreen::CatalogPreset(_) => "CatalogPreset".to_owned(),
+                settings::SettingsScreen::Search(_) => "Search".to_owned(),
+            })
+            .collect();
+        format!(
+            "book {}, next {}, library {}, settings [{}], stats {}, setup {}, generation {}",
+            self.open_book.as_deref().unwrap_or("-"),
+            self.next_book.as_ref().map_or("-", |b| b.id.as_str()),
+            self.library_open,
+            settings.join(", "),
+            self.in_stats.is_some(),
+            self.setup.is_some(),
+            self.book_generation,
+        )
+    }
+}
+
 /// The open book shown in the Top Drawer's header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopDrawerBook {
@@ -396,5 +425,34 @@ impl EventCx<'_> {
     /// The display decides whether it can.
     pub fn swipe(&mut self, dir: TurnDirection) {
         *self.swipe = Some(dir);
+    }
+}
+
+#[cfg(test)]
+mod relayout_state_tests {
+    use super::*;
+
+    /// The log line carries no book metadata or typed text: problem reports
+    /// redact paths only.
+    #[test]
+    fn summary_holds_ids_not_titles_or_typed_text() {
+        let mut next = crate::library::selection_tests::book(7);
+        next.metadata.authors = "Some Author".into();
+        next.metadata.series = "Some Series".into();
+        let state = RelayoutState {
+            open_book: Some("abc".into()),
+            next_book: Some(next),
+            settings: vec![settings::SettingsScreen::List, settings::SettingsScreen::Search("private words".into())],
+            book_generation: 2,
+            ..Default::default()
+        };
+        let line = state.summary();
+        assert_eq!(
+            line,
+            "book abc, next 7, library false, settings [List, Search], stats false, setup false, generation 2"
+        );
+        for leak in ["Title 7", "Some Author", "Some Series", "private words", "/books/"] {
+            assert!(!line.contains(leak), "{leak} in {line}");
+        }
     }
 }

@@ -667,7 +667,7 @@ fn run() -> Result<i32> {
         if let Some((orientation, state)) = app.prepare_orientation() {
             platform.set_orientation(orientation)?;
             let info = platform.info().clone();
-            log::info!("screen turned: {}x{}, {orientation:?}, {state:?}", info.width, info.height);
+            log::info!("screen turned: {}x{}, {orientation:?}, {}", info.width, info.height, state.summary());
             gestures.reset();
             store.set_orientation_shown(orientation);
             let name = opts.screen.as_deref();
@@ -677,7 +677,7 @@ fn run() -> Result<i32> {
             continue;
         }
         if let Some(state) = app.prepare_rebuild() {
-            log::info!("interface font or language changed: {state:?}");
+            log::info!("interface font or language changed: {}", state.summary());
             gestures.reset();
             let name = opts.screen.as_deref();
             app.rebuild(|theme, rect, kept| {

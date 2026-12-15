@@ -56,6 +56,9 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.crc32fast]
 opt-level = 3
+# SHA-256 for book fingerprints, cover keys and download checks.
+[profile.release.package.sha2]
+opt-level = 3
 [profile.release.package.cosmic-text]
 opt-level = 3
 [profile.release.package.swash]

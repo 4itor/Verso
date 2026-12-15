@@ -1446,7 +1446,6 @@ wifi-note-on-ssh = Включен. Изключването на Wi-Fi спир�
 wifi-note-on-saved = Включен. Използва мрежите, запазени в настройките на { $device }.
 wifi-note-off = Изключен. Включете, за да използвате запазена Wi-Fi мрежа.
 wifi-note-unknown = Състоянието на Wi-Fi не може да се прочете. Отворете Настройки отново, за да опитате пак.
-wifi-auto-note-available = Включва Wi-Fi, когато нещо го изисква, и го изключва 3 минути по-късно.
 wifi-auto-note-later = Започва при следващото отваряне на Verso.
 wifi-auto-label = Автоматичен Wi-Fi
 wifi-transfer = Wi-Fi пренос

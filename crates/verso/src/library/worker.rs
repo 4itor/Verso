@@ -82,7 +82,8 @@ struct Background {
     /// Each cover key is repaired at most once per session; repeated failures
     /// keep the title cover instead of looping.
     attempted: HashSet<String>,
-    startup: Instant,
+    /// When the thread started, until the first finished identity work logs it.
+    startup: Option<Instant>,
     revision: u64,
     /// Whether any index went to the UI yet.
     published: bool,
@@ -99,6 +100,9 @@ struct Background {
     /// A sleep pictures pass is due (asked for, or interrupted), run once
     /// cover work isn't paused, without a scan.
     sleep_needed: bool,
+    /// The startup pass returned before its identity step finished; the idle
+    /// cover branches owe `finish_identities` once it has.
+    identities_owed: bool,
     /// Shard listing built by the startup `covers::sweep`, reused once by the
     /// first cover pass so the shard folders aren't walked twice.
     startup_listing: Option<covers::Listing>,
@@ -205,7 +209,7 @@ impl Worker {
                     last_errors: Vec::new(),
                     missing: Vec::new(),
                     attempted: HashSet::new(),
-                    startup,
+                    startup: Some(startup),
                     revision: 0,
                     published: false,
                     collections: None,
@@ -213,6 +217,7 @@ impl Worker {
                     roots_changed: false,
                     sleep: sleep::Sleep::default(),
                     sleep_needed: false,
+                    identities_owed: false,
                     startup_listing: None,
                 }
                 .run()

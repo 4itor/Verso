@@ -749,3 +749,48 @@ fn home_notice_for_an_update_from_a_file_reads_differently() -> anyhow::Result<(
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn home_book_opens_from_its_summary_without_library_json() -> anyhow::Result<()> {
+    let (store, root) = collection_fixture("home-summary-open")?;
+    let mut index = store.library();
+    let id = index.books[0].id.clone();
+    let b = &mut index.books[0];
+    (b.metadata.language, b.metadata.series, b.metadata.series_index) = ("ru".into(), "Mistborn".into(), "1".into());
+    b.fingerprint = "f".repeat(64);
+    store.save_library(&index)?;
+    let state = BookState { position: crate::document::Position("exact".into()), last_opened: 9, ..Default::default() };
+    store.save_book(&id, &state)?;
+    store.rebuild_home_summary(&index)?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let open = |store: &Store| {
+        let (worker, commands) = Worker::recording_stub();
+        let mut books = Books::with_library(&t, screen, Rc::new(worker), store.clone(), Some(LibraryWorker::stub()));
+        assert!(books.is_home() && !books.browsing_ready);
+        with_cx(&t, screen, |cx| books.open(id.clone(), cx));
+        assert!(books.reader.is_some());
+        let language = commands.try_iter().find_map(|c| match c {
+            Command::Open { language, .. } => Some(language),
+            _ => None,
+        });
+        (books, language)
+    };
+    // Opening a Home book doesn't read library.json: it would say "de".
+    let mut other = index.clone();
+    other.books[0].metadata.language = "de".into();
+    store.save_library(&other)?;
+    let (books, language) = open(&store);
+    assert_eq!(language.as_deref(), Some("ru"));
+    drop(books);
+    // Details on Home before any snapshot reads the full record.
+    store.save_library(&index)?;
+    let mut books =
+        Books::with_library(&t, screen, Rc::new(Worker::stub()), store.clone(), Some(LibraryWorker::stub()));
+    with_cx(&t, screen, |cx| books.book_menu_chosen(id.clone(), BookAction::Details, cx));
+    assert!(!books.browsing_ready);
+    assert!(books.details().unwrap().content.contains("Mistborn"));
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
