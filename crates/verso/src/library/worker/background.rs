@@ -413,6 +413,8 @@ impl Background {
     /// statistics. `started` is when the identity step began and how long the
     /// channel had waited then.
     fn finish_identities(&mut self, mut errors: Vec<String>, started: (Instant, Duration), fingerprinted: usize) {
+        // A later full pass settles what an interrupted one owed.
+        self.identities_owed = false;
         let took = working_time(started.0, self.channel.waited.get() - started.1);
         log::info!("library identities: {fingerprinted} fingerprinted in {took}");
         self.save(&mut errors, "library");
