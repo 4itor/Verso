@@ -1533,6 +1533,7 @@ sync-kw-check = sync, automatic, manual, pull
 sync-kw-send = sync, automatic, manual, push
 sync-kw-actions = check, send
 sync-http-warning = This server isn’t encrypted: your login and positions can be read on the network.
+sync-http-warning-highlights = This server isn’t encrypted: your login, positions and highlights can be read on the network.
 sync-koreader-note = KOReader’s public server. Create the account in KOReader first.
 sync-crosspoint-library-note = Create an account in the CrossPoint Sync app or on its website first. The app hides books without a title or file name by default.
 sync-server-login-missing = { $server } · login not set

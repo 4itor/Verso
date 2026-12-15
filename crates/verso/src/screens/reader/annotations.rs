@@ -70,8 +70,10 @@ pub(super) struct State {
     pub load_error: Option<String>,
     /// The latest save failed and its snapshot is waiting for a retry.
     pub save_error: Option<String>,
-    /// Something was saved since the last close, sleep or quit, which tell
-    /// sync again: the replies to the last saves may not have been read.
+    /// Saves whose reply wasn't read yet.
+    pub unread_saves: usize,
+    /// An edit sync wasn't told about, its reply unread or its save failed:
+    /// close, sleep and quit tell it once their flush has saved it.
     pub changed: bool,
     /// A save's success was read: the reader tells sync (`Job::Annotated`).
     pub saved: bool,

@@ -26,8 +26,8 @@ use super::super::{Env, PageId, save};
 use super::{Asking, PRESETS, index, preset_name, preset_names};
 
 /// Under an `http://` address.
-pub(in crate::screens::settings) fn http_warning(l10n: L10n) -> std::borrow::Cow<'static, str> {
-    l10n.t("sync-http-warning")
+pub(in crate::screens::settings) fn http_warning(l10n: L10n, highlights: bool) -> std::borrow::Cow<'static, str> {
+    l10n.t(if highlights { "sync-http-warning-highlights" } else { "sync-http-warning" })
 }
 
 /// The Server row's value: the server's name, and whether its login is
@@ -214,7 +214,7 @@ impl Page for SyncServerPage {
                     .keywords(l10n.keywords("sync-server-kw-address")),
             );
             if is_plain_http(sync.address.trim()) {
-                rows.push(Row::text("http_warning", http_warning(l10n)));
+                rows.push(Row::text("http_warning", http_warning(l10n, sync.send_highlights())));
             }
         }
         rows.push(Row::custom("login", l10n.t("sync-login")).keywords(l10n.keywords("sync-server-kw-login")));

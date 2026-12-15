@@ -209,7 +209,7 @@ pub(super) struct Rest {
     books: VecDeque<String>,
     /// `Worker::answered` in its job.
     answered: bool,
-    /// `Shared::sleeps` when it started.
+    /// `Shared::sleeps` when it was asked for.
     sleeps: u64,
     /// Keeps Wi-Fi on until the rest is sent or dropped.
     _hold: Option<Hold>,
@@ -342,7 +342,7 @@ impl Worker {
 
     /// *Sync now*'s last step: like [`Self::send_highlights`], but every due
     /// book, making way for other jobs. `sleeps` is `Shared::sleeps` when
-    /// the job started.
+    /// it was asked for.
     pub(super) fn sync_now_highlights(&mut self, config: &Config, open: Option<&str>, sleeps: u64, hold: Option<Hold>) {
         self.backfill_highlights(config);
         self.rest = Some(Rest {

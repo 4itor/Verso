@@ -636,6 +636,33 @@ fn the_backfill_runs_once_per_login_and_switch_on_but_not_at_sleep() {
     assert_eq!(clips(), ["CLIP a.epub +1 -0"]);
 }
 
+/// The tap can wait behind a send: a sleep meanwhile ends its highlights
+/// before they start, so they don't hold Wi-Fi through it.
+#[test]
+fn a_sync_now_asked_before_a_sleep_sends_no_highlights_after_it() {
+    let t = sending();
+    t.add("b", "b.epub");
+    t.push_book("b", "b.epub");
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.service.wait_idle();
+    t.new_requests();
+    let service = t.service.clone();
+    let asked = Mutex::new(false);
+    *lock(&t.fake.highlights.on_batch) = Some(Arc::new(move || {
+        if !std::mem::replace(&mut *lock(&asked), true) {
+            service.send(Job::Annotated { book: "b".into() });
+            service.ask(Asker::Drawer, Ask::SyncNow);
+            service.sleeping();
+        }
+    }));
+    t.flush(Trigger::Close);
+    t.service.wait_idle();
+    *lock(&t.fake.highlights.on_batch) = None;
+    assert!(!t.new_requests().iter().any(|r| r.starts_with("CLIP b")));
+    assert_eq!(t.due(), ["b"]);
+}
+
 /// Sleep's bound covers loading too, checked before each book and request.
 #[test]
 fn sleep_stops_at_its_deadline() {

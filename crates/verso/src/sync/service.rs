@@ -142,7 +142,9 @@ pub enum Job {
     Queue { book: Book, local: Local },
     /// Queues `page`, the open book's page on screen, sends what is pending, then asks for the
     /// open book's record, in Manual too. `id` comes back with the answer.
-    SyncNow { id: u64, open: Option<(Book, u64)>, page: Option<Local> },
+    /// `sleeps`: `Shared::sleeps` when it was asked; a sleep since then, even
+    /// before the job starts, ends its highlights.
+    SyncNow { id: u64, open: Option<(Book, u64)>, page: Option<Local>, sleeps: u64 },
     /// *Test connection*: checks the address and login (Manual too). A
     /// server that didn't take highlights is tried again after it.
     Check { id: u64 },
@@ -360,7 +362,7 @@ impl Service {
     /// Sends *Sync now* (with the reader's open book and its unsent page) or *Test connection*
     /// for `asker`; returns the id its answer comes back with.
     pub fn ask(&self, asker: Asker, ask: Ask) -> u64 {
-        let (id, open, page) = {
+        let (id, open, page, sleeps) = {
             let mut shared = lock(&self.shared);
             shared.next_id += 1;
             let id = shared.next_id;
@@ -370,10 +372,10 @@ impl Service {
                 Ask::SyncNow => shared.page.clone().filter(|(g, _)| open.as_ref().is_some_and(|(_, o)| o == g)),
                 Ask::Check => None,
             };
-            (id, open, page.map(|(_, local)| local))
+            (id, open, page.map(|(_, local)| local), shared.sleeps)
         };
         let sent = match ask {
-            Ask::SyncNow => self.send(Job::SyncNow { id, open, page }),
+            Ask::SyncNow => self.send(Job::SyncNow { id, open, page, sleeps }),
             Ask::Check => self.send(Job::Check { id }),
         };
         if !sent {
@@ -925,12 +927,11 @@ impl Worker {
                 }
                 self.deadline = None;
             }
-            Job::SyncNow { id, open, page } => {
+            Job::SyncNow { id, open, page, sleeps } => {
                 // Queued first, so it waits in `pending` when offline.
                 if let (Some((book, _)), Some(local)) = (&open, page) {
                     self.queue(&config, book, local);
                 }
-                let sleeps = lock(&self.shared).sleeps;
                 let hold = (self.hooks.reach)(Trigger::SyncNow, None, config.wifi);
                 // This one sends what an earlier one left. Its hold goes
                 // after the new one is taken, so Wi-Fi stays on.
