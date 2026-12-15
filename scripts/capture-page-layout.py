@@ -93,6 +93,12 @@ def main():
         for name, page_layout in LAYOUTS.items():
             scenes['layout-' + name] = (page_layout, layout)
             scenes['reader-' + name] = (page_layout, opened)
+        if orientation == 'landscape':
+            # Two pages in landscape: the reading page and the Layout editor
+            # with the switch on. Portrait is unchanged, so no portrait scenes.
+            two_pages = {'two_pages': True}
+            scenes['layout-two-pages'] = (two_pages, layout)
+            scenes['reader-two-pages'] = (two_pages, opened)
         for name, (page_layout, steps) in scenes.items():
             if only and not any(o in f'{orientation}-{name}' for o in only):
                 continue

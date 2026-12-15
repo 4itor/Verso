@@ -635,9 +635,10 @@ mod tests {
         assert!(names("size").contains(&"Text"));
         assert_eq!(names("text files")[0], "Text files");
         assert!(names("txt").contains(&"Text files"));
-        for query in ["margins", "page layout", "header", "footer", "progress line"] {
+        for query in ["margins", "page layout", "header", "footer", "progress line", "two pages"] {
             assert_eq!(names(query)[0], "Page layout", "{query}");
         }
+        assert!(names("landscape").contains(&"Page layout"));
         assert!(names("bars").contains(&"Page layout"));
         assert_eq!(names("stardict"), ["Dictionaries"]);
         assert_eq!(names("ghosting")[0], "Full refresh");

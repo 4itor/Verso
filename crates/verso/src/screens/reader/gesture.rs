@@ -767,7 +767,9 @@ impl Reader {
         } else {
             LayoutView::new(t, self.screen, layout, typography, l10n)
         };
-        self.overlay = Overlay::Layout(Box::new(view.with_rtl(self.is_rtl())));
+        // The progress line follows flip-page-turns; the sketch's two-page
+        // decision follows the book's own direction.
+        self.overlay = Overlay::Layout(Box::new(view.with_rtl(self.is_rtl()).with_book_rtl(self.book_rtl())));
     }
     /// True while a book is opening within the brief grace period before
     /// showing `"Opening book…"`, leaving the previous screen intact so cached

@@ -635,3 +635,53 @@ pub(super) fn alignment_checks(engine: &CreEngine, layout: &Layout) {
     drop(doc);
     let _ = std::fs::remove_file(&path);
 }
+/// The Layout editor's gutter (PageLayout::two_page_gutter) against what
+/// crengine actually lays out: in two-page landscape, selection rectangles
+/// of a whole screen's text show the left column starting at the side margin
+/// and the right column starting exactly half the gutter right of the
+/// screen's middle (crengine splits the screen symmetrically between the
+/// pages), for a small margin (where 0.8 em wins) and a large one (where
+/// the side margin wins). Line starts sit exactly on a column edge, unlike
+/// line ends (glyph bearings, hanging punctuation). The font is 40 px at
+/// 300 dpi so 0.8 em is even: crengine splits its middle margin with
+/// truncating division, which can put the true gap a pixel either side of
+/// the formula on odd splits.
+pub(super) fn two_page_gutter_checks(engine: &CreEngine, layout: &Layout) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader.epub");
+    let landscape = Layout { width: 1200, height: 800, ..layout.clone() };
+    let typography = Typography { size_pt: 9.6, ..Typography::default() };
+    let font_px = typography.font_px(300.0);
+    assert_eq!(font_px, 40);
+    for sides in [2, 20] {
+        let mut page = PageLayout { two_pages: true, ..PageLayout::default() };
+        page.margins.sides = sides;
+        let side = page.geometry(1200, 800, 300.0).side;
+        let mut doc = engine.open(&path, &landscape, Some((&typography, &page))).unwrap();
+        assert!(doc.two_pages(), "{sides} mm side margins: two pages in landscape");
+        let mut measured = None;
+        for s in 0..doc.page_count() {
+            doc.go_to_page(s);
+            let start = doc.position().unwrap();
+            doc.go_to_page(s + 1);
+            let end = doc.position().unwrap();
+            let sel =
+                doc.select(s, &SelectionQuery::Range(TextRange { start, end })).unwrap().expect("screen text selects");
+            let mid = 600;
+            let left: Vec<_> = sel.rects.iter().filter(|r| r.right() <= mid).collect();
+            let right: Vec<_> = sel.rects.iter().filter(|r| r.x >= mid).collect();
+            if left.len() < 8 || right.len() < 8 {
+                continue;
+            }
+            let left_start = left.iter().map(|r| r.x).min().unwrap();
+            let right_start = right.iter().map(|r| r.x).min().unwrap();
+            assert_eq!(left_start, side, "{sides} mm: the left column at the side margin");
+            measured = Some(2 * (right_start - mid));
+            break;
+        }
+        assert_eq!(
+            measured,
+            Some(PageLayout::two_page_gutter(side, font_px)),
+            "{sides} mm side margins ({side} px): crengine's gutter"
+        );
+    }
+}

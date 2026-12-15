@@ -87,9 +87,13 @@ impl Reader {
     }
     pub(super) fn sync_overlay_rtl(&mut self) {
         let rtl = self.is_rtl();
+        let book_rtl = self.book_rtl();
         match &mut self.overlay {
             Overlay::Menu(menu) => menu.set_rtl(rtl),
-            Overlay::Layout(view) => view.set_rtl(rtl),
+            Overlay::Layout(view) => {
+                view.set_rtl(rtl);
+                view.set_book_rtl(book_rtl);
+            }
             _ => {}
         }
     }

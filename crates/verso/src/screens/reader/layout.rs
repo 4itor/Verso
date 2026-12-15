@@ -1,6 +1,7 @@
 //! The Page layout screen: a sketch of the page with the bars' real values,
 //! and compact controls for the bars (2-up), progress line (`Chapter marks`
-//! beside the heading), and 3-column margins with `Reset`. It edits a copy of
+//! beside the heading), and 3-column margins with `Reset` and the
+//! `Two pages in landscape` switch in their header. It edits a copy of
 //! the layout; the reader applies it when the screen closes, so the book is
 //! laid out at most once per visit.
 //!
@@ -40,6 +41,10 @@ const SKETCH_SPARE_MM: f32 = 2.0;
 const SKETCH_GAP_MM: f32 = 5.0;
 /// Margin cell width from which steppers show `" mm"` instead of `(MM)` in the header.
 const MARGIN_UNIT_MIN_MM: f32 = 35.0;
+/// Width reserved for the `MARGINS` heading in its header row, beside the
+/// two-pages switch: enough for `MARGINS (MM)`.
+const MARGINS_HEADING_MM: f32 = 21.0;
+const RESET_W_MM: f32 = 14.5;
 
 /// Bar values for the editor when no book is open.
 pub(crate) fn sample_toc() -> Vec<TocEntry> {
@@ -101,12 +106,18 @@ pub(crate) struct LayoutView {
     frame: Rect,
     /// Distance between text lines on the page, in pixels.
     line_pitch: f32,
+    /// The font size in pixels, for the two-page decision the sketch shows.
+    font_px: i32,
     justify: bool,
     /// True when opened from a PDF or comic: hides the Margins section and
     /// sketches fixed-page bar geometry.
     pub(super) fixed_page: bool,
     /// True when the open book's reading direction is right-to-left.
     rtl: bool,
+    /// The open book's own direction (`Reader::book_rtl`), whatever the
+    /// flip-page-turns setting (`rtl`) says: it bars two pages in the sketch.
+    /// False with no book open (Settings, setup).
+    book_rtl: bool,
     /// None when embedded.
     top_bar: Option<TopBar>,
     /// The sketch: the top and bottom of the page, `half` tall each, with
@@ -142,6 +153,15 @@ pub(crate) struct LayoutView {
     show_unit: bool,
     /// Empty when embedded.
     margins: Vec<Stepper>,
+    /// The `Two pages in landscape` switch in the margins header: shown
+    /// exactly when the margins are (full-screen text pages only, not
+    /// embedded, not fixed pages). Its label sits beside it, like
+    /// `Chapter marks`.
+    show_two_pages: bool,
+    two_label: Rect,
+    two_hit: Rect,
+    two_toggle: Toggle,
+    two_press: Press,
     press: Press,
     pressed: Option<(usize, usize)>,
     picker: Option<Picker>,
@@ -190,6 +210,18 @@ impl LayoutView {
 
     pub fn set_rtl(&mut self, rtl: bool) {
         self.rtl = rtl;
+    }
+
+    /// The book's own direction, for the sketch's two-page decision. This is
+    /// not `with_rtl`: that is the flip-page-turns setting, which must not
+    /// change how many pages the sketch (or the engine) shows.
+    pub fn with_book_rtl(mut self, rtl: bool) -> Self {
+        self.book_rtl = rtl;
+        self
+    }
+
+    pub fn set_book_rtl(&mut self, rtl: bool) {
+        self.book_rtl = rtl;
     }
 
     /// The editor inside `frame` (already clear of the screen's margins),
@@ -301,33 +333,52 @@ impl LayoutView {
         let marks_hit_w = t.mm(30.0).min((prog_col.w - t.mm(23.5)).max(t.target));
         let marks_hit = Rect::new(prog_col.right() - marks_hit_w, progress_rect.y - t.target, marks_hit_w, t.target);
 
-        let (margins_hdr, reset_pill, reset_hit, margin_labels, show_unit, margins) = if show_margins {
-            let mhdr = Rect::new(controls.x, next_y, controls.w, margins_hdr_h);
-            let reset_w = t.mm(14.5);
-            let rpill = Rect::new(mhdr.right() - reset_w, mhdr.y, reset_w, mhdr.h);
-            let rhit = rpill.at_least(t.target, t.target);
-            let gap3 = t.mm(if inner_w < t.mm(85.0) { 2.0 } else { 3.0 });
-            let lbl_y = mhdr.bottom() + margins_hdr_gap;
-            let stp_y = lbl_y + margin_lbl_h + margin_lbl_gap;
-            let mcols = Rect::new(controls.x, stp_y, controls.w, ctl_h).columns(3, gap3);
-            let cell_w = mcols[0].w;
-            let show_unit = cell_w >= t.mm(MARGIN_UNIT_MIN_MM);
-            let min_mid = t.mm(if show_unit { 12.0 } else { 7.0 });
-            let side_w = t.mm(10.0).min((cell_w - min_mid) / 2).max(t.target);
-            let labels = mcols.iter().map(|c| Rect::new(c.x, lbl_y, c.w, margin_lbl_h)).collect();
-            let steppers = mcols
-                .into_iter()
-                .map(|r| {
-                    let label = |text: &str| SideLabel { text: text.into(), style: t.heading };
-                    let mut stepper = Stepper::new(label("−"), label("+"), "");
-                    stepper.place(r, side_w);
-                    stepper
-                })
-                .collect();
-            (Some(mhdr), rpill, rhit, labels, show_unit, steppers)
-        } else {
-            (None, Rect::default(), Rect::default(), Vec::new(), false, Vec::new())
-        };
+        let (margins_hdr, reset_pill, reset_hit, margin_labels, show_unit, margins, two_label, two_hit, two_toggle) =
+            if show_margins {
+                let mhdr = Rect::new(controls.x, next_y, controls.w, margins_hdr_h);
+                let reset_w = t.mm(RESET_W_MM);
+                let rpill = Rect::new(mhdr.right() - reset_w, mhdr.y, reset_w, mhdr.h);
+                let rhit = rpill.at_least(t.target, t.target);
+                // The two-pages switch, between the heading and Reset.
+                let seg_x = mhdr.x + t.mm(MARGINS_HEADING_MM) + t.mm(2.0);
+                let (toggle_w, _) = Toggle::size(t);
+                let mut two_toggle = Toggle::new(layout.two_pages);
+                let toggle_r = rpill.x - t.mm(3.0);
+                two_toggle.place(toggle_r, mhdr.center().y, t);
+                let two_label = Rect::new(seg_x, mhdr.y, (toggle_r - toggle_w - t.mm(1.6) - seg_x).max(0), mhdr.h);
+                let two_hit = two_toggle.rect().at_least(t.target, t.target);
+                let gap3 = t.mm(if inner_w < t.mm(85.0) { 2.0 } else { 3.0 });
+                let lbl_y = mhdr.bottom() + margins_hdr_gap;
+                let stp_y = lbl_y + margin_lbl_h + margin_lbl_gap;
+                let mcols = Rect::new(controls.x, stp_y, controls.w, ctl_h).columns(3, gap3);
+                let cell_w = mcols[0].w;
+                let show_unit = cell_w >= t.mm(MARGIN_UNIT_MIN_MM);
+                let min_mid = t.mm(if show_unit { 12.0 } else { 7.0 });
+                let side_w = t.mm(10.0).min((cell_w - min_mid) / 2).max(t.target);
+                let labels = mcols.iter().map(|c| Rect::new(c.x, lbl_y, c.w, margin_lbl_h)).collect();
+                let steppers = mcols
+                    .into_iter()
+                    .map(|r| {
+                        let label = |text: &str| SideLabel { text: text.into(), style: t.heading };
+                        let mut stepper = Stepper::new(label("−"), label("+"), "");
+                        stepper.place(r, side_w);
+                        stepper
+                    })
+                    .collect();
+                (Some(mhdr), rpill, rhit, labels, show_unit, steppers, two_label, two_hit, two_toggle)
+            } else {
+                (
+                    None,
+                    Rect::default(),
+                    Rect::default(),
+                    Vec::new(),
+                    false,
+                    Vec::new(),
+                    Rect::default(),
+                    Rect::default(),
+                    Toggle::new(false),
+                )
+            };
 
         let spacing = typography.line_spacing as f32 / 100.0;
         let font_px = typography.font_px(t.dpi);
@@ -337,9 +388,11 @@ impl LayoutView {
             screen,
             frame,
             line_pitch: font_px as f32 * 1.2 * spacing,
+            font_px,
             justify: typography.alignment != Alignment::Left,
             fixed_page,
             rtl: false,
+            book_rtl: false,
             top_bar,
             sketch,
             half,
@@ -366,6 +419,11 @@ impl LayoutView {
             margin_labels,
             show_unit,
             margins,
+            show_two_pages: show_margins,
+            two_label,
+            two_hit,
+            two_toggle,
+            two_press: Press::default(),
             press: Press::default(),
             pressed: None,
             picker: None,
@@ -393,6 +451,7 @@ impl LayoutView {
         self.bars[1].on = self.layout.bottom.on;
         self.marks.on = self.layout.chapter_marks;
         self.marks.enabled = self.layout.progress != ProgressLine::Off;
+        self.two_toggle.on = self.layout.two_pages;
         self.progress.selected = line_index(self.layout.progress);
         let show_unit = self.show_unit;
         for k in 0..self.margins.len() {
@@ -585,6 +644,14 @@ impl LayoutView {
         if let Some(i) = self.progress.on_gesture(g) {
             self.set_line(LINES[i.min(2)]);
         }
+        if self.show_two_pages {
+            if matches!(self.two_press.on_gesture(g, self.two_hit), Some(PressEvent::Tap | PressEvent::LongPressEnd)) {
+                self.layout.two_pages = !self.layout.two_pages;
+                self.sync();
+            }
+        } else {
+            self.two_press = Press::default();
+        }
         if self.can_reset() {
             if matches!(
                 self.reset_press.on_gesture(g, self.reset_hit),
@@ -669,13 +736,21 @@ impl LayoutView {
         self.marks.draw(cx);
         self.progress.draw(cx);
 
-        // Margins block (full-screen only): MARGINS[(MM)] + Reset pill, 3-col steppers.
+        // Margins block (full-screen only): MARGINS[(MM)], the two-pages switch
+        // and the Reset pill in the header, then the 3-col steppers.
         if let Some(hdr) = self.margins_hdr {
             let heading =
                 if self.show_unit { cx.l10n.t("layout-margins-cap") } else { cx.l10n.t("layout-margins-mm-cap") };
             let reset_lbl = cx.l10n.t("layout-reset");
-            let label_r = Rect::new(hdr.x, hdr.y, (self.reset_pill.x - hdr.x - t.mm(2.0)).max(0), hdr.h);
+            let label_r = Rect::new(hdr.x, hdr.y, (self.two_label.x - hdr.x - t.mm(2.0)).max(0), hdr.h);
             cx.line(&heading, t.section, label_r, HAlign::Left);
+            if self.show_two_pages {
+                let two_lbl = cx.l10n.t("layout-two-pages");
+                let two_style =
+                    if cx.text.width(&two_lbl, t.small) <= self.two_label.w as f32 { t.small } else { t.caption };
+                cx.line(&two_lbl, two_style, self.two_label, HAlign::Right);
+                self.two_toggle.draw(cx);
+            }
             let can_reset = self.can_reset();
             let radius = self.reset_pill.h as f32 / 2.0;
             let pressed = can_reset && self.reset_press.is_down();
@@ -708,6 +783,26 @@ impl LayoutView {
         }
     }
 
+    /// Whether the sketch's page shows two pages: the one decision
+    /// (effective_two_pages) with the book's own direction, never for a
+    /// fixed page.
+    fn two_pages_sketch(&self) -> bool {
+        !self.fixed_page && self.layout.effective_two_pages(self.screen.w, self.screen.h, self.font_px, self.book_rtl)
+    }
+
+    /// The text columns the sketch draws, in page pixels: the whole column,
+    /// or two columns split by crengine's gutter when two pages show.
+    fn sketch_columns(&self, side: i32) -> Vec<Rect> {
+        let column = (self.screen.w - 2 * side).max(0);
+        if !self.two_pages_sketch() {
+            return vec![Rect::new(side, 0, column, self.screen.h)];
+        }
+        let gutter = PageLayout::two_page_gutter(side, self.font_px);
+        let left_w = ((column - gutter) / 2).max(0);
+        let right_w = (column - gutter - left_w).max(0);
+        vec![Rect::new(side, 0, left_w, self.screen.h), Rect::new(side + left_w + gutter, 0, right_w, self.screen.h)]
+    }
+
     /// The page's top and bottom at near real size: margins to scale (top and
     /// bottom ones shortened on short screens), grey lines for text, and the
     /// bars with their real values. Empty slots show "+" in a thin outline; the
@@ -734,7 +829,8 @@ impl LayoutView {
         cx.fill(gap, PAPER);
         cx.line(&cx.l10n.t("layout-tap-slot-hint"), t.small.gray(INK2), self.caption, HAlign::Center);
         let g = self.sketch_geometry(t.dpi);
-        let (width, height) = (self.screen.w, self.screen.h);
+        let columns = self.sketch_columns(g.side);
+        let height = self.screen.h;
         let half_page = self.half_page();
         let mut y = g.top as f32;
         for k in 0.. {
@@ -748,7 +844,6 @@ impl LayoutView {
             }
             // Paragraphs of seven lines: an indent, and a short last line.
             let indent = if k % 7 == 0 { (self.line_pitch * 1.5) as i32 } else { 0 };
-            let column = width - 2 * g.side;
             let share = if k % 7 == 6 {
                 0.55
             } else if self.justify {
@@ -758,15 +853,17 @@ impl LayoutView {
             };
             // About an x-height of ink in the middle of the line.
             let ink = (self.line_pitch * 0.25) as i32;
-            let line = Rect::new(
-                g.side + indent,
-                line_top + (line_bottom - line_top - ink) / 2,
-                (column as f32 * share) as i32 - indent,
-                ink,
-            );
-            let mut r = self.map(line);
-            r.h = r.h.max(2);
-            cx.fill(r, LINE);
+            for column in &columns {
+                let line = Rect::new(
+                    column.x + indent,
+                    line_top + (line_bottom - line_top - ink) / 2,
+                    (column.w as f32 * share) as i32 - indent,
+                    ink,
+                );
+                let mut r = self.map(line);
+                r.h = r.h.max(2);
+                cx.fill(r, LINE);
+            }
         }
         let style = BarStyle::scaled(t, s, t.caption.size((t.caption.size * s).round()).gray(INK2));
         let pressed = self.pressed.filter(|_| self.press.is_down());
@@ -951,12 +1048,21 @@ mod tests {
                 "{size:?}: progress {segment}"
             );
             assert!(view.progress.rect().right() <= view.controls.right());
+            // The two-pages switch shows exactly with the margins: never embedded.
+            assert_eq!(view.show_two_pages, view.margins_hdr.is_some(), "{size:?}");
             // Margins (full-screen only): 3-col steppers and Reset pill.
             if let Some(hdr) = view.margins_hdr {
                 let heading =
                     if view.show_unit { l10n.t("layout-margins-cap") } else { l10n.t("layout-margins-mm-cap") };
-                let avail = view.reset_pill.x - hdr.x - t.mm(2.0);
+                let avail = view.two_label.x - hdr.x - t.mm(2.0);
                 assert!(text.width(&heading, t.section) <= avail as f32, "{size:?}: {heading} cut short");
+                // Two-pages label, at its smallest style.
+                let two_lbl = l10n.t("layout-two-pages");
+                assert!(
+                    text.width(&two_lbl, t.caption) <= view.two_label.w as f32,
+                    "{size:?}: {two_lbl} cut short ({})",
+                    view.two_label.w
+                );
                 let reset_w = text.width(&l10n.t("layout-reset"), t.caption.weight(Weight::SemiBold));
                 assert!(reset_w + t.mm(3.0) as f32 <= view.reset_pill.w as f32, "{size:?}: Reset pill too narrow");
                 let sample_val =
@@ -995,6 +1101,14 @@ mod tests {
                 assert!(view.reset_hit.intersect(&view.progress.rect()).is_none(), "{size:?}: reset hits progress");
                 for stepper in &view.margins {
                     assert!(view.reset_hit.intersect(&stepper.rect()).is_none(), "{size:?}: reset hits stepper");
+                }
+                // The two-pages switch in the header: a full touch target clear
+                // of its neighbours.
+                assert!(view.two_hit.h >= t.target && view.two_hit.w >= t.target, "{size:?}: two-pages hit");
+                assert!(view.two_hit.intersect(&view.progress.rect()).is_none(), "{size:?}: two-pages hits progress");
+                assert!(view.two_hit.intersect(&view.reset_hit).is_none(), "{size:?}: two-pages hits Reset");
+                for stepper in &view.margins {
+                    assert!(view.two_hit.intersect(&stepper.rect()).is_none(), "{size:?}: two-pages hits stepper");
                 }
             }
             let [top, bottom] = view.pieces();
@@ -1139,14 +1253,22 @@ mod tests {
         assert_eq!((view.layout.margins.sides, view.layout.margins.top, view.layout.margins.bottom), (4, 3, 3));
         assert_eq!(view.margins[0].value, if view.show_unit { "4 mm" } else { "4" });
         assert!(view.can_reset());
-        // Pressing Reset updates visual_state and tapping restores default margins.
+        // The two-pages switch flips on its touch rect, like Chapter marks.
+        let two_pt = view.two_hit.center();
+        tap(&mut view, two_pt, &t, &d);
+        assert!(view.layout.two_pages && view.two_toggle.on);
+        // Pressing Reset updates visual_state and tapping restores the default
+        // margins; the two-pages switch stays as it was.
         let reset_pt = view.reset_hit.center();
         let before = view.visual_state();
         view.on_gesture(&Gesture::Down(reset_pt), &t, &d);
         assert_ne!(view.visual_state(), before);
         view.on_gesture(&Gesture::Tap(reset_pt), &t, &d);
         assert_eq!(view.layout.margins, Margins::default());
+        assert!(view.layout.two_pages && view.two_toggle.on, "Reset is for the margins only");
         assert!(!view.can_reset(), "Reset disables once back at defaults");
+        tap(&mut view, two_pt, &t, &d);
+        assert!(!view.layout.two_pages && !view.two_toggle.on);
         // Limits hold, and the stepper side greys out there.
         for _ in 0..30 {
             let p = less(&view, 1);
@@ -1206,7 +1328,43 @@ mod tests {
         assert!(view.top_bar.is_some());
         assert!(view.margins_hdr.is_none());
         assert!(view.margins.is_empty());
+        assert!(!view.show_two_pages, "fixed pages hide the text-only switch");
         assert_eq!(view.sketch_geometry(t.dpi).top, 0);
         assert!(view.sketch.intersect(&view.controls).is_none());
+    }
+
+    #[test]
+    fn the_sketch_shows_two_columns_only_when_the_decision_is_on() {
+        let t = Theme::for_dpi(300);
+        let on = PageLayout { two_pages: true, ..PageLayout::default() };
+        let landscape = Rect::new(0, 0, 1696, 1272);
+        let view = |screen: Rect, layout: &PageLayout, typography: &Typography| {
+            LayoutView::new(&t, screen, layout, typography, L10n::default())
+        };
+        // Landscape, switch on: two columns at the side margins, split by the gutter.
+        let v = view(landscape, &on, &Typography::default());
+        let side = v.sketch_geometry(t.dpi).side;
+        let font_px = Typography::default().font_px(t.dpi);
+        let cols = v.sketch_columns(side);
+        assert_eq!(cols.len(), 2, "landscape with the switch on");
+        assert_eq!((cols[0].x, cols[1].right()), (side, landscape.w - side));
+        assert_eq!(cols[1].x - cols[0].right(), PageLayout::two_page_gutter(side, font_px), "{cols:?}");
+        // Portrait, the switch off, a huge font and a fixed page each show one column.
+        let portrait = Rect::new(0, 0, 1272, 1696);
+        assert_eq!(view(portrait, &on, &Typography::default()).sketch_columns(side).len(), 1, "portrait");
+        assert_eq!(
+            view(landscape, &PageLayout::default(), &Typography::default()).sketch_columns(side).len(),
+            1,
+            "off"
+        );
+        let huge = Typography { size_pt: 48.0, ..Typography::default() };
+        assert_eq!(view(landscape, &on, &huge).sketch_columns(side).len(), 1, "a font over 20 em");
+        let fixed = LayoutView::for_fixed_page(&t, landscape, &on, &Typography::default(), L10n::default());
+        assert_eq!(fixed.sketch_columns(side).len(), 1, "fixed pages");
+        // The book's own direction bars two pages; flip-page-turns does not.
+        let rtl_book = view(landscape, &on, &Typography::default()).with_book_rtl(true);
+        assert_eq!(rtl_book.sketch_columns(side).len(), 1, "an RTL book");
+        let flipped = view(landscape, &on, &Typography::default()).with_rtl(true);
+        assert_eq!(flipped.sketch_columns(side).len(), 2, "flip-page-turns on its own");
     }
 }
