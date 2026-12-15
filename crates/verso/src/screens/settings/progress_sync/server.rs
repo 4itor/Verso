@@ -70,6 +70,15 @@ pub(in crate::screens::settings) struct SyncServerPage {
     username_field: TextField,
     password_field: TextField,
     pub(super) test: Button,
+    /// `highlights_unsupported` when last looked at.
+    unsupported: bool,
+}
+
+/// The server doesn't take highlights, as far as the last send showed.
+fn highlights_unsupported(env: &Env) -> bool {
+    env.store
+        .sync_started()
+        .is_some_and(|service| service.status().clippings_unsupported_for(&env.store.settings().progress_sync))
 }
 
 impl SyncServerPage {
@@ -77,6 +86,7 @@ impl SyncServerPage {
         let asking = Asking::new(&env, Ask::Check);
         let l10n = env.store.l10n();
         Self {
+            unsupported: highlights_unsupported(&env),
             env,
             screen,
             editing: None,
@@ -228,10 +238,8 @@ impl Page for SyncServerPage {
             let details = Row::switch("send_details", l10n.t("sync-send-details"), sync.send_details())
                 .note(l10n.t("sync-send-details-note"))
                 .keywords(l10n.keywords("sync-server-kw-details"));
-            let unsupported =
-                self.env.store.sync_started().is_some_and(|service| service.status().clippings_unsupported_for(sync));
             let highlights = Row::switch("send_highlights", l10n.t("sync-send-highlights"), sync.send_highlights())
-                .note(l10n.t(if unsupported {
+                .note(l10n.t(if highlights_unsupported(&self.env) {
                     "sync-send-highlights-unsupported"
                 } else {
                     "sync-send-highlights-note"
@@ -342,8 +350,13 @@ impl Page for SyncServerPage {
         true
     }
 
-    /// Takes the answer to the test sent, and no one else's.
+    /// Takes the answer to the test sent, and no one else's. Highlights go
+    /// after that answer, so their note can change later.
     fn on_background(&mut self, cx: &mut EventCx) {
+        let unsupported = highlights_unsupported(&self.env);
+        if std::mem::replace(&mut self.unsupported, unsupported) != unsupported {
+            cx.redraw();
+        }
         let Some(result) = self.asking.answer(&self.env) else { return };
         if self.stale {
             self.stale = false;

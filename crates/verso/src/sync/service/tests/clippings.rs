@@ -465,6 +465,23 @@ fn a_job_sends_a_few_books_and_sync_now_the_rest() {
     assert_eq!(t.new_requests().len(), ids.len() - BOOKS_PER_JOB);
 }
 
+/// A renamed file under File name matching is a new document on the server:
+/// its highlights go there too, though none changed.
+#[test]
+fn a_books_new_key_gets_its_highlights() {
+    let mut t = sending();
+    lock(&t.config).matching = Matching::Filename;
+    t.push("/body/p[3]");
+    assert_eq!(t.new_requests().last().unwrap(), "CLIP name:a.epub +1 -0");
+    let renamed = t.data.join("renamed.epub");
+    std::fs::rename(&t.book.path, &renamed).unwrap();
+    lock(&t.fake.highlights.library).get_mut("a").unwrap().path = renamed.clone();
+    t.book.path = renamed;
+    t.push("/body/p[4]");
+    assert_eq!(t.new_requests().last().unwrap(), "CLIP name:renamed.epub +1 -0");
+    assert!(t.due().is_empty());
+}
+
 /// A book too large for one job stays due and goes on where it stopped.
 #[test]
 fn a_job_sends_a_limited_number_of_batches_and_the_next_goes_on() {

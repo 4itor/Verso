@@ -249,6 +249,14 @@ impl Worker {
         self.highlights.save();
     }
 
+    /// The book has a new `key` (a renamed or changed file), a new document
+    /// on the server: highlights sent under the old one go again.
+    pub(super) fn highlights_renamed(&mut self, book: &str, key: &Key) {
+        if self.highlights.state.sent.get(book).is_some_and(|sent| sent.key != *key) {
+            self.annotated(book);
+        }
+    }
+
     /// The switch was turned on: the next job that reaches the server marks
     /// every highlighted book due again, for what changed while it was off.
     pub(super) fn highlights_on(&mut self) {

@@ -1059,7 +1059,12 @@ impl Worker {
         self.server(config);
         let server = &self.server.as_ref().expect("just built").2;
         match self.state.key(id, path, &stamp, config.matching, || server.book_key(path)) {
-            Ok(named) => Some(named),
+            Ok((key, changed)) => {
+                if changed {
+                    self.highlights_renamed(id, &key);
+                }
+                Some((key, changed))
+            }
             Err(e) => {
                 log::warn!("sync: naming book {id}: {e}");
                 None

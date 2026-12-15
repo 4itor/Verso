@@ -528,6 +528,20 @@ impl Job {
     pub fn events(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
+    /// Waits for the thread to end, then returns its last events.
+    pub fn finish(&mut self) -> Vec<Event> {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.events()
+    }
+    /// A job that has ended with `event` waiting to be read.
+    #[cfg(test)]
+    pub(crate) fn ended_with(event: Event) -> Self {
+        let (tx, events) = mpsc::channel();
+        tx.send(event).unwrap();
+        Self { events, cancel: Arc::default(), thread: None }
+    }
     /// True once the thread has ended, or couldn't start.
     pub fn finished(&self) -> bool {
         self.thread.as_ref().is_none_or(std::thread::JoinHandle::is_finished)

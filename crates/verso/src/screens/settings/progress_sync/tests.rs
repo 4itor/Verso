@@ -485,9 +485,11 @@ fn the_unsupported_note_shows_for_the_server_that_refused_highlights() {
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     while !store.sync().status().clippings_unsupported_for(&config) {
         assert!(Instant::now() < deadline, "the service publishes what it loaded");
-        draw(&mut page, &t, screen);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    let mut redraw = false;
+    with_cx(&t, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw, "the note changes while the page is open");
     draw(&mut page, &t, screen);
     assert_eq!(note(&page, "send_highlights").as_deref(), Some("The server doesn't take highlights."));
     let presets = page.control("preset").columns(PRESETS.len(), 0);
