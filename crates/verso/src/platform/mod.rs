@@ -57,6 +57,9 @@ mod kobo_sleep;
 #[cfg(any(feature = "kobo", test))]
 #[cfg_attr(not(feature = "kobo"), allow(dead_code))]
 mod kobo_wifi;
+#[cfg(any(feature = "kindle", test))]
+#[cfg_attr(not(feature = "kindle"), allow(dead_code))]
+mod light_trace;
 #[cfg(any(feature = "kindle", feature = "kobo"))]
 pub mod mdns;
 #[cfg_attr(not(feature = "kindle"), allow(dead_code))]
@@ -599,6 +602,10 @@ pub trait Platform {
     /// Follows the ambient light sensor while on and awake, sending
     /// `Event::Ambient` readings. Only with a sensor (probed at startup).
     fn set_auto_brightness(&mut self, _on: bool) {}
+    /// Logs the light for problem reports, `known` being the level the app
+    /// last knew: once going to sleep, and a few times just after a wake.
+    fn log_sleep_light(&mut self, _known: Option<Frontlight>) {}
+    fn log_wake_light(&mut self, _known: Option<Frontlight>) {}
 
     fn info(&self) -> &DeviceInfo;
 

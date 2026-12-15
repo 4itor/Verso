@@ -2,8 +2,9 @@
 //! position stays put; "Go to note" jumps to the note in the book, and the
 //! reader's back pill returns from there.
 use crate::{
-    document::{Note, Position},
+    document::{FontFace, Note, Position},
     geom::Rect,
+    gfx::Family,
     i18n::L10n,
     screens::styled_sheet::{StyledSheet, StyledSheetEvent},
     ui::{
@@ -22,6 +23,8 @@ pub enum FootnoteEvent {
 pub struct Footnote {
     view: StyledSheet,
     target: Position,
+    /// The book's font, for the note's text.
+    font: Option<FontFace>,
 }
 
 /// "Note 12" for a numbered marker, "Note" for a symbol or linked phrase.
@@ -37,8 +40,17 @@ fn title(label: &str, l10n: L10n) -> String {
 impl Footnote {
     /// `marker` is where the tapped link is on the page. A bottom sheet as
     /// tall as the note needs, up to 3/5 of the screen; in landscape a side
-    /// panel away from the marker.
-    pub fn new(note: &Note, target: Position, t: &Theme, screen: Rect, marker: Rect, l10n: L10n) -> Self {
+    /// panel away from the marker. The note's text is in `font`, or Literata
+    /// for `None`.
+    pub fn new(
+        note: &Note,
+        target: Position,
+        font: Option<FontFace>,
+        t: &Theme,
+        screen: Rect,
+        marker: Rect,
+        l10n: L10n,
+    ) -> Self {
         let side = screen.w > screen.h;
         let title = title(&note.label, l10n);
         let sheet = if side {
@@ -49,11 +61,17 @@ impl Footnote {
         };
         let go = Button::new(l10n.t("footnote-go-to"), ButtonKind::Secondary);
         let mut view =
-            StyledSheet::new(sheet, screen, &note.html, &l10n.t("footnote-empty"), "note", t, l10n).with_button(go, t);
+            StyledSheet::new(sheet, screen, &note.html, &l10n.t("footnote-empty"), "note", Family::Note, t, l10n)
+                .with_button(go, t);
         if side {
             view = view.at_side();
         }
-        Self { view, target }
+        Self { view, target, font }
+    }
+
+    #[cfg(test)]
+    pub fn font(&self) -> Option<&str> {
+        self.font.as_ref().map(|f| f.name.as_str())
     }
 
     #[cfg(test)]
@@ -77,6 +95,7 @@ impl Footnote {
     }
 
     pub fn draw(&mut self, cx: &mut DrawCx) {
+        cx.text.set_note_font(self.font.as_ref().and_then(|f| Some((f.name.as_str(), f.file.as_deref()?))));
         self.view.draw(cx);
     }
 }
@@ -85,7 +104,8 @@ impl Footnote {
 #[cfg(test)]
 pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui::fit::Parts> {
     let note = Note { label: "12".into(), html: "<p>A long note that runs on. </p>".repeat(80) };
-    let f = Footnote::new(&note, Position::default(), t, screen, Rect::new(screen.w / 4, screen.h / 3, 20, 20), l10n);
+    let f =
+        Footnote::new(&note, Position::default(), None, t, screen, Rect::new(screen.w / 4, screen.h / 3, 20, 20), l10n);
     let v = &f.view;
     let line = t.body.line_height().ceil() as i32;
     vec![
@@ -108,7 +128,7 @@ mod tests {
             html: "<div><div><b></b></div><div> Second note, with <i>italic</i> words.</div><div></div></div>".into(),
         };
         let l10n = L10n::default();
-        let f = Footnote::new(&note, Position("p".into()), &t, screen, Rect::new(100, 100, 20, 20), l10n);
+        let f = Footnote::new(&note, Position("p".into()), None, &t, screen, Rect::new(100, 100, 20, 20), l10n);
         let texts: Vec<_> = f
             .view
             .text
@@ -127,6 +147,7 @@ mod tests {
         let empty = Footnote::new(
             &Note { label: "*".into(), html: "<div></div>".into() },
             Position("p".into()),
+            None,
             &t,
             screen,
             Rect::default(),
@@ -145,7 +166,7 @@ mod tests {
         let l10n = L10n::default();
         let note = Note { label: "1".into(), html: "<div>One line.</div>".into() };
         let screen = Rect::new(0, 0, 1272, 1696);
-        let mut f = Footnote::new(&note, Position("p".into()), &t, screen, Rect::default(), l10n);
+        let mut f = Footnote::new(&note, Position("p".into()), None, &t, screen, Rect::default(), l10n);
         let full = f.view.sheet.rect();
         let mut hints = vec![];
         f.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut hints));
@@ -156,7 +177,7 @@ mod tests {
         );
         assert!(f.go_rect().bottom() <= screen.bottom() && f.view.text.body().bottom() <= f.go_rect().y);
         let long = Note { label: "1".into(), html: "<p>A long note sentence goes on.</p>".repeat(300) };
-        let mut f = Footnote::new(&long, Position("p".into()), &t, screen, Rect::default(), l10n);
+        let mut f = Footnote::new(&long, Position("p".into()), None, &t, screen, Rect::default(), l10n);
         f.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut hints));
         assert_eq!(f.view.sheet.rect(), full, "a long note keeps the tall sheet");
         assert!(f.view.text.pager.pages > 1);
@@ -170,7 +191,7 @@ mod tests {
         );
         assert_eq!(f.view.text.pager.page, 1);
         let wide = Rect::new(0, 0, 1696, 1272);
-        let f = Footnote::new(&note, Position("p".into()), &t, wide, Rect::new(100, 100, 20, 20), l10n);
+        let f = Footnote::new(&note, Position("p".into()), None, &t, wide, Rect::new(100, 100, 20, 20), l10n);
         assert_eq!(f.view.sheet.rect().right(), wide.right(), "away from a marker on the left");
     }
 

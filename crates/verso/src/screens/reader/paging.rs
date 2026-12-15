@@ -272,14 +272,29 @@ impl Reader {
         }
         match result {
             Ok(Some(Link { target, note: Some(note) })) => {
-                self.overlay =
-                    Overlay::Footnote(Box::new(Footnote::new(&note, target, cx.theme, self.screen, marker, cx.l10n)));
+                let font = self.note_font();
+                self.overlay = Overlay::Footnote(Box::new(Footnote::new(
+                    &note,
+                    target,
+                    font,
+                    cx.theme,
+                    self.screen,
+                    marker,
+                    cx.l10n,
+                )));
                 cx.redraw();
             }
             Ok(Some(link)) => self.jump_away(None, link.target, cx),
             Ok(None) => {}
             Err(message) => log::warn!("link: {message}"),
         }
+    }
+    /// The book's font for a footnote's text. None is Literata, which is
+    /// built in and also stands for the publisher's fonts: the sheet can't
+    /// draw fonts embedded in a book.
+    fn note_font(&self) -> Option<FontFace> {
+        let name = &self.settings.typography.font;
+        self.fonts.iter().find(|f| f.name == *name && f.name != "Literata").cloned()
     }
     /// Asks the book thread for the picture held at `p` on the displayed
     /// page. Only pictures at least 8 mm across or down count: smaller ones

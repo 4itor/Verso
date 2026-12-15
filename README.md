@@ -164,6 +164,14 @@ come in. Known limitations are listed in the
 with a redacted problem report from `verso/reports/` when something misbehaves
 on your device.
 
+## Support Verso
+
+Verso is free and open source. If you enjoy it, you can support its
+development through
+[GitHub Sponsors](https://github.com/sponsors/ShaderCompilation) (you'll need a free
+GitHub account). Bug reports and [translations](TRANSLATING.md) help just as
+much.
+
 ## License
 
 Verso is licensed under the **GNU Affero General Public License v3.0 or later**

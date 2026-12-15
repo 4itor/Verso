@@ -1310,11 +1310,73 @@ const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
         "        m_allow_strut_confining = has_non_space && m_pbuffer->strut_height > 0;",
         "        m_allow_strut_confining = has_non_space && m_pbuffer->strut_height > 0;\n        if ( !m_indent_first_line_done && m_has_images && !m_has_inline_boxes && !has_non_space ) {\n            m_indent_current = 0;\n        }",
     ),
+    // object-fit: crengine didn't know it, so a book's "width: 100%;
+    // height: 95vh; object-fit: contain" stretched its pictures over the whole
+    // box (GitHub #92). Any value but fill now keeps the picture's shape
+    // (cover isn't cropped). Layout drops the height the picture doesn't need;
+    // the box keeps its width and the picture is centered in it, as browsers
+    // do. Stored as a cr_hint bit, so the style record stays as it is, but with
+    // its own !important bit and cascade.
+    (
+        "crengine/include/cssdef.h",
+        "#define CSS_CR_HINT_NO_CAP_IMAGE_SIZE       0x00000020 // -cr-hint: no-cap-image-size",
+        "#define CSS_CR_HINT_NO_CAP_IMAGE_SIZE       0x00000020 // -cr-hint: no-cap-image-size\n\n// Verso: set by object-fit, not by -cr-hint (see build.rs)\n#define CSS_CR_HINT_OBJECT_FIT              0x00000040",
+    ),
+    (
+        "crengine/include/lvstyles.h",
+        "    imp_bit_cr_hint\n};\n#define NB_IMP_BITS 83 ",
+        "    imp_bit_cr_hint,\n    imp_bit_object_fit\n};\n#define NB_IMP_BITS 84 ",
+    ),
+    (
+        "crengine/src/lvstsheet.cpp",
+        "    cssd_content,\n    cssd_cr_ignore_if_dom_version_greater_or_equal,",
+        "    cssd_content,\n    cssd_object_fit,\n    cssd_cr_ignore_if_dom_version_greater_or_equal,",
+    ),
+    (
+        "crengine/src/lvstsheet.cpp",
+        "    \"content\",\n    \"-cr-ignore-if-dom-version-greater-or-equal\",",
+        "    \"content\",\n    \"object-fit\",\n    \"-cr-ignore-if-dom-version-greater-or-equal\",",
+    ),
+    (
+        "crengine/src/lvstsheet.cpp",
+        "static const char * css_bs_names[] =",
+        "// Verso: object-fit; only whether it is fill (0) matters\nstatic const char * css_object_fit_names[] =\n{\n    \"fill\",\n    \"contain\",\n    \"cover\",\n    \"none\",\n    \"scale-down\",\n    NULL\n};\n\nstatic const char * css_bs_names[] =",
+    ),
+    (
+        "crengine/src/lvstsheet.cpp",
+        "            case cssd_box_sizing:\n                IF_g_SET_n_AND_break(",
+        "            case cssd_object_fit:\n                IF_g_SET_n_AND_break(false, 0, 0);\n                n = parse_name( decl, css_object_fit_names, -1 );\n                break;\n            case cssd_box_sizing:\n                IF_g_SET_n_AND_break(",
+    ),
+    (
+        "crengine/src/lvstsheet.cpp",
+        "        case cssd_box_sizing:\n            style->Apply(",
+        "        case cssd_object_fit:\n            {\n                css_length_t fit( css_val_unspecified, *p++ ? CSS_CR_HINT_OBJECT_FIT : 0 );\n                style->ApplyAsBitmapMaskedOr( fit, CSS_CR_HINT_OBJECT_FIT, &style->cr_hint, imp_bit_object_fit, is_important );\n            }\n            break;\n        case cssd_box_sizing:\n            style->Apply(",
+    ),
+    (
+        "crengine/include/lvrend.h",
+        "bool getStyledImageSize(",
+        "/// Verso: for an image with object-fit, how far its picture sits from each\n/// side of its width x height box (0 when it fills the box's width)\nint getObjectFitInset( ldomNode * node, int width, int height );\nbool getStyledImageSize(",
+    ),
+    (
+        "crengine/src/lvrend.cpp",
+        "#define DUMMY_IMAGE_SIZE 16\nbool getStyledImageSize(",
+        "int getObjectFitInset( ldomNode * node, int width, int height ) {\n    if ( !STYLE_HAS_CR_HINT(node->getStyle(), OBJECT_FIT) )\n        return 0;\n    LVImageSourceRef img = node->getObjectImageSource();\n    if ( img.isNull() || img->GetWidth() <= 0 || img->GetHeight() <= 0 )\n        return 0;\n    int fitted = (int)( (lInt64)height * img->GetWidth() / img->GetHeight() );\n    if ( fitted < 1 )\n        fitted = 1;\n    return fitted < width ? (width - fitted) / 2 : 0;\n}\n\n#define DUMMY_IMAGE_SIZE 16\nbool getStyledImageSize(",
+    ),
+    (
+        "crengine/src/lvrend.cpp",
+        "    img_width = w;\n    img_height = h;\n    return true;",
+        "    // Verso: drop the height an object-fit picture leaves empty (its spare\n    // width is handled when drawing, see getObjectFitInset())\n    if ( STYLE_HAS_CR_HINT(style, OBJECT_FIT) && w > 0 && native_width > 0 && native_height > 0 ) {\n        lInt64 fitted = (lInt64)w * native_height / native_width;\n        if ( fitted < 1 )\n            fitted = 1;\n        if ( fitted < h )\n            h = (int)fitted;\n    }\n\n    img_width = w;\n    img_height = h;\n    return true;",
+    ),
+    (
+        "crengine/src/lvtextfm.cpp",
+        "                        buf->Draw( img, xx, yy, word->width, word->o.height );",
+        "                        int inset = getObjectFitInset( node, word->width, word->o.height );\n                        buf->Draw( img, xx + inset, yy, word->width - 2*inset, word->o.height );",
+    ),
     // Bump the formatting version when a fix changes layout, so cached .cr3
     // layouts invalidate cleanly (0x0037: FriBidi; 0x0038: no indent on
     // centered paragraphs; 0x0039: non-linear-combining test; 0x003A: small
-    // caps synthesized outside full shaping).
-    ("crengine/src/lvtinydom.cpp", "#define FORMATTING_VERSION_ID 0x0036", "#define FORMATTING_VERSION_ID 0x003A"),
+    // caps synthesized outside full shaping; 0x003B: object-fit).
+    ("crengine/src/lvtinydom.cpp", "#define FORMATTING_VERSION_ID 0x0036", "#define FORMATTING_VERSION_ID 0x003B"),
     // HarfBuzz light and FreeType shaping draw the original codepoints, so a
     // font's own 'smcp' never applies there and font-variant: small-caps came
     // out as plain lowercase. Synthesize small caps unless shaping is full.

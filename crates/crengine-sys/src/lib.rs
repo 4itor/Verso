@@ -696,6 +696,65 @@ mod tests {
     }
 
     #[test]
+    fn object_fit_keeps_a_pictures_shape() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+
+        let dir = std::env::temp_dir().join(format!("verso-cre-object-fit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (wide, tall, filled) = ([220u8, 40, 40], [40u8, 180, 40], [40u8, 80, 220]);
+        std::fs::write(dir.join("wide.png"), valid_rgb_png(80, 40, wide)).unwrap();
+        std::fs::write(dir.join("tall.png"), valid_rgb_png(40, 80, tall)).unwrap();
+        std::fs::write(dir.join("filled.png"), valid_rgb_png(80, 40, filled)).unwrap();
+        // The last picture's later, more specific rule sets fill again.
+        let html = concat!(
+            r#"<?xml version="1.0" encoding="utf-8"?>"#,
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><style>"#,
+            r#"html, body, div { margin: 0; padding: 0; background: #ffffff; } "#,
+            r#"img { width: 100%; height: 160px; object-fit: contain; } .fill img { object-fit: fill; }"#,
+            r#"</style></head><body><div><img src="wide.png"/></div><div><img src="tall.png"/></div>"#,
+            r#"<div class="fill"><img src="filled.png"/></div></body></html>"#,
+        );
+
+        let css =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/crengine/cr3gui/data/epub.css");
+        let ccss = CString::new(css.to_str().unwrap()).unwrap();
+        let cdir = CString::new(dir.to_str().unwrap()).unwrap();
+        let (w, h) = (200, 600);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let doc = verso_cre_new(w, h, 96);
+            assert!(!doc.is_null());
+            assert_eq!(verso_cre_set_stylesheet_file(doc, ccss.as_ptr()), 0);
+            verso_cre_set_margins(doc, 0, 0, 0, 0);
+            assert_eq!(
+                verso_cre_load_html(
+                    doc,
+                    html.as_ptr().cast(),
+                    html.len() as c_int,
+                    cdir.as_ptr(),
+                    c"fit.xhtml".as_ptr(),
+                    c"en".as_ptr()
+                ),
+                0
+            );
+            assert_eq!(verso_cre_draw_rgba(doc, rgba.as_mut_ptr(), w, h, w * 4, 0), 0);
+            verso_cre_free(doc);
+        }
+        // Left edge, width and height of a picture's color.
+        let bounds = |color: [u8; 3]| {
+            let at: Vec<i32> =
+                (0..w * h).filter(|i| (0..3).all(|c| rgba[*i as usize * 4 + c].abs_diff(color[c]) <= 4)).collect();
+            let (x0, x1) = (at.iter().map(|i| i % w).min().unwrap(), at.iter().map(|i| i % w).max().unwrap());
+            (x0, x1 - x0 + 1, (at[at.len() - 1] / w) - (at[0] / w) + 1)
+        };
+        assert_eq!(bounds(wide), (0, 200, 100), "fills the width, without the spare height");
+        assert_eq!(bounds(tall), (60, 80, 160), "fills the height, centered");
+        assert_eq!(bounds(filled), (0, 200, 160), "fill stretches");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn standalone_images_ignore_paragraph_indent() {
         let _guard = CRE_LOCK.lock().unwrap();
         init_cre();

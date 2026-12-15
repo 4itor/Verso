@@ -11,7 +11,8 @@
 //! kept as the fallback for missing glyphs. Sans text is shaped at the nominal
 //! size times 0.727 over the font's cap height (clamped to 0.8-1.25), so
 //! capitals match Inter's and widgets keep their geometry. Changing the font
-//! clears the layout, sample and glyph caches.
+//! clears the layout, sample and glyph caches. `Family::Note` does the same
+//! for a footnote's text with the book's font and Literata (`set_note_font`).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -77,6 +78,10 @@ pub enum Family {
     /// Literata: screen titles and book titles.
     Serif,
     Book(u16),
+    /// The book's font for the text of a footnote
+    /// (`TextRenderer::set_note_font`), or Literata. Only for styled text:
+    /// plain layouts are cached and wouldn't notice the font changing.
+    Note,
 }
 
 impl Family {
@@ -85,7 +90,7 @@ impl Family {
     fn cap_height(self) -> f32 {
         match self {
             Family::Sans => 0.727,
-            Family::Serif | Family::Book(_) => 0.700,
+            Family::Serif | Family::Book(_) | Family::Note => 0.700,
         }
     }
 }
@@ -225,55 +230,66 @@ impl Lines {
     }
 }
 
-/// The interface font that replaces Inter for `Family::Sans`.
-struct UiFace {
+/// A font the reader chose, in place of Inter for `Family::Sans` or of
+/// Literata for `Family::Note`.
+struct ChosenFace {
     family: String,
-    /// Sans text is shaped at its size times this, so the font's capitals
-    /// are as tall as Inter's.
+    /// Text is shaped at its size times this, so the font's capitals are as
+    /// tall as those of the font it replaces.
     scale: f32,
-    /// The weights of its upright faces: cosmic-text takes only a face of
-    /// the exact weight asked for, so Sans asks for the nearest of these.
-    weights: Vec<u16>,
+    /// The weights of its upright and its italic faces: cosmic-text takes
+    /// only a face of the exact weight asked for, so text asks for the
+    /// nearest of these. Empty for a variable font, which draws any weight.
+    upright: Vec<u16>,
+    italic: Vec<u16>,
 }
 
 /// The font family names each `Family` shapes with, apart from the font
 /// system so a name can be borrowed while shaping.
 #[derive(Default)]
 struct Families {
-    ui: Option<UiFace>,
+    ui: Option<ChosenFace>,
+    note: Option<ChosenFace>,
     books: Vec<String>,
 }
 
 impl Families {
-    fn name(&self, family: Family) -> &str {
+    /// The font chosen for `family`, if one is.
+    fn chosen(&self, family: Family) -> Option<&ChosenFace> {
         match family {
-            Family::Sans => self.ui.as_ref().map_or("Inter", |ui| ui.family.as_str()),
-            Family::Serif => "Literata",
+            Family::Sans => self.ui.as_ref(),
+            Family::Note => self.note.as_ref(),
+            Family::Serif | Family::Book(_) => None,
+        }
+    }
+
+    fn name(&self, family: Family) -> &str {
+        if let Some(face) = self.chosen(family) {
+            return &face.family;
+        }
+        match family {
+            Family::Sans => "Inter",
+            Family::Serif | Family::Note => "Literata",
             Family::Book(i) => self.books.get(i as usize).map_or("Literata", String::as_str),
         }
     }
 
     /// The weight `family` is shaped at: Inter's Regular or SemiBold, or
-    /// the interface font's nearest (SemiBold is usually its Bold).
-    fn weight(&self, family: Family, semibold: bool) -> fontdb::Weight {
+    /// a chosen font's nearest (SemiBold is usually its Bold). Italic text
+    /// in a font without italics gets its upright faces, slanted.
+    fn weight(&self, family: Family, semibold: bool, italic: bool) -> fontdb::Weight {
         let want = if semibold { fontdb::Weight::SEMIBOLD } else { fontdb::Weight::NORMAL };
-        match (&self.ui, family) {
-            (Some(ui), Family::Sans) => {
-                // A tie goes to the heavier face.
-                let nearest = ui.weights.iter().min_by_key(|&&w| (w.abs_diff(want.0), w < want.0));
-                nearest.map_or(want, |&w| fontdb::Weight(w))
-            }
-            _ => want,
-        }
+        let Some(face) = self.chosen(family) else { return want };
+        let weights = if italic && !face.italic.is_empty() { &face.italic } else { &face.upright };
+        // A tie goes to the heavier face.
+        let nearest = weights.iter().min_by_key(|&&w| (w.abs_diff(want.0), w < want.0));
+        nearest.map_or(want, |&w| fontdb::Weight(w))
     }
 
-    /// The size `style` is shaped at: its own, except for a scaled
-    /// interface font.
+    /// The size `style` is shaped at: its own, except for a chosen font,
+    /// which is scaled.
     fn size(&self, style: &TextStyle) -> f32 {
-        match (&self.ui, style.family) {
-            (Some(ui), Family::Sans) => style.size * ui.scale,
-            _ => style.size,
-        }
+        self.chosen(style.family).map_or(style.size, |face| style.size * face.scale)
     }
 }
 
@@ -282,6 +298,8 @@ pub struct TextRenderer {
     families: Families,
     /// The interface font last asked for, so asking again does nothing.
     ui_request: Option<(String, PathBuf)>,
+    /// The same for the footnotes' font.
+    note_request: Option<(String, PathBuf)>,
     /// Font names whose file didn't load: not read (or logged) again.
     failed_book_fonts: HashSet<String>,
     script_dirs: Vec<PathBuf>,
@@ -335,6 +353,7 @@ impl TextRenderer {
             fonts: FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db, InterFirst),
             families: Families::default(),
             ui_request: None,
+            note_request: None,
             failed_book_fonts: HashSet::new(),
             script_dirs,
             attempted_scripts: HashSet::new(),
@@ -387,7 +406,7 @@ impl TextRenderer {
             return font.is_none() || self.families.ui.is_some();
         }
         self.ui_request = request;
-        self.families.ui = font.and_then(|(name, file)| self.load_ui_font(name, file));
+        self.families.ui = font.and_then(|(name, file)| self.load_chosen(name, file, Family::Sans));
         let sans = self.families.name(Family::Sans).to_owned();
         self.fonts.db_mut().set_sans_serif_family(sans);
         self.layouts.clear();
@@ -396,6 +415,17 @@ impl TextRenderer {
         self.glyphs.image_cache.clear();
         self.ui_font_changes = self.ui_font_changes.wrapping_add(1);
         font.is_none() || self.families.ui.is_some()
+    }
+
+    /// Draws `Family::Note` in the font `name` from `file`, or in Literata
+    /// for `None` or a file that can't be read. Asking again for the same
+    /// font does nothing, so a footnote sets it whenever it draws.
+    pub fn set_note_font(&mut self, font: Option<(&str, &Path)>) {
+        if font == self.note_request.as_ref().map(|(name, file)| (name.as_str(), file.as_path())) {
+            return;
+        }
+        self.note_request = font.map(|(name, file)| (name.to_owned(), file.to_owned()));
+        self.families.note = font.and_then(|(name, file)| self.load_chosen(name, file, Family::Note));
     }
 
     /// Drops the rasterized glyphs, all together, once they pass
@@ -415,7 +445,10 @@ impl TextRenderer {
         self.ui_font_changes
     }
 
-    fn load_ui_font(&mut self, name: &str, file: &Path) -> Option<UiFace> {
+    /// Loads the font `name` from `file`, with its other weights and italics,
+    /// to take the place of `role`'s own font.
+    fn load_chosen(&mut self, name: &str, file: &Path, role: Family) -> Option<ChosenFace> {
+        let what = if role == Family::Sans { "interface font" } else { "footnote font" };
         let from_file = |source: &fontdb::Source| match source {
             fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path == file,
             fontdb::Source::Binary(_) => false,
@@ -429,37 +462,42 @@ impl TextRenderer {
         let faces: Vec<_> = ids.iter().filter_map(|&id| db.face(id)).collect();
         let named = |f: &&&fontdb::FaceInfo| f.families.iter().any(|(n, _)| n == name);
         let Some(face) = faces.iter().find(named).or(faces.first()) else {
-            log::warn!("interface font {name}: {} isn't a readable font, using Inter", file.display());
+            log::warn!("{what} {name}: {} isn't a readable font, using the default", file.display());
             return None;
         };
         let family = face.families.iter().find(|(n, _)| n == name).unwrap_or(&face.families[0]).0.clone();
         let (id, weight) = (face.id, face.weight);
-        self.load_ui_siblings(file, &family);
+        self.load_siblings(file, &family);
         let cap = self.fonts.get_font(id, weight).map_or(0.0, |font| {
             let metrics = font.as_swash().metrics(&[]);
             metrics.cap_height / f32::from(metrics.units_per_em.max(1))
         });
         // Broken or extreme metrics: no more than a quarter larger or smaller.
-        let scale = if cap > 0.0 { (Family::Sans.cap_height() / cap).clamp(0.8, 1.25) } else { 1.0 };
+        let scale = if cap > 0.0 { (role.cap_height() / cap).clamp(0.8, 1.25) } else { 1.0 };
         // A variable font draws any weight itself.
         let variable = self
             .fonts
             .get_font(id, weight)
             .is_some_and(|font| font.as_swash().variations().any(|v| v.tag() == u32::from_be_bytes(*b"wght")));
-        let weights = (self.fonts.db().faces())
-            .filter(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|(n, _)| *n == family))
-            .map(|f| f.weight.0)
-            .filter(|_| !variable)
-            .collect();
-        log::info!("interface font {family} from {}, scaled {scale:.3}, weights {weights:?}", file.display());
-        Some(UiFace { family, scale, weights })
+        let (mut upright, mut italic) = (Vec::new(), Vec::new());
+        if !variable {
+            for f in self.fonts.db().faces().filter(|f| f.families.iter().any(|(n, _)| *n == family)) {
+                let weights = if f.style == fontdb::Style::Normal { &mut upright } else { &mut italic };
+                weights.push(f.weight.0);
+            }
+        }
+        log::info!(
+            "{what} {family} from {}, scaled {scale:.3}, weights {upright:?}, italic {italic:?}",
+            file.display()
+        );
+        Some(ChosenFace { family, scale, upright, italic })
     }
 
     /// The rest of `family` beside `file` (Charis-Bold.ttf beside
-    /// Charis-Regular.ttf), so bold interface text stays in the chosen font
-    /// rather than falling back to Inter. Only files whose names start like
+    /// Charis-Regular.ttf), so bold and italic text stays in the chosen font
+    /// rather than falling back to another. Only files whose names start like
     /// `file`'s are opened, and faces of another family are dropped again.
-    fn load_ui_siblings(&mut self, file: &Path, family: &str) {
+    fn load_siblings(&mut self, file: &Path, family: &str) {
         let (Some(dir), Some(stem)) = (file.parent(), file.file_stem().and_then(|s| s.to_str())) else { return };
         let prefix = stem.split(['-', '_']).next().unwrap_or(stem);
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -811,7 +849,7 @@ impl TextRenderer {
             self.ensure_scripts(para);
         }
         let style = sample.style;
-        let weight = self.families.weight(style.family, style.weight == Weight::SemiBold);
+        let weight = self.families.weight(style.family, style.weight == Weight::SemiBold, false);
         let attrs = Attrs::new().family(CtFamily::Name(self.families.name(style.family))).weight(weight);
         let size = self.families.size(&style);
         let align = if sample.justify { Align::Justified } else { Align::Left };
@@ -935,7 +973,7 @@ impl TextRenderer {
         if max_lines > 0 && width.is_some() {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(max_lines)));
         }
-        let weight = self.families.weight(style.family, style.weight == Weight::SemiBold);
+        let weight = self.families.weight(style.family, style.weight == Weight::SemiBold, false);
         let mut attrs = Attrs::new().family(CtFamily::Name(self.families.name(style.family))).weight(weight);
         if style.tracking != 0.0 {
             attrs = attrs.letter_spacing(style.tracking);

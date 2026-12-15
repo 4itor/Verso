@@ -67,6 +67,8 @@ pub struct Kindle {
     /// flight finishes on its own.
     ambient_stop: Option<(std::sync::Arc<AtomicBool>, std::thread::Thread)>,
     ambient_rx: Option<std::sync::mpsc::Receiver<super::ambient::Sample>>,
+    /// The light readings after the last wake; dropped at sleep, which ends them.
+    wake_light: Option<super::light_trace::WakeReadings>,
     opening: Option<std::thread::JoinHandle<Result<Inputs>>>,
     queue: VecDeque<Event>,
     wake_fd: std::sync::Arc<std::os::fd::OwnedFd>,
@@ -349,6 +351,7 @@ impl Kindle {
             light_sensor: None,
             ambient_stop: None,
             ambient_rx: None,
+            wake_light: None,
             opening: Some(opening),
             queue: VecDeque::new(),
             wake_fd,
@@ -596,6 +599,7 @@ impl Platform for Kindle {
     fn prepare_sleep(&mut self) -> Result<()> {
         self.finish_startup()?;
         self.sleeping = true;
+        self.wake_light = None;
         self.sync_motion();
         self.sync_ambient();
         self.queue.clear();
@@ -661,6 +665,14 @@ impl Platform for Kindle {
     fn set_auto_brightness(&mut self, on: bool) {
         self.auto_brightness = on;
         self.sync_ambient();
+    }
+    fn log_sleep_light(&mut self, known: Option<Frontlight>) {
+        super::light_trace::log_sleep(known, self.auto_brightness);
+    }
+    fn log_wake_light(&mut self, known: Option<Frontlight>) {
+        self.wake_light = super::light_trace::WakeReadings::start(known, property)
+            .inspect_err(|e| log::warn!("couldn't start reading the light after the wake: {e}"))
+            .ok();
     }
     fn set_frontlight(&mut self, value: Frontlight) -> Result<()> {
         let writer = match &self.light_writer {

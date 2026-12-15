@@ -1081,9 +1081,10 @@ static bool image_rect(ldomNode *node, lvRect &out) {
                     if (!(word->flags & LTEXT_WORD_IS_IMAGE)
                         || txt->GetSrcInfo(word->src_text_index)->object != node)
                         continue;
-                    out.left = rc.left + line->x + word->x;
+                    const int inset = getObjectFitInset(node, word->width, word->o.height);
+                    out.left = rc.left + line->x + word->x + inset;
                     out.top = rc.top + line->y + line->baseline - word->o.height + word->y;
-                    out.right = out.left + word->width;
+                    out.right = out.left + word->width - 2 * inset;
                     out.bottom = out.top + word->o.height;
                     return true;
                 }

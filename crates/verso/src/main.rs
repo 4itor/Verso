@@ -757,9 +757,12 @@ fn run() -> Result<i32> {
                     log::info!("sleep screen on the panel in {} ms", sleeping.elapsed().as_millis());
                     app.after_sleep_present();
                     platform.battery_snapshot("sleep");
+                    platform.log_sleep_light(app.frontlight);
                 }
                 Some(Event::Wake) => {
                     log::info!("wake");
+                    // Before `resume`, to catch a short flash.
+                    platform.log_wake_light(app.frontlight);
                     platform.resume()?;
                     gestures.reset();
                     app.set_battery(platform.battery_snapshot("wake"));

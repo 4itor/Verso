@@ -419,8 +419,9 @@ impl TextRenderer {
             // upright IPA face, including when the surrounding prose is italic.
             let phonetic = style.contains(SpanStyle::PHONETIC);
             let italic = style.contains(SpanStyle::ITALIC) && !phonetic;
-            let weight =
-                self.families.weight(base.family, style.contains(SpanStyle::BOLD) || base.weight == Weight::SemiBold);
+            let bold = style.contains(SpanStyle::BOLD) || base.weight == Weight::SemiBold;
+            // Inter's own weights for phonetic text, not the base font's.
+            let weight = self.families.weight(if phonetic { Family::Serif } else { base.family }, bold, italic);
             let gray = if style.contains(SpanStyle::MUTED) { paragraph.muted } else { base.gray };
             Attrs::new()
                 .family(CtFamily::Name(if phonetic { "Inter" } else { family }))
@@ -959,22 +960,34 @@ mod tests {
     #[test]
     fn bold_italic_and_bold_italic_use_real_faces_and_change_width_and_ink() {
         let mut renderer = TextRenderer::new();
+        let garamond = scripts::repo_path("assets/font-packs/serif/EBGaramond-Regular.ttf");
+        renderer.set_note_font(Some(("EB Garamond", &garamond)));
+        // A footnote's font brings its own bold and italic files, and is
+        // drawn larger because its capitals are lower than Literata's.
+        assert!(renderer.families.size(&BODY.family(Family::Note)) > BODY.size * 1.03);
         let text = "Verso reading office";
-        let regular = renderer.layout_styled_paragraph(&paragraph(text), 600.0).unwrap();
-        let width = regular.buffer.layout_runs().next().unwrap().line_w;
-        let ink = draw(&mut renderer, paragraph(text)).gray_data().to_vec();
-        for style in [SpanStyle::BOLD, SpanStyle::ITALIC, SpanStyle::BOLD.union(SpanStyle::ITALIC)] {
-            let p = styled(text, style);
-            let layout = renderer.layout_styled_paragraph(&p, 600.0).unwrap();
-            let run = layout.buffer.layout_runs().next().unwrap();
-            assert!((width - run.line_w).abs() > 0.1, "{style:?} should change width");
-            for glyph in run.glyphs {
-                let face = renderer.fonts.db().face(glyph.font_id).unwrap();
-                assert_eq!(face.families[0].0, "Literata");
-                assert_eq!(face.style == fontdb::Style::Italic, style.contains(SpanStyle::ITALIC));
-                assert_eq!(face.weight.0, if style.contains(SpanStyle::BOLD) { 600 } else { 400 });
+        for (family, name, bold) in [(Family::Serif, "Literata", 600), (Family::Note, "EB Garamond", 700)] {
+            let in_family = |mut p: StyledParagraph| {
+                p.base.family = family;
+                p
+            };
+            let plain = in_family(paragraph(text));
+            let regular = renderer.layout_styled_paragraph(&plain, 600.0).unwrap();
+            let width = regular.buffer.layout_runs().next().unwrap().line_w;
+            let ink = draw(&mut renderer, plain).gray_data().to_vec();
+            for style in [SpanStyle::BOLD, SpanStyle::ITALIC, SpanStyle::BOLD.union(SpanStyle::ITALIC)] {
+                let p = in_family(styled(text, style));
+                let layout = renderer.layout_styled_paragraph(&p, 600.0).unwrap();
+                let run = layout.buffer.layout_runs().next().unwrap();
+                assert!((width - run.line_w).abs() > 0.1, "{name} {style:?} should change width");
+                for glyph in run.glyphs {
+                    let face = renderer.fonts.db().face(glyph.font_id).unwrap();
+                    assert_eq!(face.families[0].0, name);
+                    assert_eq!(face.style == fontdb::Style::Italic, style.contains(SpanStyle::ITALIC));
+                    assert_eq!(face.weight.0, if style.contains(SpanStyle::BOLD) { bold } else { 400 });
+                }
+                assert_ne!(ink, draw(&mut renderer, p).gray_data());
             }
-            assert_ne!(ink, draw(&mut renderer, p).gray_data());
         }
     }
 
