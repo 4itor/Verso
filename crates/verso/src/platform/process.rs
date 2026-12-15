@@ -68,12 +68,13 @@ pub fn alive(pid: i32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
-/// Where an update moves replaced files (`update/previous/`).
+/// Where an update (`update/previous/`) and deploy.sh (`update/deploy-old/`)
+/// move replaced files.
 const UPDATE_DIR: &str = "/mnt/us/verso/update/";
 
 /// Whether `pid` runs an older copy of `binary`: the file was replaced
-/// since it started (deploy.sh renames a new one over it), or an update
-/// moved it aside. Then it should be restarted on the new binary.
+/// since it started, or an update or deploy.sh moved it aside into `update/`.
+/// Then it should be restarted on the new binary.
 pub fn runs_replaced(pid: i32, binary: &str) -> bool {
     std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| replaced_exe(&exe.to_string_lossy(), binary))
 }

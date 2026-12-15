@@ -297,6 +297,9 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
 - **`/mnt/us` is FUSE (`fsp`) over the ext4 `/mnt/base-us`:** other apps
   (KOReader's `home_dir`) may name a folder through either; respell with
   `platform::storage::on_storage` before comparing paths.
+- **Never rename a file over a running binary in `/mnt/us`:** the process crashes
+  on its next page-in (Dropbear re-execs its file per connection, so SSH dies).
+  Move the old file aside first (`deploy.sh` does).
 - **Dropbear keys workaround (measured):** `/mnt/us` (FUSE `0777`), `/tmp` and
   `/tmp/root` all fail Dropbear's strict ancestor permission check, so Verso
   copies `verso/ssh/authorized_keys` into a `0700` `/tmp/verso-ssh` and runs
