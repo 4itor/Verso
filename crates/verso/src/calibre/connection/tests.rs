@@ -103,6 +103,9 @@ fn handshake(calibre: &mut Conn<TcpStream>) {
     let init = json!({ "serverProtocolVersion": 1, "passwordChallenge": "", "currentLibraryName": "Books" });
     calibre.send(Op::GetInitializationInfo, &init).unwrap();
     assert_eq!(calibre.read_frame().unwrap().unwrap().op, Some(Op::Ok));
+    // Asked only once the password is accepted: the device is connected.
+    calibre.send(Op::GetDeviceInformation, &json!({})).unwrap();
+    assert_eq!(calibre.read_frame().unwrap().unwrap().op, Some(Op::Ok));
 }
 
 #[test]
@@ -149,15 +152,20 @@ fn says_when_calibre_isnt_there_and_tries_again() {
     let markers = tempfile::tempdir().unwrap();
     let calls = Calls::default();
     let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let mut searching = platform(markers.path(), vec![nobody], &calls);
-    searching.search = Duration::from_millis(300);
-    let wifi = searching.wifi.clone();
-    let connection = start(searching, "");
-    let first = wait_for(&connection, |s| s.phase == Phase::NotFound);
+    let searching = || {
+        let mut searching = platform(markers.path(), vec![nobody], &calls);
+        searching.search = Duration::from_millis(300);
+        searching
+    };
+    let first = searching();
+    let wifi = first.wifi.clone();
+    let connection = start(first, "");
+    wait_for(&connection, |s| s.phase == Phase::NotFound);
     // Nothing is connected: Wi-Fi is let go and sleep no longer put off.
     assert!(!wifi.held());
-    connection.retry();
-    wait_for(&connection, |s| s.phase == Phase::NotFound && s.revision > first.revision + 1);
+    // Try again is a new connection, which searches again.
+    let connection = start(searching(), "");
+    wait_for(&connection, |s| s.phase == Phase::NotFound);
     assert_eq!(*calls.lock().unwrap(), ["awake", "open", "close", "awake", "open", "close"]);
 
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
@@ -219,7 +227,7 @@ fn reads_calibres_reply_and_typed_addresses() {
     assert_eq!(parse_address(" desk.lan:9191 "), Some(("desk.lan".into(), 9191)));
     assert_eq!(parse_address("[fe80::1]:9191"), Some(("fe80::1".into(), 9191)));
     assert_eq!(parse_address("fe80::1"), Some(("fe80::1".into(), DEFAULT_PORT)));
-    for bad in ["", ":9090", "desk:0", "desk:port", "a/b", "[desk]:9090"] {
+    for bad in ["", ":9090", "desk:0", "[::1]:0", "desk:port", "a/b", "[desk]:9090"] {
         assert_eq!(parse_address(bad), None, "{bad}");
     }
 }

@@ -155,7 +155,8 @@ fn handshake_answers_the_password_challenge() {
         )
     };
     let mut device = Fake { password: "secret".into(), ..Fake::default() };
-    let (end, replies) = converse(&mut device, &[init("2026-12-15T10:00:00+00:00")]);
+    let (end, replies) =
+        converse(&mut device, &[init("2026-12-15T10:00:00+00:00"), frame(Op::GetDeviceInformation, json!({}))]);
     assert_eq!(end, End::Closed);
     let info = &replies[0].1;
     // sha1("secret" + challenge), lowercase hex.
@@ -169,10 +170,13 @@ fn handshake_answers_the_password_challenge() {
     assert_eq!(replies[0].1["passwordHash"], "");
 
     // A refused password ends the session once the message is acknowledged.
+    // It never shows as connected.
     let refused = frame(Op::DisplayMessage, json!({ "messageKind": 1 }));
+    device.events.clear();
     let (end, replies) = converse(&mut device, &[init("x"), refused, frame(Op::Noop, json!({}))]);
     assert_eq!(end, End::WrongPassword);
     assert_eq!(replies.len(), 2);
+    assert_eq!(device.events, []);
 }
 
 #[test]

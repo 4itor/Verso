@@ -26,7 +26,7 @@ use crate::store::Store;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The local port calibre's discovery reply comes to (KOReader's).
@@ -148,14 +148,12 @@ pub struct Status {
 struct Inner {
     status: Status,
     stop: bool,
-    retry: bool,
     /// The connected socket, for `stop` to shut down.
     stream: Option<TcpStream>,
 }
 
 struct Shared {
     inner: Mutex<Inner>,
-    wake: Condvar,
 }
 
 impl Shared {
@@ -192,10 +190,8 @@ impl Connection {
         D: Device,
         F: FnMut(Box<dyn FnMut(Event) + Send>) -> Result<D, String> + Send + 'static,
     {
-        let shared = Arc::new(Shared {
-            inner: Mutex::new(Inner { status: Status::default(), stop: false, retry: false, stream: None }),
-            wake: Condvar::new(),
-        });
+        let shared =
+            Arc::new(Shared { inner: Mutex::new(Inner { status: Status::default(), stop: false, stream: None }) });
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("verso-calibre".into()).spawn(move || {
             run(&platform, address.trim(), &mut open, &thread_shared, &waker);
@@ -212,12 +208,6 @@ impl Connection {
         self.shared.lock().status.clone()
     }
 
-    /// Searches or connects again after the connection ended or failed.
-    pub fn retry(&self) {
-        self.shared.lock().retry = true;
-        self.shared.wake.notify_all();
-    }
-
     /// Disconnects without waiting for the thread, which ends at once.
     pub fn stop(&self) {
         let stream = {
@@ -228,7 +218,6 @@ impl Connection {
         if let Some(stream) = stream {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        self.shared.wake.notify_all();
     }
 }
 
@@ -243,41 +232,31 @@ where
     D: Device,
     F: FnMut(Box<dyn FnMut(Event) + Send>) -> Result<D, String>,
 {
-    loop {
-        let phase = {
-            let Some(_hold) = wait_network(platform, shared) else {
-                if !shared.stopping() {
-                    log::error!("calibre: no Wi-Fi network");
-                    shared.update(waker, |s| s.phase = Phase::Failed(Failure::Wifi));
-                }
-                return;
-            };
-            let awake = Mutex::new(Awake::new(platform));
-            attempt(platform, address, open, shared, waker, &awake)
-        };
-        if shared.stopping() {
+    // One attempt: Try again starts a new connection, which reads the
+    // settings again.
+    let phase = {
+        let Some(_hold) = wait_network(platform, shared) else {
+            if !shared.stopping() {
+                log::error!("calibre: no Wi-Fi network");
+                shared.update(waker, |s| s.phase = Phase::Failed(Failure::Wifi));
+            }
             return;
-        }
-        log::info!("calibre: {phase:?}");
-        shared.update(waker, |s| {
-            s.phase = phase;
-            s.receiving = None;
-        });
-        // Until Try again or the screen closes.
-        let mut inner = shared.lock();
-        loop {
-            if inner.stop {
-                return;
-            }
-            if std::mem::take(&mut inner.retry) {
-                break;
-            }
-            inner = shared.wake.wait(inner).unwrap_or_else(|e| e.into_inner());
-        }
-        inner.status = Status { revision: inner.status.revision + 1, ..Status::default() };
-        drop(inner);
-        waker.wake();
+        };
+        let awake = Mutex::new(Awake::new(platform));
+        attempt(platform, address, open, shared, waker, &awake)
+    };
+    if shared.stopping() {
+        return;
     }
+    match &phase {
+        // The other device's name stays out of the log.
+        Phase::Ended(End::Busy(_)) => log::info!("calibre: Ended(Busy)"),
+        phase => log::info!("calibre: {phase:?}"),
+    }
+    shared.update(waker, |s| {
+        s.phase = phase;
+        s.receiving = None;
+    });
 }
 
 /// What a session event changes on the screen.
@@ -485,7 +464,7 @@ pub fn parse_address(typed: &str) -> Option<(String, u16)> {
             None if after.is_empty() => DEFAULT_PORT,
             None => return None,
         };
-        return host.parse::<IpAddr>().ok().filter(IpAddr::is_ipv6).map(|_| (host.to_owned(), port));
+        return host.parse::<IpAddr>().ok().filter(|ip| ip.is_ipv6() && port != 0).map(|_| (host.to_owned(), port));
     }
     if typed.parse::<std::net::Ipv6Addr>().is_ok() {
         return Some((typed.to_owned(), DEFAULT_PORT));

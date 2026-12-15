@@ -101,3 +101,42 @@ fn done_disconnects_from_calibre() {
     verso.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(verso.read(&mut [0; 1]).unwrap(), 0, "Verso hung up");
 }
+#[test]
+fn try_again_uses_the_address_settings_hold_now_and_sleep_keeps_why_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("books");
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Store::at(dir.path().join("data"));
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    store
+        .update_settings(|s| {
+            s.library_folders = Some(vec![root.clone()]);
+            s.calibre.address = closed;
+        })
+        .unwrap();
+    let t = Theme::for_dpi(300);
+    let markers = dir.path().join("markers");
+    let make = Box::new(move |_: &Store| platform(markers.clone()));
+    let mut screen = CalibreScreen::with_platform(&t, SCREEN, store.clone(), Waker::new(|| {}), make, None);
+    let started = std::time::Instant::now();
+    while screen.status.phase != Phase::Failed(Failure::Connect) {
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", screen.status.phase);
+        std::thread::sleep(Duration::from_millis(20));
+        screen.refresh();
+    }
+    // Sleeping after the attempt stopped doesn't hide why it did.
+    screen.on_sleep();
+    assert!(!screen.slept && screen.has_again());
+
+    let calibre = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = calibre.local_addr().unwrap().to_string();
+    store.update_settings(|s| s.calibre.address = address).unwrap();
+    let again = screen.again.rect().center();
+    tap(&mut screen, again, &t);
+    calibre.set_nonblocking(true).unwrap();
+    let started = std::time::Instant::now();
+    while calibre.accept().is_err() {
+        assert!(started.elapsed() < Duration::from_secs(5), "Try again kept the old address");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

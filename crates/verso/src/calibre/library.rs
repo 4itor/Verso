@@ -42,13 +42,16 @@ impl LibraryDevice {
         let roots = store.library_folders();
         let folder = match store.settings().calibre.folder {
             Some(folder) => folder,
-            None => roots.first().ok_or("Add a library folder first.")?.join(super::DEFAULT_FOLDER),
+            None => roots
+                .first()
+                .ok_or_else(|| say(&store, "calibre-err-no-library-folder", &[]))?
+                .join(super::DEFAULT_FOLDER),
         };
         let folder = destination(&store, &folder, &roots)?;
         let path = Records::path(&store.root());
         let mut records = Records::load(&path).map_err(|e| {
             log::warn!("calibre: reading {}: {e:#}", path.display());
-            format!("Couldn't read {}.", super::records::FILE)
+            say(&store, "calibre-err-records-read", &[])
         })?;
         let pruned = records.prune();
         let adopted = adopt_usb(&mut records, &folder);
@@ -67,7 +70,7 @@ impl LibraryDevice {
         }
         self.records.save(&self.path).map_err(|e| {
             log::warn!("calibre: saving {}: {e:#}", self.path.display());
-            format!("Couldn't save {}: {e}", super::records::FILE)
+            say(&self.store, "calibre-err-records-save", &[("error", e.to_string())])
         })?;
         self.dirty = false;
         Ok(())
@@ -89,7 +92,7 @@ impl LibraryDevice {
 
     /// `name` in the folder, or `Name (2).<ext>` and so on when it's taken.
     fn free_name(&self, name: &str) -> Result<String, String> {
-        let error = |e: anyhow::Error| format!("Couldn't pick a file name: {e:#}");
+        let error = |e: anyhow::Error| say(&self.store, "calibre-err-file-name", &[("error", format!("{e:#}"))]);
         if self.name_free(&self.folder.join(name)).map_err(error)? {
             return Ok(name.to_owned());
         }
@@ -108,6 +111,13 @@ impl LibraryDevice {
     }
 }
 
+/// Interface text for why a book can't come or go: the screen shows it,
+/// and calibre is told it too.
+fn say(store: &Store, id: &str, args: &[(&str, String)]) -> String {
+    let pairs: Vec<_> = args.iter().map(|(key, value)| (*key, value.as_str().into())).collect();
+    store.l10n().fmt(id, &pairs)
+}
+
 /// `folder` checked as a library folder, made (and shown in the library)
 /// when it's missing.
 fn destination(store: &Store, folder: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -116,11 +126,12 @@ fn destination(store: &Store, folder: &Path, roots: &[PathBuf]) -> Result<PathBu
     if made {
         std::fs::create_dir_all(folder).map_err(|e| {
             log::warn!("calibre: making {}: {e}", folder.display());
-            format!("Couldn't make the folder {}.", collections::name(folder))
+            say(store, "calibre-err-make-folder", &[("folder", collections::name(folder).to_string())])
         })?;
     }
-    let checked = intake::validate_destination(&folder.to_string_lossy(), roots, intake::list_names)
-        .map_err(|e| format!("Can't send books to {}: {e}.", collections::name(folder)))?;
+    let checked = intake::validate_destination(&folder.to_string_lossy(), roots, intake::list_names).map_err(|e| {
+        say(store, "calibre-err-folder", &[("folder", collections::name(folder).to_string()), ("error", e.to_string())])
+    })?;
     if made && let Some(worker) = store.running_library_worker() {
         worker.apply_sync(vec![PathChange::AddEmpty(checked.clone())]);
     }
@@ -290,7 +301,11 @@ impl Device for LibraryDevice {
 
     fn begin(&mut self, book: &Incoming) -> Result<(Part, String), String> {
         if self.store.live_data_edited() {
-            return Err(format!("Restart Verso on the {} first.", crate::platform::device_name()));
+            return Err(say(
+                &self.store,
+                "calibre-err-restart-first",
+                &[("device", crate::platform::device_name().to_owned())],
+            ));
         }
         let replaces = self.resent(book.lpath, book.metadata);
         let (name, lpath) = match &replaces {
@@ -300,22 +315,30 @@ impl Device for LibraryDevice {
                 let name = intake::sanitize_book_name(base).map_err(|e| e.to_string())?;
                 let name = self.free_name(&name)?;
                 if !book.may_rename && self.records.books.contains_key(book.lpath) {
-                    return Err("Another book from calibre is already on the device under this name.".into());
+                    return Err(say(
+                        &self.store,
+                        "calibre-err-name-taken",
+                        &[("device", crate::platform::device_name().to_owned())],
+                    ));
                 }
                 let lpath = if book.may_rename { name.clone() } else { book.lpath.to_owned() };
                 (name, lpath)
             }
         };
-        let format = BookFormat::from_path(Path::new(&name)).ok_or("Verso can't read this kind of book.")?;
+        let format =
+            BookFormat::from_path(Path::new(&name)).ok_or_else(|| say(&self.store, "calibre-err-format", &[]))?;
         intake::size_limit(format, &name, book.length)?;
         if format == BookFormat::Text {
             intake::text_shown(&self.store.settings().text_files(), &name, book.length)?;
         }
-        let reserved = self.store.space().reserve(&self.folder, book.length).map_err(|e| e.to_string())?;
-        intake::sweep_stale_parts(&self.folder);
-        let file = intake::create_part(&self.folder, intake::UPLOAD_PART).map_err(|e| {
-            log::warn!("calibre: starting {}: {e}", self.folder.join(&name).display());
-            format!("Couldn't start saving the book: {e}")
+        // A book sent again is written beside its file, which may be in an
+        // earlier destination on another volume: a rename can't cross one.
+        let folder = replaces.as_deref().and_then(Path::parent).unwrap_or(&self.folder).to_path_buf();
+        let reserved = self.store.space().reserve(&folder, book.length).map_err(|e| e.to_string())?;
+        intake::sweep_stale_parts(&folder);
+        let file = intake::create_part(&folder, intake::UPLOAD_PART).map_err(|e| {
+            log::warn!("calibre: starting {}: {e}", folder.join(&name).display());
+            say(&self.store, "calibre-err-write", &[("error", e.to_string())])
         })?;
         let head_len = intake::header_bytes(format, &name);
         let part = Part {
@@ -336,15 +359,19 @@ impl Device for LibraryDevice {
         let Part { mut file, name, format, replaces, hasher, head, error, .. } = part;
         if let Some(e) = error {
             log::warn!("calibre: writing {name}: {e}");
-            return Err(format!("Couldn't write the book: {e}"));
+            return Err(say(&self.store, "calibre-err-write", &[("error", e.to_string())]));
         }
         intake::sniff(format, &name, &head).map_err(|e| e.to_string())?;
-        file.sync().map_err(|e| format!("Couldn't finish writing the book: {e}"))?;
+        file.sync().map_err(|e| say(&self.store, "calibre-err-write", &[("error", e.to_string())]))?;
         let book_metadata = intake::read_book_metadata(file.path(), format).map_err(|e| e.to_string())?;
         // Data edited while the book came in would be saved over by adding
         // it; the scan after a restart finds the file instead.
         if self.store.live_data_edited() {
-            return Err(format!("Restart Verso on the {} first.", crate::platform::device_name()));
+            return Err(say(
+                &self.store,
+                "calibre-err-restart-first",
+                &[("device", crate::platform::device_name().to_owned())],
+            ));
         }
         let placed = match replaces {
             Some(old) => file.finish(&old).map(|()| old),
@@ -352,7 +379,7 @@ impl Device for LibraryDevice {
         };
         let target = placed.map_err(|e| {
             log::warn!("calibre: saving {name}: {e}");
-            format!("Couldn't save the book: {e}")
+            say(&self.store, "calibre-err-save-book", &[("error", e.to_string())])
         })?;
         self.records.books.insert(lpath.to_owned(), Record { file: collections::normalize(&target), metadata });
         self.dirty = true;
@@ -376,11 +403,20 @@ impl Device for LibraryDevice {
 
     fn delete(&mut self, lpath: &str) -> Result<String, String> {
         let Some(record) = self.records.books.get(lpath) else { return Ok(String::new()) };
+        // Deleting saves the library over data edited by hand, as adding does.
+        if self.store.live_data_edited() {
+            return Err(say(
+                &self.store,
+                "calibre-err-restart-first",
+                &[("device", crate::platform::device_name().to_owned())],
+            ));
+        }
         let file = record.file.clone();
         let uuid = record.metadata.get("uuid").and_then(Value::as_str).unwrap_or_default().to_owned();
         let failed = |e: String| {
             log::warn!("calibre: deleting {}: {e}", file.display());
-            format!("Couldn't delete {}: {e}", file.file_name().unwrap_or_default().to_string_lossy())
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            say(&self.store, "calibre-err-delete", &[("name", name), ("error", e)])
         };
         let worker = self.store.running_library_worker();
         let id = worker

@@ -101,7 +101,7 @@ pub trait Device {
 
 /// Answers calibre until the session ends.
 pub fn run<S: Read + Write, D: Device>(conn: &mut Conn<S>, device: &mut D) -> io::Result<End> {
-    let mut session = Session { conn, device, listed: Vec::new() };
+    let mut session = Session { conn, device, listed: Vec::new(), library: None };
     loop {
         let Some(frame) = session.conn.read_frame()? else {
             return Ok(End::Closed);
@@ -131,6 +131,9 @@ struct Session<'a, S, D> {
     device: &'a mut D,
     /// The books as last listed to calibre, indexed by `priKey`.
     listed: Vec<Value>,
+    /// Calibre's library name, from the handshake, until it is reported
+    /// as connected.
+    library: Option<String>,
 }
 
 impl<S: Read + Write, D: Device> Session<'_, S, D> {
@@ -148,6 +151,10 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
         match op {
             Op::GetInitializationInfo => self.initialize(&payload)?,
             Op::GetDeviceInformation => {
+                // Calibre asks this only once it has accepted the password.
+                if let Some(library) = self.library.take() {
+                    self.device.event(Event::Connected { library });
+                }
                 let info = json!({
                     "device_info": self.device.device_info(),
                     "version": env!("CARGO_PKG_VERSION"),
@@ -181,7 +188,7 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
             Op::SendBookMetadata => {
                 let index = payload.get("index").and_then(Value::as_u64);
                 let count = payload.get("count").and_then(Value::as_u64);
-                let last = index.zip(count).is_none_or(|(index, count)| index + 1 >= count);
+                let last = index.zip(count).is_none_or(|(index, count)| index.saturating_add(1) >= count);
                 if let Some(data) = payload.get("data").filter(|data| data.is_object()) {
                     self.device.update(strip(data.clone()), last);
                 }
@@ -243,8 +250,10 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
             "appName": "Verso",
             "ccVersionNumber": env!("CARGO_PKG_VERSION"),
         }))?;
+        // Connected only once calibre asks for the device information:
+        // it checks the password after this reply.
         if version_ok {
-            self.device.event(Event::Connected { library: text(payload, "currentLibraryName") });
+            self.library = Some(text(payload, "currentLibraryName"));
         }
         Ok(())
     }
@@ -314,12 +323,13 @@ impl<S: Read + Write, D: Device> Session<'_, S, D> {
         let lpath = text(&payload, "lpath");
         let length = payload.get("length").and_then(Value::as_u64).unwrap_or(0);
         let wants_ok = payload.get("wantsSendOkToSendbook").and_then(Value::as_bool).unwrap_or(false);
-        let may_rename = payload.get("canSupportLpathChanges").and_then(Value::as_bool).unwrap_or(false);
+        // Calibre takes a new lpath only from the OK it waits for.
+        let may_rename = wants_ok && payload.get("canSupportLpathChanges").and_then(Value::as_bool).unwrap_or(false);
         let metadata = payload.get("metadata").cloned().unwrap_or_else(|| json!({}));
         let title = Some(text(&metadata, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| lpath.clone());
         let this = payload.get("thisBook").and_then(Value::as_u64).unwrap_or(0);
         let total = payload.get("totalBooks").and_then(Value::as_u64).unwrap_or(1);
-        self.device.event(Event::Receiving { title: title.clone(), this: this + 1, total });
+        self.device.event(Event::Receiving { title: title.clone(), this: this.saturating_add(1), total });
 
         let incoming = Incoming { lpath: &lpath, length, metadata: &metadata, may_rename };
         let (mut part, final_lpath) = match self.device.begin(&incoming) {

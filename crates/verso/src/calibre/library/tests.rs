@@ -144,7 +144,7 @@ fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
     let stuck = env.folder().join("Stuck.epub");
     std::fs::create_dir(&stuck).unwrap();
     device.records.books.insert("Stuck.epub".into(), Record { file: stuck.clone(), metadata: json!({ "uuid": "u3" }) });
-    assert!(device.delete("Stuck.epub").unwrap_err().starts_with("Couldn't delete Stuck.epub"));
+    assert!(device.delete("Stuck.epub").unwrap_err().starts_with("Couldn’t delete Stuck.epub"));
     assert!(device.records.books.contains_key("Stuck.epub"));
     std::fs::remove_dir(&stuck).unwrap();
 
@@ -152,6 +152,15 @@ fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
     assert_eq!(listed(&mut device), []);
     let saved = Records::load(&Records::path(&env.store.root())).unwrap();
     assert!(saved.books.is_empty(), "{saved:?}");
+
+    // Not while data edited by hand waits for a restart: deleting would
+    // save the library over it.
+    let kept = env.folder().join("Kept.epub");
+    std::fs::write(&kept, epub()).unwrap();
+    device.records.books.insert("Kept.epub".into(), Record { file: kept.clone(), metadata: json!({ "uuid": "u4" }) });
+    env.store.note_live_data_edit();
+    assert!(device.delete("Kept.epub").unwrap_err().starts_with("Restart Verso"));
+    assert!(kept.exists());
 }
 
 #[test]
@@ -179,7 +188,7 @@ fn a_book_calibre_couldnt_record_isnt_reported_received() {
     let mut device = env.device();
     std::fs::create_dir_all(Records::path(&env.store.root()).join("in the way")).unwrap();
     let error = send(&mut device, "A/Book.epub", "u1", true, &epub()).unwrap_err();
-    assert!(error.starts_with("Couldn't save calibre.json"), "{error}");
+    assert!(error.starts_with("Couldn’t save the list of books calibre sent"), "{error}");
 }
 
 #[test]

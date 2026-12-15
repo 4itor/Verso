@@ -561,8 +561,8 @@ Hold a tile for about half a second to open its settings instead of switching
 it. Dark mode opens **Dark mode**, and Wi-Fi, SSH and Transfer open **Wi-Fi &
 transfer**. Orientation and Animation open **Display**, Refresh opens **Full
 refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading**, Sync
-opens **Progress sync** and Calibre opens **Calibre**. The settings open over the screen you are on, so Back
-returns you to it. You can lift your finger anywhere, and nothing on the
+opens **Progress sync** and Calibre opens **Calibre**. The settings open over
+the screen you are on, so Back returns you to it. You can lift your finger anywhere, and nothing on the
 settings page changes. The other tiles do nothing when held.
 
 Choose and order the tiles in **Settings → Display → Interface → Top Drawer**. Tap a tile's

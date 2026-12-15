@@ -165,17 +165,12 @@ impl CalibreScreen {
         has_again(&self.status, self.slept)
     }
 
-    /// Try again: a fresh connection where the old one has ended (sleep, or
-    /// Wi-Fi that didn't come on), otherwise the same one again.
+    /// Try again: a fresh connection, with the address as Settings now
+    /// holds it.
     fn try_again(&mut self) {
-        if self.forced {
-            return;
+        if !self.forced {
+            self.connect();
         }
-        match &self.connection {
-            Some(connection) if !self.slept && self.status.phase != Phase::Failed(Failure::Wifi) => connection.retry(),
-            _ => self.connect(),
-        }
-        self.refresh();
     }
 
     fn draw_message(&self, cx: &mut DrawCx) {
@@ -387,7 +382,8 @@ impl Screen for CalibreScreen {
     fn on_sleep(&mut self) {
         if let Some(connection) = self.connection.take() {
             connection.stop();
-            self.slept = true;
+            // An attempt that had already stopped keeps saying why.
+            self.slept = !self.has_again();
             self.sync();
         }
     }

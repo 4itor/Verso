@@ -74,9 +74,10 @@ pub struct Frame {
     pub payload: Value,
 }
 
-/// The largest message accepted. Book lists are the big ones, at a few
-/// kilobytes per book.
-pub const MAX_FRAME: usize = 64 << 20;
+/// The largest message accepted. Calibre's biggest are a book's metadata
+/// with its thumbnail and the collections list, well under a few MB; more
+/// would only exhaust memory.
+pub const MAX_FRAME: usize = 16 << 20;
 /// Digits of a length up to [`MAX_FRAME`].
 const MAX_DIGITS: usize = 9;
 const CHUNK: usize = 64 * 1024;

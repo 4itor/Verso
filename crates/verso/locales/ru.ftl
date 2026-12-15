@@ -463,7 +463,6 @@ tile-orientation = Поворот
 tile-refresh = Обновить
 tile-transfer = Передача по Wi-Fi
 tile-transfer-short = Передача
-tile-calibre = Calibre
 tile-settings = Настройки
 tile-sleep = Сон
 tile-exit = Выйти
@@ -487,7 +486,6 @@ drawer-locked = Фикс.
 drawer-clear-screen = Очистить экран
 drawer-web-app = Веб-доступ
 drawer-books-files = Книги и файлы
-drawer-calibre-sub = Получить книги
 drawer-all-options = Все настройки
 drawer-now = Сейчас
 drawer-to-device = В { $device }
@@ -863,8 +861,6 @@ settings-page-interface = Интерфейс
 settings-page-interface-font = Шрифт интерфейса
 settings-page-progress-sync = Синхронизация
 settings-page-sync-server = Сервер
-settings-page-calibre = Calibre
-settings-page-calibre-folder = Куда отправлять книги
 settings-page-sync-options = Параметры синхронизации
 settings-page-refresh = Полное обновление
 settings-short-lookup = Словари
@@ -899,8 +895,6 @@ settings-kw-interface = интерфейс, язык, оформление
 settings-kw-interface-font = шрифт, интерфейс, меню
 settings-kw-progress-sync = синхронизация, сервер, позиция, прогресс
 settings-kw-sync-server = сервер, синхронизация, логин, пароль, адрес, название, метаданные
-settings-kw-calibre = calibre, калибр, беспроводное устройство, отправить на устройство, компьютер
-settings-kw-calibre-folder = calibre, папка, куда сохранять
 settings-kw-sync-options = синхронизация, интервал, wi-fi, батарея, пробуждение, сопоставление
 settings-kw-refresh = шлейфы, вспышка, обновление, e-ink
 settings-kw-about = устройство, память, версия, модель, процессор
@@ -908,9 +902,6 @@ settings-what-auto-rotate = автоповорот
 settings-what-auto-wifi = автоматический Wi-Fi
 settings-what-corner-tap = нажатие в угол
 settings-what-dark-mode = тёмная тема
-settings-what-calibre-address = адрес calibre
-settings-what-calibre-password = пароль calibre
-settings-what-calibre-folder = папку для книг из calibre
 settings-what-deepl-key = API-ключ DeepL
 settings-what-drawer-tiles = плитки верхней шторки
 settings-what-exit-confirm = подтверждение выхода
@@ -1102,7 +1093,6 @@ drawer-tile-dark-note = Включить или выключить тёмную 
 drawer-tile-orientation-note = Повернуть экран
 drawer-tile-refresh-note = Очистить экран от шлейфов
 drawer-tile-transfer-note = Книги и файлы из браузера
-drawer-tile-calibre-note = Книги из calibre на компьютере
 drawer-tile-settings-note = Все настройки
 drawer-tile-sleep-note = Как кнопка питания
 drawer-tile-exit-note = Вернуться на главный экран { $device }
@@ -1172,7 +1162,6 @@ library-kw-text-files = текст, txt
 library-kw-home = недавние, статистика, главная
 library-kw-covers = обложки, серии, поля
 library-kw-koreader = прогресс, импорт, koreader
-library-kw-calibre = calibre, калибр, беспроводное устройство
 home-recent-books-summary = недавние книги
 home-reading-stats-summary = статистика чтения
 home-continue-only = Только продолжение чтения
@@ -1861,64 +1850,6 @@ transfer-activity-deleted = Удалено: { $name }
 transfer-activity-dictionary = Словарь: { $name }
 transfer-setting-sync-saved = Данные синхронизации сохранены
 transfer-setting-translate = Перевод: { $provider }
-calibre-title = Calibre
-calibre-disconnect = Отключиться
-calibre-slept-title = Отключено
-calibre-slept-note = Соединение прерывается, пока { $device } спит.
-calibre-searching-title = Ищем calibre…
-calibre-start-note = В calibre нажмите «Подключить/поделиться», затем «Запустить подключение беспроводного устройства».
-calibre-connecting-title = Подключаемся к { $host }…
-calibre-connected-title = Подключено к «{ $library }»
-calibre-connected-note = На { $host }. Отправляйте книги из calibre — они появятся в библиотеке.
-calibre-not-found-title = Calibre не найден
-calibre-not-found-note = В calibre нажмите «Подключить/поделиться», затем «Запустить подключение беспроводного устройства». Компьютер должен быть в той же сети Wi-Fi. Если calibre всё равно не находится, введите его адрес в Настройках → Библиотека → Calibre.
-calibre-failed-address-title = Неверный адрес calibre
-calibre-failed-address-note = Проверьте его в Настройках → Библиотека → Calibre. Он выглядит так: 192.168.1.20:9090.
-calibre-failed-connect-title = Не удалось подключиться к { $host }
-calibre-failed-connect-note = Проверьте, что подключение беспроводного устройства в calibre всё ещё включено, и попробуйте снова.
-calibre-failed-connect-typed-note = Проверьте адрес calibre в Настройках → Библиотека → Calibre и что подключение беспроводного устройства в calibre включено.
-calibre-failed-library-title = Не получается принять книги
-calibre-failed-lost-title = Соединение потеряно
-calibre-failed-lost-note = Calibre или сеть Wi-Fi перестали отвечать.
-calibre-ended-title = Calibre отключился
-calibre-ended-note = Calibre завершил соединение.
-calibre-wrong-password-title = Неверный пароль
-calibre-wrong-password-note = Calibre просит пароль. Проверьте его в Настройках → Библиотека → Calibre.
-calibre-busy-title = Calibre занят
-calibre-busy-note = Calibre подключён к { $device }. Отключите его там и попробуйте снова.
-calibre-busy-another = другому устройству
-calibre-received-label = Получено
-calibre-received-empty = Здесь появятся книги, которые вы отправите из calibre.
-calibre-receiving = Получаем «{ $title }»
-calibre-receiving-count = { $this } из { $total }
-calibre-received =
-    { $count ->
-        [one] Получена { $count } книга
-        [few] Получено { $count } книги
-        [many] Получено { $count } книг
-       *[other] Получено { $count } книг
-    }
-calibre-deleted =
-    { $count ->
-        [one] Удалена { $count } книга
-        [few] Удалено { $count } книги
-        [many] Удалено { $count } книг
-       *[other] Удалено { $count } книг
-    }
-calibre-not-received = не получена
-calibre-connect = Подключиться к calibre
-calibre-connect-note = Сначала в calibre нажмите «Подключить/поделиться», затем «Запустить подключение беспроводного устройства».
-calibre-kw-connect = calibre, калибр, беспроводное, отправить на устройство
-calibre-address = Адрес calibre
-calibre-address-automatic = Автоматически
-calibre-address-note = Verso ищет calibre в вашей сети Wi-Fi. Если не находит, введите адрес, который показывает calibre, например 192.168.1.20:9090.
-calibre-kw-address = ip, хост, порт, сервер
-calibre-address-invalid = Введите адрес вида 192.168.1.20:9090.
-calibre-password = Пароль
-calibre-password-none = Нет
-calibre-kw-password = пароль
-calibre-folder-default = В первой папке библиотеки
-calibre-folder-default-sub = В папке { $folder }
 downloads-install = Установить
 downloads-remove = Удалить
 downloads-row-installed = Установлено · { $size }
