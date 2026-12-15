@@ -78,6 +78,7 @@ pub struct VersoCreTypography {
     pub alignment: c_int,
     pub publisher: c_int,
     pub weight: c_int,
+    pub two_pages: c_int,
     pub gamma_index: c_int,
     pub word_spacing: c_int,
     pub paragraphs: c_int,
@@ -778,6 +779,7 @@ mod tests {
                     alignment: 0,
                     publisher: 1,
                     weight: 400,
+                    two_pages: 0,
                     gamma_index: 15,
                     word_spacing: 100,
                     paragraphs: 1, // Indent: p { text-indent: 1.2em !important; ... }
@@ -902,6 +904,7 @@ mod tests {
                     alignment: 0,
                     publisher: 1,
                     weight: 400,
+                    two_pages: 0,
                     gamma_index: 15,
                     word_spacing: 100,
                     paragraphs,
@@ -965,6 +968,7 @@ mod tests {
                 alignment: 2,
                 publisher: 0,
                 weight: 400,
+                two_pages: 0,
                 gamma_index: 15,
                 word_spacing: 100,
                 paragraphs: 0,
@@ -1053,6 +1057,509 @@ mod tests {
             verso_cre_set_hinting(next, 2);
             assert_ne!(draw(next), own, "the two modes draw alike");
             verso_cre_free(next);
+        }
+    }
+
+    // ---- Two pages as one screen (Phase 1 of the two-page plan) ----
+
+    fn two_typo(face: *const c_char, two: c_int) -> VersoCreTypography {
+        VersoCreTypography {
+            face,
+            px: 28,
+            line_spacing: 120,
+            margin: 40,
+            top: 40,
+            bottom: 40,
+            alignment: 0,
+            publisher: 0,
+            weight: 400,
+            two_pages: two,
+            gamma_index: 15,
+            word_spacing: 100,
+            paragraphs: 0,
+            paragraph_spacing: 60,
+            hyphenate: 0,
+            book_styles: 1,
+            book_margins: 0,
+        }
+    }
+
+    fn two_get<F: Fn(*mut c_char, c_int) -> c_int>(f: F) -> String {
+        let mut buf = vec![0u8; 16384];
+        let n = f(buf.as_mut_ptr().cast(), 16384);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&buf[..(n as usize).min(16383)]).into_owned()
+    }
+
+    fn two_book_html() -> String {
+        let words = ["alpha", "bravo", "cedar", "delta", "ember", "flint", "garnet", "harbor", "indigo", "juniper"];
+        let mut html = String::from("<html><head><title>Probe</title></head><body>");
+        let mut idx = 0;
+        for ch in 0..3 {
+            html.push_str(&format!("<h1>Chapter {ch}</h1>"));
+            for _ in 0..15 {
+                html.push_str(&format!("<p>tok{idx} "));
+                for w in 0..(25 + (idx * 7) % 45) {
+                    html.push_str(words[(idx + w) % words.len()]);
+                    html.push(' ');
+                }
+                if idx % 7 == 3 {
+                    html.push_str(&format!("<a href=\"#target\">linktok{idx}</a> "));
+                }
+                if idx % 7 == 5 {
+                    html.push_str("<img src=\"sw.png\" width=\"60\" height=\"60\"/> ");
+                }
+                html.push_str("</p>");
+                idx += 1;
+            }
+        }
+        html.push_str("<p id=\"target\">targetpara landing words alpha bravo cedar delta ember flint garnet harbor indigo juniper alpha bravo cedar delta ember flint.</p></body></html>");
+        html
+    }
+
+    fn two_breaks_html(n: usize) -> String {
+        let mut html = String::from("<html><head><title>Breaks</title></head><body>");
+        for i in 0..n {
+            html.push_str(&format!(
+                "<p style=\"page-break-after: always;\">brk{i} alpha bravo cedar words here now.</p>"
+            ));
+        }
+        html.push_str("</body></html>");
+        html
+    }
+
+    fn two_open_html(html: &str, dir: &std::path::Path, face: &CString, css: &CString, two: c_int) -> *mut VersoCreDoc {
+        unsafe {
+            let doc = verso_cre_new(1200, 800, 200);
+            assert!(!doc.is_null());
+            assert_eq!(verso_cre_set_stylesheet_file(doc, css.as_ptr()), 0);
+            assert_eq!(verso_cre_typography(doc, &two_typo(face.as_ptr(), two)), 0);
+            let (cd, cn, cl) = (
+                CString::new(dir.to_str().unwrap()).unwrap(),
+                CString::new("two.xhtml").unwrap(),
+                CString::new("en").unwrap(),
+            );
+            assert_eq!(
+                verso_cre_load_html(
+                    doc,
+                    html.as_ptr().cast(),
+                    html.len() as c_int,
+                    cd.as_ptr(),
+                    cn.as_ptr(),
+                    cl.as_ptr()
+                ),
+                0
+            );
+            verso_cre_render(doc);
+            doc
+        }
+    }
+
+    fn two_open_file(path: &str, css_path: &str, face: &CString, two: c_int) -> *mut VersoCreDoc {
+        unsafe {
+            let doc = verso_cre_new(1200, 800, 200);
+            assert!(!doc.is_null());
+            assert_eq!(verso_cre_set_stylesheet_file(doc, CString::new(css_path).unwrap().as_ptr()), 0);
+            assert_eq!(verso_cre_typography(doc, &two_typo(face.as_ptr(), two)), 0);
+            assert_eq!(verso_cre_load(doc, CString::new(path).unwrap().as_ptr(), std::ptr::null()), 0);
+            verso_cre_render(doc);
+            doc
+        }
+    }
+
+    fn two_info(doc: *mut VersoCreDoc, s: c_int) -> (VersoCrePageInfo, String) {
+        unsafe {
+            assert_eq!(verso_cre_go_to_page(doc, s), 0, "go to screen {s}");
+            let mut inf = VersoCrePageInfo::default();
+            let mut buf = vec![0u8; 4096];
+            assert_eq!(verso_cre_page_info(doc, std::ptr::null(), buf.as_mut_ptr().cast(), 4096, &mut inf), 0);
+            let pos = String::from_utf8_lossy(&buf[..(inf.position_len.max(0) as usize).min(4095)]).into_owned();
+            (inf, pos)
+        }
+    }
+
+    fn two_opening(doc: *mut VersoCreDoc, start: Option<&CString>, max: c_int) -> (c_int, String) {
+        unsafe {
+            let r = verso_cre_page_opening(doc, start.map_or(std::ptr::null(), |c| c.as_ptr()), max);
+            let t = two_get(|b, l| verso_cre_page_opening_text(doc, VERSO_CRE_OPENING_TEXT, b, l));
+            (r, t)
+        }
+    }
+
+    fn two_search(doc: *mut VersoCreDoc, q: &str, max_ms: c_int) -> (Vec<(String, String, c_int)>, c_int, c_int) {
+        unsafe {
+            assert_eq!(verso_cre_search_start(doc, CString::new(q).unwrap().as_ptr()), 0);
+            let (mut hits, mut steps) = (Vec::new(), 0);
+            loop {
+                let n = verso_cre_search_step(doc, max_ms);
+                steps += 1;
+                for i in 0..n {
+                    let st = two_get(|b, l| verso_cre_search_hit(doc, i, VERSO_CRE_HIT_START, b, l));
+                    let en = two_get(|b, l| verso_cre_search_hit(doc, i, VERSO_CRE_HIT_END, b, l));
+                    let pg = verso_cre_search_hit(doc, i, VERSO_CRE_HIT_PAGE, std::ptr::null_mut(), 0);
+                    hits.push((st, en, pg));
+                }
+                let mut sp = -1;
+                if verso_cre_search_state(doc, &mut sp) != 0 {
+                    return (hits, steps, sp);
+                }
+                assert!(steps < 500, "search for {q} never finished");
+            }
+        }
+    }
+
+    fn two_rects(doc: *mut VersoCreDoc) -> Vec<VersoCreRect> {
+        unsafe {
+            let n = verso_cre_selection_rects(doc, std::ptr::null_mut(), 0);
+            if n <= 0 {
+                return vec![];
+            }
+            let mut v = vec![VersoCreRect::default(); n as usize];
+            let m = verso_cre_selection_rects(doc, v.as_mut_ptr(), n);
+            v.truncate(m.max(0) as usize);
+            v
+        }
+    }
+
+    fn two_toc_pages(doc: *mut VersoCreDoc) -> Vec<c_int> {
+        unsafe {
+            let n = verso_cre_toc_count(doc);
+            loop {
+                if verso_cre_toc_resolve(doc, 0, 1000) != 0 {
+                    break;
+                }
+            }
+            (0..n).map(|i| verso_cre_toc_entry(doc, i, VERSO_CRE_TOC_PAGE, std::ptr::null_mut(), 0)).collect()
+        }
+    }
+
+    fn two_pagemap_pages(doc: *mut VersoCreDoc) -> Vec<c_int> {
+        unsafe {
+            let n = verso_cre_pagemap_count(doc);
+            (0..n).map(|i| verso_cre_pagemap_entry(doc, i, VERSO_CRE_PAGEMAP_PAGE, std::ptr::null_mut(), 0)).collect()
+        }
+    }
+
+    /// One paragraph per internal page (page breaks), so the internal count
+    /// is known exactly: screens are its ceiling half, and an odd count
+    /// leaves the last screen with only its left page.
+    #[test]
+    fn two_pages_halve_the_count_and_last_screen_may_be_single() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let dir = std::env::temp_dir().join(format!("verso-cre-two-breaks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let css = CString::new(root.join("third_party/crengine/cr3gui/data/epub.css").to_str().unwrap()).unwrap();
+        let face = CString::new("Literata").unwrap();
+        unsafe {
+            for (n, screens) in [(24usize, 12), (25, 13)] {
+                let doc = two_open_html(&two_breaks_html(n), &dir, &face, &css, 0);
+                assert_eq!(verso_cre_page_count(doc), n as c_int, "one page per break");
+                verso_cre_free(doc);
+                let doc = two_open_html(&two_breaks_html(n), &dir, &face, &css, 1);
+                assert_eq!(verso_cre_page_count(doc), screens, "screens halve the internal count");
+                assert_eq!(verso_cre_pages(doc, std::ptr::null_mut(), std::ptr::null_mut(), 0), screens);
+                for s in 0..screens {
+                    let (inf, _) = two_info(doc, s);
+                    assert_eq!(inf.page, s);
+                    assert_eq!(verso_cre_current_page(doc), s, "screen {s} reads back");
+                }
+                let (_, last_text) = two_opening(doc, None, 200);
+                if n % 2 == 0 {
+                    assert!(
+                        last_text.contains(&format!("brk{}", n - 2)),
+                        "last screen starts at its left page: {last_text:?}"
+                    );
+                    assert!(
+                        last_text.contains(&format!("brk{} ", n - 1)) || last_text.contains(&format!("brk{}", n - 1)),
+                        "last screen runs to its right page's end: {last_text:?}"
+                    );
+                } else {
+                    assert!(
+                        last_text.starts_with(&format!("brk{} ", n - 1)),
+                        "odd last screen is its single left page: {last_text:?}"
+                    );
+                    assert!(
+                        !last_text.contains(&format!("brk{} ", n - 2)),
+                        "no page bleeds into the last screen: {last_text:?}"
+                    );
+                }
+                let (hits, _, searched) = two_search(doc, &format!("brk{} ", n - 1), 1000);
+                assert_eq!(hits[0].2, screens - 1, "search reports screens");
+                assert_eq!(searched, screens);
+                verso_cre_free(doc);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A screen's range runs from its left page's start to its right page's
+    /// end: offsets advance screen by screen, going to a screen reads back,
+    /// a selection can cross the gutter, a highlight on the right page (and
+    /// across it) belongs to that screen only, a bookmark on the right page
+    /// gets its opening words, links and images are found on the right page,
+    /// search slices by screens and ends at the last one, and a 1->2
+    /// relayout keeps the reading position's text on screen.
+    #[test]
+    fn two_pages_screen_ranges_cover_both_pages() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let dir = std::env::temp_dir().join(format!("verso-cre-two-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sw.png"), valid_rgb_png(60, 60, [200, 30, 30])).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let css = CString::new(root.join("third_party/crengine/cr3gui/data/epub.css").to_str().unwrap()).unwrap();
+        let face = CString::new("Literata").unwrap();
+        let html = two_book_html();
+        unsafe {
+            let doc = two_open_html(&html, &dir, &face, &css, 0);
+            let one_count = verso_cre_page_count(doc);
+            assert!(one_count > 8);
+            let (_, pos3) = two_info(doc, 3);
+            let pos_off = verso_cre_text_offset(doc, CString::new(pos3.clone()).unwrap().as_ptr());
+            // Toggle after load: the position's text stays on the current screen.
+            assert_eq!(verso_cre_typography(doc, &two_typo(face.as_ptr(), 1)), 0);
+            let screens = verso_cre_page_count(doc);
+            assert_eq!(verso_cre_pages(doc, std::ptr::null_mut(), std::ptr::null_mut(), 0), screens);
+            let cur = verso_cre_current_page(doc);
+            let mut offs = Vec::new();
+            let mut positions = Vec::new();
+            let mut last_opening = String::new();
+            for s in 0..screens {
+                let (inf, pos) = two_info(doc, s);
+                assert_eq!(inf.page, s);
+                assert_eq!(verso_cre_current_page(doc), s, "screen {s} reads back");
+                offs.push(inf.text_offset);
+                positions.push(pos);
+                if s == screens - 1 {
+                    last_opening = two_opening(doc, None, 60).1;
+                }
+            }
+            assert_eq!(offs[0], 0);
+            assert!(offs.windows(2).all(|w| w[0] < w[1]), "screen starts advance: {offs:?}");
+            assert!(
+                offs[cur as usize] <= pos_off && (cur as usize + 1 >= offs.len() || pos_off < offs[cur as usize + 1]),
+                "relayout kept position text (off {pos_off}) on screen {cur}: {offs:?}"
+            );
+            assert!(*offs.last().unwrap() < verso_cre_text_length(doc));
+            // The last screen's range is its own, asked while elsewhere.
+            verso_cre_go_to_page(doc, 0);
+            let (_, from_elsewhere) =
+                two_opening(doc, Some(&CString::new(positions.last().unwrap().clone()).unwrap()), 60);
+            assert_eq!(from_elsewhere, last_opening, "last screen opening seen from screen 0");
+
+            // Find a left->right pair of word tokens on one screen.
+            let mid = 600; // half of the 1200px screen
+            let mut pair: Option<(c_int, String, String, String, String)> = None;
+            let mut prev: Option<(String, String, c_int)> = None;
+            for idx in 0..20 {
+                let (hits, _, _) = two_search(doc, &format!("tok{idx} "), 1000);
+                let Some((st, en, pg)) = hits.into_iter().next() else { continue };
+                let (cs, ce) = (CString::new(st.clone()).unwrap(), CString::new(en.clone()).unwrap());
+                assert_eq!(verso_cre_select(doc, pg, 2, 0, 0, cs.as_ptr(), ce.as_ptr()), 1, "geometry select tok{idx}");
+                let rr = two_rects(doc);
+                assert!(!rr.is_empty(), "tok{idx} has geometry");
+                if rr[0].left >= mid
+                    && let Some((pst, pen, ppg)) = &prev
+                    && *ppg == pg
+                {
+                    pair = Some((pg, pst.clone(), pen.clone(), st.clone(), en.clone()));
+                    break;
+                }
+                prev = if rr[0].left < mid { Some((st, en, pg)) } else { None };
+            }
+            let (page, a_start, _a_end, b_start, b_end) = pair.expect("a left->right token pair on one screen");
+            let (cs, ce) = (CString::new(a_start.clone()).unwrap(), CString::new(b_end.clone()).unwrap());
+            assert_eq!(verso_cre_select(doc, page, 2, 0, 0, cs.as_ptr(), ce.as_ptr()), 1);
+            let ends = verso_cre_selection_text(doc, VERSO_CRE_SELECTION_ENDPOINTS, std::ptr::null_mut(), 0);
+            assert_eq!(ends & 3, 3, "both handles visible on the screen (bits {ends:b})");
+            assert_eq!(verso_cre_selection_text(doc, VERSO_CRE_SELECTION_PAGE, std::ptr::null_mut(), 0), page);
+            let rr = two_rects(doc);
+            assert!(
+                rr.iter().any(|r| r.left < mid) && rr.iter().any(|r| r.left >= mid),
+                "rects on both pages: {:?}",
+                rr.iter().map(|r| r.left).collect::<Vec<_>>()
+            );
+
+            // Highlight across the gutter belongs to this screen only.
+            assert_eq!(verso_cre_annotation_clear(doc), 0);
+            assert!(verso_cre_annotation_check(doc, cs.as_ptr(), ce.as_ptr()) > 0);
+            let mut last = -1;
+            assert_eq!(verso_cre_annotation_keep(doc, 77, 1, &mut last, std::ptr::null_mut()), page);
+            assert_eq!(last, page);
+            assert_eq!(verso_cre_annotation_finish(doc), 0);
+            let page_ids = |p: c_int| -> Vec<c_int> {
+                let mut ids = vec![0i32; 32];
+                let n = verso_cre_annotation_page(doc, p, ids.as_mut_ptr(), std::ptr::null_mut(), 32);
+                ids.truncate(n.max(0) as usize);
+                ids
+            };
+            assert!(page_ids(page).contains(&77), "highlight listed on its screen");
+            if page + 1 < screens {
+                assert!(!page_ids(page + 1).contains(&77), "highlight not on the next screen");
+            }
+            verso_cre_go_to_page(doc, page);
+            let mut kept = vec![0i32; 32];
+            let mut ids = vec![0i32; 32];
+            let n = verso_cre_annotation_page(doc, page, ids.as_mut_ptr(), kept.as_mut_ptr(), 32);
+            let kid = (0..n.max(0)).find(|&j| ids[j as usize] == 77).map(|j| kept[j as usize]).expect("kept index");
+            assert!(verso_cre_annotation_geometry(doc, page, kid) > 0);
+            let gr = two_rects(doc);
+            assert!(
+                gr.iter().any(|r| r.left < mid) && gr.iter().any(|r| r.left >= mid),
+                "highlight draws on both pages: {:?}",
+                gr.iter().map(|r| r.left).collect::<Vec<_>>()
+            );
+
+            // Opening words from a bookmark on the right page.
+            let (_, text) = two_opening(doc, Some(&CString::new(b_start.clone()).unwrap()), 120);
+            assert!(text.starts_with("tok"), "opening at right-page bookmark: {text:?}");
+            assert!(!text.is_empty());
+
+            // Search slices by screens (max_ms=0: one chunk per step) and ends at the last screen.
+            let (hits, steps, searched) = two_search(doc, "targetpara", 0);
+            assert!(steps > 1, "zero-ms steps slice the search ({steps} steps)");
+            assert_eq!(searched, screens);
+            assert!(
+                hits.iter().all(|h| h.2 >= 0 && h.2 < screens),
+                "hit pages are screens: {:?}",
+                hits.iter().map(|h| h.2).collect::<Vec<_>>()
+            );
+            assert!(hits.iter().any(|h| h.2 == screens - 1), "last-screen hit found");
+
+            // A link and an image on the right page are found and usable.
+            let (mut link_ok, mut image_ok) = (false, false);
+            for s in 0..screens {
+                if !link_ok {
+                    let n = verso_cre_page_links(doc, s, std::ptr::null_mut(), std::ptr::null_mut(), 0);
+                    if n > 0 {
+                        let mut rb = vec![VersoCreRect::default(); n as usize];
+                        let mut lb = vec![0i32; n as usize];
+                        let m = verso_cre_page_links(doc, s, rb.as_mut_ptr(), lb.as_mut_ptr(), n);
+                        for i in 0..m.max(0) {
+                            if rb[i as usize].left >= mid {
+                                let kind = verso_cre_link(doc, s, lb[i as usize]);
+                                let tgt = two_get(|b, l| verso_cre_link_text(doc, VERSO_CRE_LINK_TARGET, b, l));
+                                assert_eq!(kind, 2, "right-page link resolves as a jump");
+                                assert!(!tgt.is_empty(), "right-page link target");
+                                link_ok = true;
+                            }
+                        }
+                    }
+                }
+                if !image_ok {
+                    let n = verso_cre_page_images(doc, s, std::ptr::null_mut(), 0);
+                    if n > 0 {
+                        let mut rb = vec![VersoCreRect::default(); n as usize];
+                        let m = verso_cre_page_images(doc, s, rb.as_mut_ptr(), n);
+                        for i in 0..m.max(0) {
+                            if rb[i as usize].left >= mid {
+                                verso_cre_go_to_page(doc, s);
+                                assert!(verso_cre_images(doc) >= 1, "screen image count includes the right page");
+                                let (mut w, mut h) = (0, 0);
+                                assert_eq!(
+                                    verso_cre_image_decode(
+                                        doc,
+                                        s,
+                                        i,
+                                        1,
+                                        1_000_000,
+                                        1_000_000,
+                                        &mut w,
+                                        &mut h,
+                                        std::ptr::null_mut(),
+                                        0
+                                    ),
+                                    0
+                                );
+                                assert!(w > 0 && h > 0);
+                                image_ok = true;
+                            }
+                        }
+                    }
+                }
+                if link_ok && image_ok {
+                    break;
+                }
+            }
+            assert!(link_ok, "a link on a right page");
+            assert!(image_ok, "an image on a right page");
+            verso_cre_free(doc);
+
+            // Set before load: same screens.
+            let doc = two_open_html(&html, &dir, &face, &css, 1);
+            assert_eq!(verso_cre_page_count(doc), screens);
+            verso_cre_free(doc);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An FB2 cover is internal page 0 with no range: the first screen
+    /// starts at its right page, so its opening words are the first text
+    /// page's (in one-page mode the cover screen's opening is empty).
+    #[test]
+    fn two_pages_fb2_cover_screen_starts_at_right_page() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fb2 = root.join("crates/verso/tests/fixtures/tale.fb2");
+        let fb2css = root.join("third_party/crengine/cr3gui/data/fb2.css");
+        let face = CString::new("Literata").unwrap();
+        unsafe {
+            let doc = two_open_file(fb2.to_str().unwrap(), fb2css.to_str().unwrap(), &face, 0);
+            let (r0, t0) = two_opening(doc, None, 80);
+            assert_eq!(r0, 0, "cover screen has no words in one page");
+            assert!(t0.is_empty());
+            let (_, first_text) = {
+                two_info(doc, 1);
+                two_opening(doc, None, 80)
+            };
+            assert!(!first_text.is_empty());
+            verso_cre_free(doc);
+            let doc = two_open_file(fb2.to_str().unwrap(), fb2css.to_str().unwrap(), &face, 1);
+            let (inf, _) = two_info(doc, 0);
+            assert_eq!(inf.page, 0);
+            let (r2, t2) = two_opening(doc, None, 200);
+            assert!(r2 > 0, "cover screen shows its right page's words");
+            let head = first_text.lines().next().unwrap_or("");
+            assert!(t2.contains(head), "screen 0 starts at its right page ({t2:?} contains {head:?})");
+            verso_cre_free(doc);
+        }
+    }
+
+    /// Contents and publisher page-list pages are screens after a relayout
+    /// and when two pages are set before load.
+    #[test]
+    fn two_pages_toc_and_pagemap_are_screens() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join("crates/verso/tests/fixtures/page-list.epub");
+        let css = root.join("third_party/crengine/cr3gui/data/epub.css");
+        let face = CString::new("Literata").unwrap();
+        unsafe {
+            let doc = two_open_file(path.to_str().unwrap(), css.to_str().unwrap(), &face, 0);
+            let (toc1, pm1) = (two_toc_pages(doc), two_pagemap_pages(doc));
+            assert!(!pm1.is_empty() && !toc1.is_empty());
+            assert_eq!(verso_cre_typography(doc, &two_typo(face.as_ptr(), 1)), 0);
+            let screens = verso_cre_page_count(doc);
+            let (toc2, pm2) = (two_toc_pages(doc), two_pagemap_pages(doc));
+            assert_ne!(pm2, pm1, "page-list pages follow the layout");
+            assert_eq!(pm2[0], 0, "front matter sits on screen 0 in two pages");
+            assert_eq!(pm1[0], 1);
+            assert!(pm2.iter().all(|&p| p >= 0 && p < screens), "page-list pages are screens: {pm2:?} of {screens}");
+            assert!(pm2.windows(2).all(|w| w[0] <= w[1]), "page-list stays ordered: {pm2:?}");
+            assert!(toc2.iter().all(|&p| p >= 0 && p < screens), "contents pages are screens: {toc2:?}");
+            assert_ne!(toc2, toc1);
+            verso_cre_free(doc);
+            let doc = two_open_file(path.to_str().unwrap(), css.to_str().unwrap(), &face, 1);
+            assert_eq!(verso_cre_page_count(doc), screens);
+            assert_eq!(two_pagemap_pages(doc), pm2, "set before load, page-list agrees");
+            assert_eq!(two_toc_pages(doc), toc2, "set before load, contents agree");
+            verso_cre_free(doc);
         }
     }
 

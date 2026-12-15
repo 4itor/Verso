@@ -25,6 +25,8 @@ typedef struct VersoCreTypography {
     int publisher;
     /* CSS weight of regular text (400); bold text moves with it. */
     int weight;
+    /* 1: two crengine pages side by side, counted as one page (screen); 0: one. */
+    int two_pages;
     /* crengine's glyph gamma table (15 = none, higher is darker). Only
      * redraws: the layout doesn't change. */
     int gamma_index;
@@ -139,7 +141,8 @@ int verso_cre_image_decode(VersoCreDoc *doc, int page, int image, int channels, 
  * hits. Returns the number of new hits, or -1 on error. */
 int verso_cre_search_start(VersoCreDoc *doc, const char *query);
 int verso_cre_search_step(VersoCreDoc *doc, int max_ms);
-/* 0 = searching, 1 = finished, 2 = stopped at the hit limit. */
+/* 0 = searching, 1 = finished, 2 = stopped at the hit limit.
+ * `*searched_pages` counts screens searched. */
 int verso_cre_search_state(VersoCreDoc *doc, int *searched_pages);
 enum {
     VERSO_CRE_HIT_START = 0,
@@ -292,11 +295,12 @@ typedef struct VersoCreRange { uint64_t start, end; } VersoCreRange;
  * Returns the full count; copies at most `capacity` entries when `out` is
  * non-NULL. */
 int verso_cre_hidden_ranges(VersoCreDoc *doc, VersoCreRange *out, int capacity);
-/* One pass over the pages of the current layout. Into `starts` (when
- * non-NULL): where each page starts, in ten-thousandths of the book's height
- * (the units of VERSO_CRE_TOC_Y). Into `flows` (when non-NULL): each page's
+/* One pass over the screens of the current layout (one entry per screen,
+ * its left page's). Into `starts` (when
+ * non-NULL): where each screen starts, in ten-thousandths of the book's height
+ * (the units of VERSO_CRE_TOC_Y). Into `flows` (when non-NULL): each screen's
  * flow, 0 for the main text, above 0 for a non-linear one (crengine takes a
- * page's flow from its first non-footnote line). Returns the page count;
+ * page's flow from its first non-footnote line). Returns the screen count;
  * copies at most `capacity` of each. -1 on error. */
 int verso_cre_pages(VersoCreDoc *doc, uint16_t *starts, uint16_t *flows, int capacity);
 /* 1 if crengine recorded any non-linear flows for this book, 0 otherwise. */

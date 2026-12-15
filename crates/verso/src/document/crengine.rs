@@ -567,6 +567,7 @@ impl CreDocument {
             },
             publisher: (t.font == super::PUBLISHER_FONT) as c_int,
             weight: t.weight,
+            two_pages: 0,
             gamma_index: GAMMA_NONE + t.contrast,
             word_spacing: t.word_spacing,
             paragraphs: match t.paragraphs {

@@ -65,6 +65,7 @@ fn typography(face: &CStr, weight: i32, s: &Screen) -> VersoCreTypography {
         alignment: 2,
         publisher: 0,
         weight,
+        two_pages: 0,
         gamma_index: 15,
         word_spacing: 100,
         paragraphs: 0,
