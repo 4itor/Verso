@@ -96,29 +96,47 @@ impl LocalDateTime {
         if parts.next().is_some() || !(1970..=9999).contains(&year) {
             return None;
         }
-        #[cfg(target_env = "musl")]
-        if let Some(zone) = Zone::system() {
-            let (month, day) = (u8::try_from(month).ok()?, u8::try_from(day).ok()?);
-            if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
-                return None;
-            }
-            let utc = days_from_civil(year, month, day) * 86_400;
-            // The offset at local midnight, not at UTC midnight.
-            let t = utc - i64::from(zone.offset(utc - i64::from(zone.offset(utc))));
-            return u64::try_from(t).ok();
-        }
-        // SAFETY: mktime only reads and normalizes the tm we pass.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            tm.tm_year = year - 1900;
-            tm.tm_mon = month - 1;
-            tm.tm_mday = day;
-            tm.tm_isdst = -1;
-            let t = libc::mktime(&mut tm);
-            // mktime rolls 31 Feb over to March: not a real date.
-            let same = tm.tm_year == year - 1900 && tm.tm_mon == month - 1 && tm.tm_mday == day;
-            (same && t >= 0).then_some(t as u64)
-        }
+        local_unix(year, u8::try_from(month).ok()?, u8::try_from(day).ok()?, 0, 0, 0)
+    }
+}
+
+/// Unix seconds for a local date-time, or None when the date or time is
+/// impossible (31 February, 24:00).
+fn local_unix(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<u64> {
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour >= 24
+        || minute >= 60
+        || second >= 60
+    {
+        return None;
+    }
+    #[cfg(target_env = "musl")]
+    if let Some(zone) = Zone::system() {
+        let utc = days_from_civil(year, month, day) * 86_400
+            + i64::from(hour) * 3_600
+            + i64::from(minute) * 60
+            + i64::from(second);
+        // The offset at the local moment, not at UTC midnight.
+        let t = utc - i64::from(zone.offset(utc - i64::from(zone.offset(utc))));
+        return u64::try_from(t).ok();
+    }
+    // SAFETY: mktime only reads and normalizes the tm we pass.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = year - 1900;
+        tm.tm_mon = i32::from(month) - 1;
+        tm.tm_mday = i32::from(day);
+        tm.tm_hour = i32::from(hour);
+        tm.tm_min = i32::from(minute);
+        tm.tm_sec = i32::from(second);
+        tm.tm_isdst = -1;
+        let t = libc::mktime(&mut tm);
+        // Only the date is compared: where clocks go forward at midnight,
+        // mktime moves the missing hour and the day is still the one asked for.
+        let same = tm.tm_year == year - 1900 && tm.tm_mon == i32::from(month) - 1 && tm.tm_mday == i32::from(day);
+        (same && t >= 0).then_some(t as u64)
     }
 }
 
@@ -286,6 +304,23 @@ pub fn parse_utc(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second)).ok()
 }
 
+/// Parses `YYYY-MM-DD HH:MM:SS` as local time to Unix seconds (KOReader's
+/// zone-less timestamps). Returns `None` for any other shape or an
+/// impossible date or time.
+pub fn parse_local(text: &str) -> Option<u64> {
+    let b = text.as_bytes();
+    if b.len() != 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year = digits(&text[0..4])? as i32;
+    let month = digits(&text[5..7])? as u8;
+    let day = digits(&text[8..10])? as u8;
+    let hour = digits(&text[11..13])? as u8;
+    let minute = digits(&text[14..16])? as u8;
+    let second = digits(&text[17..19])? as u8;
+    local_unix(year, month, day, hour, minute, second)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +350,28 @@ mod tests {
         }
         let local = LocalDateTime::at(1_800_000_000).unwrap();
         assert!(local.year == 2027 && local.month == 1, "{local:?}");
+    }
+
+    #[test]
+    fn parse_local_reads_zone_less_times_and_rejects_impossible_ones() {
+        // Round-tripped through local time, so the zone it runs in doesn't matter.
+        for text in ["2026-11-20 08:00:00", "2026-01-15 12:30:45", "2027-06-15 23:59:59", "1970-01-01 12:00:00"] {
+            let unix = parse_local(text).unwrap();
+            assert_eq!(LocalDateTime::at(unix).map(|t| t.timestamp()).as_deref(), Some(text), "{text}");
+        }
+        for bad in [
+            "",
+            "2026-11-20",
+            "2026-11-20 08:00:00 UTC",
+            "2026-02-31 08:00:00",
+            "2026-11-20 24:00:00",
+            "2026-11-20 08:60:00",
+            "2026-11-20 08:00:60",
+            "1900-01-01 08:00:00",
+            "20 Nov 2026 08:00:00",
+        ] {
+            assert_eq!(parse_local(bad), None, "{bad}");
+        }
     }
 
     #[test]
