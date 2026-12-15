@@ -10,7 +10,7 @@ from zipfile import ZipFile
 LONG_PARAGRAPHS = 21
 
 
-def fixture_tar(path, count, long=False, kind='highlight'):
+def fixture_tar(path, count, long=False, kind='highlight', book_name='book.epub', prefix='fixture'):
     """`kind='bookmark'` writes page bookmarks: the same 12-character passages
     (a bookmark's range runs from its page start to the end of its opening
     words, and the check is only that this text reads as its quotation), with
@@ -37,7 +37,7 @@ def fixture_tar(path, count, long=False, kind='highlight'):
         if long:
             passages = long_passages
     identity = 0xcbf29ce484222325
-    for byte in b'book.epub\0' + len(raw).to_bytes(8, 'little'):
+    for byte in book_name.encode() + b'\0' + len(raw).to_bytes(8, 'little'):
         identity = ((identity ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
     book = f'{identity:016x}'
     records = {}
@@ -45,14 +45,14 @@ def fixture_tar(path, count, long=False, kind='highlight'):
         # 100 highlights: every other paragraph. 1,000: five overlapping
         # copies in each paragraph, distributed over both chapters.
         position = index * len(passages) // count if count <= len(passages) else index % len(passages)
-        key = f'fixture-{index:04}'
+        key = f'{prefix}-{index:04}'
         records[key + '.json'] = dict(version=1, id=key, book=book,
                                      fingerprint=hashlib.sha256(raw).hexdigest(),
                                      range=passages[position][0], quotation=passages[position][1],
                                      created='2026-11-15 00:00:00 UTC', chapter='Fixture',
                                      note=None, provenance=None,
                                      **({'kind': 'bookmark'} if kind == 'bookmark' else {}))
-    records['book-' + book + '.json'] = dict(version=1, records=[f'fixture-{i:04}' for i in range(count)], sources=[])
+    records['book-' + book + '.json'] = dict(version=1, records=[f'{prefix}-{i:04}' for i in range(count)], sources=[])
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode='w') as archive:
         for name, data in records.items():

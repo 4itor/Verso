@@ -1163,8 +1163,10 @@ imported, or bring back items you removed in Verso.
 
 Progress sync keeps your place in a book the same on every device that reads
 against the same server: Verso on this Kindle, KOReader on another reader, and
-BookOrbit's web reader in a browser. Only reading positions are synced. Books,
-highlights, bookmarks and reading statistics never leave the Kindle.
+BookOrbit's web reader in a browser. Reading positions are synced. With
+*CrossPoint* or *Other*, Verso can also send your highlights (see **Send
+highlights** below). Books, bookmarks and reading statistics never leave the
+Kindle.
 
 Turn it on in **Settings → Reading → Progress sync** by setting **Sync** to
 **On**. The page then shows the two directions of sync, each **Automatic** (the
@@ -1215,6 +1217,14 @@ On the **Server** page:
   When it is off or unavailable, Verso sends only the code that matches the
   book, your place in it, how far through it you are, and the device's name
   and random code.
+- **Send highlights** is available only for *CrossPoint* and *Other*, and is off
+  until you turn it on. Verso remembers the choice separately for each option,
+  like **Send book details**. When it is on, Verso sends each highlight's text,
+  its note and the chapter it is in to the server, so the server can show them
+  with the book. Highlights are sent one way only: nothing comes back, so
+  highlights from the server never appear in Verso. Bookmarks aren't sent. If
+  the server doesn't take highlights, a note under the switch says so. See
+  *Sending highlights* below for when they go out and what to expect.
 
 CrossPoint Sync hides books without a title or file name by default. To see
 them without sharing book details, turn on **Show books without metadata**
@@ -1279,6 +1289,32 @@ positions. After you switch to another server or account, the first
 **Sync now** sends all your books again. If another device read further in a
 book on the new account, Verso offers that position instead of sending over
 it.
+
+### Sending highlights
+
+With **Send highlights** on, a new, edited or removed highlight goes out at the
+same moments as a position: when you close the book, when the Kindle sleeps,
+when it wakes, and while you read. Verso sends a book's highlights only after
+that book's position is on the server, because the server needs to know the
+book first, and it sends them after the positions. Turning the switch on, or
+the first **Sync now** after you switch accounts, also sends the highlights in
+every book you have highlighted, a few books at a time in the background
+(**Sync now** sends them all). Highlights you made while the switch was off go
+too.
+
+When the Kindle goes to sleep it turns Wi-Fi off almost at once, so a highlight
+you made just before sleep may not get out. It stays queued and goes when the
+Kindle wakes. Until then it isn't on the server.
+
+Things to know:
+
+- Changing **Match books by**, or changing a book's file when matching by file
+  contents, makes a new book on the server. The old one keeps its highlights.
+- A highlight you remove while signed in to another account isn't removed from
+  this one.
+- Turning the switch on skips books in folders that are hidden or missing at
+  that time.
+- CrossPoint Sync passes new highlights on to the services connected there, such as Readwise.
 
 With *File contents*, the server compares the first few kilobytes of the
 file, so only byte-identical copies of the same book sync with each other. Use

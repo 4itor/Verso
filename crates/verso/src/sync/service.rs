@@ -57,6 +57,9 @@
 //!   pending while sending is Automatic, whether or not it checks.
 //! - Sleep's send gets [`SLEEP_SEND`] in all, and its network errors don't
 //!   back off: sleep is turning Wi-Fi off, and the wake's pull should go.
+//!   Highlights go last, so at sleep they often meet Wi-Fi already off (on a
+//!   PW6, loading a 3,000-highlight book alone takes about 1.5 s): they stay
+//!   due and the wake's send carries them.
 //! - Replies to a pull carry the reader's open generation, so the reader
 //!   drops answers for a book it has since closed. *Sync now* and *Test
 //!   connection* are asked through [`Service::ask`] and answered by id, so
