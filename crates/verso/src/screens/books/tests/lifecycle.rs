@@ -275,7 +275,7 @@ fn home_reader_uses_authoritative_position_and_returns_to_home() -> anyhow::Resu
     let t = Theme::for_dpi(300);
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut books = Books::with_store(&t, screen, Rc::new(Worker::stub()), store.clone());
-    assert!(books.home.books.iter().any(|entry| entry.book.id == book.id && entry.book.metadata.language.is_empty()));
+    assert!(books.home.books.iter().any(|entry| entry.book.id == book.id && entry.book.metadata.language == "ru"));
     assert_eq!(books.reading_book(&book.id).unwrap().metadata.language, "ru");
     with_cx(&t, screen, |cx| {
         let point = Point::new(t.margin + 10, books.home_view.continue_rect.y + 10);

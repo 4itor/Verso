@@ -19,17 +19,24 @@ fn binary() -> PathBuf {
 const LOG: &str = "/tmp/verso-mdns.log";
 
 /// Starts the responder for the process `pid` called `name` (the SSH
-/// server), unless it's already running the current build.
+/// server), unless one already runs the current build and watches `pid` or
+/// Verso itself (Wi-Fi transfer's, shared). One watching a server that's
+/// gone is dying, so it's replaced.
 pub fn ensure(label: &str, pid: i32, name: &str) {
-    if let Some(pid) = verso_mdns::running_pid() {
-        if !runs_replaced(pid, &binary().to_string_lossy()) {
+    if let Some(running) = verso_mdns::running_pid() {
+        let current = !runs_replaced(running, &binary().to_string_lossy());
+        if current && (watches(running, pid) || watches(running, std::process::id() as i32)) {
             return;
         }
-        // deploy.sh renames the new binary into place, and an update moves
-        // the old one aside; the old process keeps running the old code
-        // until restarted.
-        log::info!("mDNS: restarting the responder to run the updated binary");
-        terminate(pid);
+        if current {
+            log::info!("mDNS: replacing a responder that watches another process");
+        } else {
+            // deploy.sh renames the new binary into place, and an update
+            // moves the old one aside; the old process keeps running the
+            // old code until restarted.
+            log::info!("mDNS: restarting the responder to run the updated binary");
+        }
+        terminate(running);
     }
     let binary = binary();
     if !binary.exists() {
@@ -107,11 +114,13 @@ pub fn hostname() -> Option<String> {
     verso_mdns::won_label()
 }
 
-/// After the SSH server stops, waits for the responder to follow (it
-/// notices at once), so its goodbye goes out before Wi-Fi turns off.
+/// After the SSH server stops, stops the responder (its goodbye goes out
+/// before Wi-Fi turns off). It only polls for a stopped server every 10 s
+/// on old kernels, so it's told with SIGTERM. A responder watching Verso
+/// itself (Wi-Fi transfer) is left alone.
 pub fn wait_stopped() {
     if let Some(pid) = verso_mdns::running_pid()
-        && !wait_until(Duration::from_secs(1), || !alive(pid))
+        && !watches(pid, std::process::id() as i32)
     {
         terminate(pid);
     }
@@ -136,7 +145,9 @@ const PIDFILE_GRACE: Duration = Duration::from_millis(500);
 fn terminate(pid: i32) {
     // SAFETY: plain kill(2) on a PID just checked to be the responder.
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    if !wait_until(Duration::from_secs(1), || !alive(pid)) {
+    // Its shutdown runs iptables at least twice; a responder still exiting
+    // would hold the pidfile lock and make the next one give up.
+    if !wait_until(Duration::from_secs(2), || !alive(pid)) {
         log::warn!("mDNS: the responder didn't stop");
     }
 }

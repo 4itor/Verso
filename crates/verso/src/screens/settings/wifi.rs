@@ -130,8 +130,7 @@ impl Page for WifiPage {
     fn sections(&self) -> Vec<Section> {
         let l10n = self.env.store.l10n();
         let keeper = self.env.store.wifi();
-        let auto_note =
-            l10n.t(if keeper.auto_available() { "wifi-auto-note-available" } else { "wifi-auto-note-later" });
+        let auto_note = l10n.t(if keeper.auto_available() { "wifi-auto-note-90s" } else { "wifi-auto-note-later" });
         let ssh_note =
             ssh_note(self.net.ssh_pending, &self.net.ssh, self.net.wifi, self.ssh_recheck.active(&self.net), l10n);
         let wifi_on = wifi_switch_on(&self.net);

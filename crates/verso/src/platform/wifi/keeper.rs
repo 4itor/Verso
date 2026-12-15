@@ -43,7 +43,7 @@ use crate::platform::{NetError, Waker};
 
 /// How long Wi-Fi stays on after the last hold is dropped, so a second
 /// lookup doesn't wait for a reconnect.
-pub const GRACE: Duration = Duration::from_secs(180);
+pub const GRACE: Duration = Duration::from_secs(90);
 /// How often the link is read while something waits for a connection.
 const LINK_POLL: Duration = Duration::from_millis(500);
 /// How often Wi-Fi is read again after a reading failed, while a switch

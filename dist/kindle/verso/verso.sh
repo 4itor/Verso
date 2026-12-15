@@ -532,8 +532,21 @@ fb_visible_bytes() {
     vsize="$(cat "${FB_SYSFS}/virtual_size" 2>/dev/null)"
     pan="$(cat "${FB_SYSFS}/pan" 2>/dev/null)"
     xres="${vsize%%,*}" yvirt="${vsize#*,}" pany="${pan#*,}"
-    # modes lists the landscape mode too; the one as wide as the buffer counts.
-    yres="$(sed -n "s/^U:${xres}x\([0-9]*\).*/\1/p" "${FB_SYSFS}/modes" 2>/dev/null | head -n 1)"
+    # The active mode's height, else (modes lists the landscape mode too) the
+    # mode as wide as the buffer, else the widest one that fits it: xres is
+    # padded to the stride (768 for the Paperwhite 2's 758 px), so no mode may
+    # match it exactly. Largest, not first: the first could be the other
+    # orientation.
+    yres="$(sed -n 's/^[A-Za-z]:[0-9]*x\([0-9]*\).*/\1/p' "${FB_SYSFS}/mode" 2>/dev/null | head -n 1)"
+    case "${yres}" in '' | *[!0-9]* | 0) yres="" ;; esac
+    [ -n "${yres}" ] || yres="$(sed -n "s/^U:${xres}x\([0-9]*\).*/\1/p" "${FB_SYSFS}/modes" 2>/dev/null | head -n 1)"
+    case "${yres}" in '' | *[!0-9]* | 0) yres="" ;; esac
+    [ -n "${yres}" ] || yres="$(awk -v xres="${xres}" -v yvirt="${yvirt}" '
+        match($0, /^[A-Za-z]:[0-9]+x[0-9]+/) {
+            split(substr($0, 3, RLENGTH - 2), d, "x")
+            if (d[1] + 0 <= xres + 0 && d[1] + 0 > w && d[2] + 0 > 0 && d[2] + 0 <= yvirt + 0) { w = d[1] + 0; h = d[2] + 0 }
+        }
+        END { if (h) print h }' "${FB_SYSFS}/modes" 2>/dev/null)"
     case "${stride}:${xres}:${yvirt}" in *[!0-9:]* | :* | *::* | *:) return ;; esac
     case "${yres}" in '' | *[!0-9]*) yres="${yvirt}" ;; esac
     case "${pany}" in '' | *[!0-9]*) pany=0 ;; esac
@@ -544,8 +557,8 @@ fb_visible_bytes() {
 
 # Saves the screen for restore() to put back, so there's no flash of our UI
 # while Home loads. Only if /tmp keeps FB_DUMP_MARGIN KiB free afterwards: /tmp
-# is the 64 MiB /var tmpfs, and when it's full the mDNS responder can't write
-# its files. Not dd: busybox head.
+# is the /var tmpfs (32 MiB on older Kindles, 64 MiB on newer ones), and when
+# it's full the mDNS responder can't write its files. Not dd: busybox head.
 FB_DUMP_MARGIN=16384
 save_screen() {
     bytes="$(fb_visible_bytes)"

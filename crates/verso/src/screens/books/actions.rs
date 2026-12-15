@@ -67,8 +67,9 @@ impl Books {
         match action {
             BookAction::Open => self.open(id, cx),
             BookAction::Details => {
-                // Home entries are stripped summaries; show the full record.
-                if let Some(book) = self.reading_book(&id) {
+                // Home entries are stripped summaries; show the full record,
+                // reading library.json if no index is in memory yet (rare).
+                if let Some(book) = self.full_book(&id, true) {
                     self.overlay = Some(Overlay::Details(Details::new(
                         cx.theme,
                         self.screen,
