@@ -1,7 +1,8 @@
 //! The `verso-sync` thread behind `Store::sync()`: the only owner of
-//! `sync-state.json` and the only place that talks to the server. The UI
+//! `sync-state.json` and `sync-clippings.json` (highlights: `clippings`,
+//! below this module) and the only place that talks to the server. The UI
 //! only sends [`Job`]s and drains [`Reply`]s; it never waits. Only exit
-//! waits, briefly ([`Service::wait_idle_for`]), so the page quitting
+//! waits, briefly ([`Service::quit`]), so the page quitting
 //! queued ([`Job::Queue`]) is saved for the next launch to send.
 //!
 //! - A push is queued in `pending` first (the newest position per book), then
@@ -56,6 +57,9 @@
 //!   pending while sending is Automatic, whether or not it checks.
 //! - Sleep's send gets [`SLEEP_SEND`] in all, and its network errors don't
 //!   back off: sleep is turning Wi-Fi off, and the wake's pull should go.
+//!   Highlights go last, so at sleep they often meet Wi-Fi already off (on a
+//!   PW6, loading a 3,000-highlight book alone takes about 1.5 s): they stay
+//!   due and the wake's send carries them.
 //! - Replies to a pull carry the reader's open generation, so the reader
 //!   drops answers for a book it has since closed. *Sync now* and *Test
 //!   connection* are asked through [`Service::ask`] and answered by id, so
@@ -73,6 +77,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
+
+mod clippings;
 
 /// Network errors wait this long before the next try, step by step.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(5 * 60), Duration::from_secs(15 * 60)];
@@ -124,24 +130,34 @@ pub struct Book {
 pub enum Job {
     /// Asks for the open book's record (checking Automatic only; otherwise,
     /// or when that fails, a remembered refusal answers); a wake's
-    /// also sends what is pending while sending is Automatic. `generation`
-    /// comes back with the reply. `battery`: the last reading, for
-    /// whether Wi-Fi may be turned on.
+    /// also sends what is pending (positions and highlights) while sending
+    /// is Automatic. `generation` comes back with the reply. `battery`: the
+    /// last reading, for whether Wi-Fi may be turned on.
     Pull { book: Book, generation: u64, trigger: Trigger, battery: Option<Battery> },
     /// Queues a position read here and, while sending is Automatic, sends
     /// what is pending.
     Push { book: Book, local: Local, trigger: Trigger, battery: Option<Battery> },
-    /// Sends what is pending (sending Automatic only). `battery` as for
-    /// [`Job::Pull`].
+    /// Sends what is pending, positions and highlights (sending Automatic
+    /// only). `battery` as for [`Job::Pull`].
     Flush { trigger: Trigger, battery: Option<Battery> },
     /// Queues a position without sending it: quitting can't wait for the
     /// network. The next send, after the next launch, takes it.
     Queue { book: Book, local: Local },
     /// Queues `page`, the open book's page on screen, sends what is pending, then asks for the
     /// open book's record, in Manual too. `id` comes back with the answer.
-    SyncNow { id: u64, open: Option<(Book, u64)>, page: Option<Local> },
-    /// *Test connection*: checks the address and login (Manual too).
+    /// `sleeps`: `Shared::sleeps` when it was asked; a sleep since then, even
+    /// before the job starts, ends its highlights.
+    SyncNow { id: u64, open: Option<(Book, u64)>, page: Option<Local>, sleeps: u64 },
+    /// *Test connection*: checks the address and login (Manual too). A
+    /// server that didn't take highlights is tried again after it.
     Check { id: u64 },
+    /// The highlights of the book with this id changed and are saved. Marks
+    /// it to send, with no network; taken with sync Off too, so they go
+    /// once it is on.
+    Annotated { book: String },
+    /// *Send highlights* was turned on (after the setting is saved):
+    /// highlights from before go with the next sends.
+    HighlightsOn,
 }
 
 /// What Settings or the Top Drawer asks for; [`Service::ask`] sends it.
@@ -177,12 +193,20 @@ pub struct Status {
     pub last_login: Option<Login>,
     /// The login a 401 answered: automatic sync waits until it changes.
     pub stopped: Option<Login>,
+    /// The account ([`Login::account`]) whose server has no clippings API.
+    pub clippings_unsupported: Option<String>,
 }
 impl Status {
     /// A 401 stopped automatic sync for `config`'s login (a changed login
     /// lifts it before any request goes out).
     pub fn stopped_for(&self, config: &Config) -> bool {
         self.stopped.as_ref() == Some(&config.login())
+    }
+
+    /// `config`'s server doesn't take highlights, as far as the last send
+    /// showed.
+    pub fn clippings_unsupported_for(&self, config: &Config) -> bool {
+        self.clippings_unsupported.as_ref().is_some_and(|account| *account == config.login().account())
     }
 
     /// How the last request with `config`'s login and server ended.
@@ -229,6 +253,7 @@ pub(crate) struct Hooks {
     /// Each available library book's file by id, to name again a pending
     /// book whose key no longer holds.
     pub book_paths: Box<dyn Fn() -> HashMap<String, PathBuf> + Send>,
+    pub highlights: clippings::Hooks,
 }
 
 enum Message {
@@ -254,6 +279,11 @@ struct Shared {
     /// The open's page on screen, with that open's generation, for *Sync
     /// now*.
     page: Option<(u64, Local)>,
+    /// Verso is quitting: sending highlights stops for the jobs behind it.
+    quitting: bool,
+    /// How many times the device went to sleep: each ends *Sync now*'s
+    /// highlights.
+    sleeps: u64,
 }
 
 /// The handle in `Store`. Dropping it ends the thread after its job.
@@ -274,6 +304,7 @@ impl Service {
         let books = store.clone();
         let library = store.clone();
         let paths = store.clone();
+        let highlights = clippings::Hooks::new(&store);
         let hooks = Hooks {
             config: Box::new(move || store.settings().progress_sync),
             server: Box::new(|config, device_id, total| {
@@ -288,6 +319,7 @@ impl Service {
             seen: Box::new(move |id| books.book(id).sync_seen),
             opened_books: Box::new(move || opened_books(&library)),
             book_paths: Box::new(move || book_paths(&paths)),
+            highlights,
         };
         Arc::new(Self::with(path, hooks))
     }
@@ -297,20 +329,9 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("verso-sync".into()).spawn(move || {
-            let state = load_state(&path);
-            Worker {
-                path,
-                loaded: state.is_some(),
-                state: state.unwrap_or_default(),
-                hooks,
-                server: None,
-                deadline: None,
-                backoff: Backoff::default(),
-                check_due: None,
-                stopped: None,
-                shared: thread_shared,
-            }
-            .run(rx)
+            let worker = Worker::new(path, hooks, thread_shared, rx);
+            worker.publish_highlights();
+            worker.run()
         });
         let jobs = match spawned {
             Ok(_) => Some(tx),
@@ -344,7 +365,7 @@ impl Service {
     /// Sends *Sync now* (with the reader's open book and its unsent page) or *Test connection*
     /// for `asker`; returns the id its answer comes back with.
     pub fn ask(&self, asker: Asker, ask: Ask) -> u64 {
-        let (id, open, page) = {
+        let (id, open, page, sleeps) = {
             let mut shared = lock(&self.shared);
             shared.next_id += 1;
             let id = shared.next_id;
@@ -354,10 +375,10 @@ impl Service {
                 Ask::SyncNow => shared.page.clone().filter(|(g, _)| open.as_ref().is_some_and(|(_, o)| o == g)),
                 Ask::Check => None,
             };
-            (id, open, page.map(|(_, local)| local))
+            (id, open, page.map(|(_, local)| local), shared.sleeps)
         };
         let sent = match ask {
-            Ask::SyncNow => self.send(Job::SyncNow { id, open, page }),
+            Ask::SyncNow => self.send(Job::SyncNow { id, open, page, sleeps }),
             Ask::Check => self.send(Job::Check { id }),
         };
         if !sent {
@@ -432,8 +453,27 @@ impl Service {
         }
     }
 
-    /// Waits up to `timeout` until every job sent before has run; false
-    /// when one still runs (a request waiting on the network).
+    /// The device is going to sleep: *Sync now*'s highlights end after the
+    /// request under way and let go of Wi-Fi (what is left stays due).
+    pub fn sleeping(&self) {
+        lock(&self.shared).sleeps += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleeps(&self) -> u64 {
+        lock(&self.shared).sleeps
+    }
+
+    /// For exit: stops sending highlights after the request under way (what
+    /// is left stays due), then waits like [`Self::wait_idle_for`].
+    pub fn quit(&self, timeout: Duration) -> bool {
+        lock(&self.shared).quitting = true;
+        self.wait_idle_for(timeout)
+    }
+
+    /// Waits up to `timeout` until every job sent before has run, all of a
+    /// *Sync now*'s highlights included; false when one still runs (a
+    /// request waiting on the network).
     pub fn wait_idle_for(&self, timeout: Duration) -> bool {
         let (tx, rx) = mpsc::channel();
         if !lock(&self.jobs).as_ref().is_some_and(|jobs| jobs.send(Message::Ping(tx)).is_ok()) {
@@ -636,27 +676,91 @@ struct Worker {
     check_due: Option<u64>,
     /// The login a 401 answered.
     stopped: Option<Login>,
+    /// A position request in this job got a proper answer: what is wrong
+    /// with a highlights answer isn't the login or a Wi-Fi login page.
+    answered: bool,
+    highlights: clippings::Highlights,
+    /// *Sync now*'s highlights, set aside for the jobs that came meanwhile.
+    rest: Option<clippings::Rest>,
     shared: Arc<Mutex<Shared>>,
+    rx: mpsc::Receiver<Message>,
+    /// A message `job_waiting` took from `rx`: the next to run.
+    next: Option<Message>,
+    /// Pings that came during a *Sync now*, answered once `rest` is done.
+    pings: Vec<mpsc::Sender<()>>,
 }
 
 impl Worker {
-    fn run(mut self, rx: mpsc::Receiver<Message>) {
+    fn new(path: PathBuf, hooks: Hooks, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Message>) -> Self {
+        let state = load_state(&path);
+        Self {
+            highlights: clippings::Highlights::new(&path),
+            path,
+            loaded: state.is_some(),
+            state: state.unwrap_or_default(),
+            hooks,
+            server: None,
+            deadline: None,
+            backoff: Backoff::default(),
+            check_due: None,
+            stopped: None,
+            answered: false,
+            rest: None,
+            shared,
+            rx,
+            next: None,
+            pings: Vec::new(),
+        }
+    }
+
+    /// Whether a job waits behind the one running (or the handle is gone),
+    /// so *Sync now*'s highlights make way. Pings don't count: they wait for
+    /// those highlights.
+    fn job_waiting(&mut self) -> bool {
+        while self.next.is_none() {
+            match self.rx.try_recv() {
+                Ok(Message::Ping(done)) => self.pings.push(done),
+                Ok(message) => self.next = Some(message),
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => return true,
+            }
+        }
+        true
+    }
+
+    fn run(mut self) {
         loop {
-            // A back-off with positions still to send or a check due
-            // retries by itself. A check still due after the back-off
+            if self.rest.is_none() {
+                for done in self.pings.drain(..) {
+                    let _ = done.send(());
+                }
+            }
+            // A back-off with positions or highlights still to send or a
+            // check due retries by itself. A check still due after the back-off
             // ended early (a successful Test connection) runs now.
             let retry = match self.backoff.until {
-                Some(until) => (!self.state.pending.is_empty() || self.check_due.is_some()).then_some(until),
+                Some(until) => {
+                    let due = !self.state.pending.is_empty()
+                        || self.check_due.is_some()
+                        || self.highlights_due(&(self.hooks.config)());
+                    due.then_some(until)
+                }
                 None => self.check_due.map(|_| Instant::now()),
             };
+            let retry_now = retry.is_some_and(|until| until <= Instant::now());
+            if !retry_now && self.rest.is_some() && !self.job_waiting() {
+                self.resume_highlights();
+                continue;
+            }
             let message = match retry {
-                Some(until) if until <= Instant::now() => Message::Job(Box::new(self.retry())),
-                Some(until) => match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                _ if retry_now => Message::Job(Box::new(self.retry())),
+                _ if self.next.is_some() => self.next.take().expect("just checked"),
+                Some(until) => match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(message) => message,
                     Err(mpsc::RecvTimeoutError::Timeout) => Message::Job(Box::new(self.retry())),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 },
-                None => match rx.recv() {
+                None => match self.rx.recv() {
                     Ok(message) => message,
                     Err(_) => break,
                 },
@@ -691,7 +795,18 @@ impl Worker {
     }
 
     fn job(&mut self, job: Job) {
+        // Before the gates: highlights made while sync is Off, or before
+        // a login is set, still go later.
+        self.load_highlights();
+        match job {
+            Job::Annotated { ref book } => return self.annotated(book),
+            Job::HighlightsOn => return self.highlights_on(),
+            _ => {}
+        }
+        self.answered = false;
         let config = (self.hooks.config)();
+        // Another login's job scopes the state to it.
+        self.rest.take_if(|rest| !rest.allowed(&config));
         if !config.on {
             // Settings and the Top Drawer wait for these.
             if let Job::SyncNow { id, .. } | Job::Check { id } = job {
@@ -722,6 +837,7 @@ impl Worker {
         if self.state.for_login(&fingerprint) {
             self.save();
         }
+        self.highlights_login(&config.login().account());
         match job {
             Job::Pull { book, generation, trigger, battery } => {
                 // An open that has been replaced: its reply would be dropped
@@ -742,7 +858,7 @@ impl Worker {
                 // retry's. Nothing pending holds no Wi-Fi.
                 let sends = matches!(trigger, Trigger::Wake | Trigger::Retry)
                     && self.sends(&config)
-                    && !self.state.pending.is_empty();
+                    && (!self.state.pending.is_empty() || self.highlights_due(&config));
                 let blocked = self.backoff.blocked(Instant::now());
                 // A check the back-off stops waits for its end. A trigger
                 // that doesn't check keeps one already due.
@@ -772,13 +888,16 @@ impl Worker {
                     }
                     None => false,
                 };
-                if sends {
-                    let _ = self.flush(&config, Some(&book));
-                }
+                let sent = if sends { self.flush(&config, Some(&book)) } else { Ok(()) };
                 // After the send, so a record that stopped this wake's own
                 // send is offered now, not at the next open or wake.
                 if !replied {
                     self.remembered(&book, generation);
+                }
+                if sends && clippings::went_through(&sent) {
+                    self.send_highlights(&config, Some(&book.id));
+                } else if replied {
+                    self.backfill_highlights(&config);
                 }
             }
             Job::Push { book, local, trigger, battery } => {
@@ -788,7 +907,9 @@ impl Worker {
                 if self.sends(&config) && !self.backoff.blocked(Instant::now()) {
                     let Ok(_hold) = (self.hooks.reach)(trigger, battery, config.wifi) else { return };
                     self.deadline = (trigger == Trigger::Sleep).then(|| Instant::now() + SLEEP_SEND);
-                    let _ = self.flush(&config, Some(&book));
+                    if clippings::went_through(&self.flush(&config, Some(&book))) {
+                        self.send_highlights(&config, Some(&book.id));
+                    }
                     self.deadline = None;
                 }
             }
@@ -796,33 +917,53 @@ impl Worker {
                 self.queue(&config, &book, local);
             }
             Job::Flush { trigger, battery } => {
-                if self.state.pending.is_empty() || !self.sends(&config) || self.backoff.blocked(Instant::now()) {
+                let due = !self.state.pending.is_empty() || self.highlights_due(&config);
+                if !due || !self.sends(&config) || self.backoff.blocked(Instant::now()) {
                     return;
                 }
                 let Ok(_hold) = (self.hooks.reach)(trigger, battery, config.wifi) else { return };
                 let open = lock(&self.shared).open.as_ref().map(|(book, _)| book.clone());
-                let _ = self.flush(&config, open.as_ref());
+                self.deadline = (trigger == Trigger::Sleep).then(|| Instant::now() + SLEEP_SEND);
+                if clippings::went_through(&self.flush(&config, open.as_ref())) {
+                    let open = open.as_ref().map(|book| book.id.as_str());
+                    self.send_highlights(&config, open);
+                }
+                self.deadline = None;
             }
-            Job::SyncNow { id, open, page } => {
+            Job::SyncNow { id, open, page, sleeps } => {
                 // Queued first, so it waits in `pending` when offline.
                 if let (Some((book, _)), Some(local)) = (&open, page) {
                     self.queue(&config, book, local);
                 }
-                let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
+                let hold = (self.hooks.reach)(Trigger::SyncNow, None, config.wifi);
+                // This one sends what an earlier one left. Its hold goes
+                // after the new one is taken, so Wi-Fi stays on.
+                self.rest = None;
+                let result = match &hold {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
-                    Ok(_hold) => {
+                    Ok(_) => {
                         log::info!("sync: sync now: {}", config.login().log_label(&self.state.device_id));
                         self.backfill(&config);
                         self.sync_now(&config, open.as_ref())
                     }
                 };
                 log::info!("sync: sync now: {}", result_label(&result));
+                // Answered before the highlights, which may take a while and
+                // keep `hold` until they end.
+                let reached = clippings::went_through(&result);
                 self.reply(Reply::Answered { id, result });
+                if reached {
+                    self.recheck_highlights();
+                    self.retry_refused_highlights();
+                    let open = open.as_ref().map(|(book, _)| book.id.as_str());
+                    self.sync_now_highlights(&config, open, sleeps, hold.ok().flatten());
+                }
             }
             Job::Check { id } => {
-                let result = match (self.hooks.reach)(Trigger::SyncNow, None, config.wifi) {
+                let hold = (self.hooks.reach)(Trigger::SyncNow, None, config.wifi);
+                let result = match &hold {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
-                    Ok(_hold) => {
+                    Ok(_) => {
                         log::info!("sync: test connection: {}", config.login().log_label(&self.state.device_id));
                         self.server(&config).check()
                     }
@@ -838,12 +979,27 @@ impl Worker {
                         self.stopped = None;
                         self.backoff.succeed();
                     }
-                    Err(SyncError::Unauthorized) => self.stopped = Some(config.login()),
+                    Err(SyncError::Unauthorized) => {
+                        self.stopped = Some(config.login());
+                        self.rest = None;
+                    }
                     Err(_) => {}
                 }
                 lock(&self.shared).status.stopped = self.stopped.clone();
+                let works = result.is_ok();
                 self.reply(Reply::Answered { id, result });
+                if works {
+                    self.recheck_highlights();
+                    if self.sends(&config) {
+                        let open = lock(&self.shared).open.as_ref().map(|(book, _)| book.id.clone());
+                        self.send_highlights(&config, open.as_deref());
+                    } else {
+                        self.highlights_rechecked();
+                    }
+                }
             }
+            // Taken before the gates.
+            Job::Annotated { .. } | Job::HighlightsOn => {}
         }
     }
 
@@ -907,7 +1063,12 @@ impl Worker {
         self.server(config);
         let server = &self.server.as_ref().expect("just built").2;
         match self.state.key(id, path, &stamp, config.matching, || server.book_key(path)) {
-            Ok(named) => Some(named),
+            Ok((key, changed)) => {
+                if changed {
+                    self.highlights_renamed(id, &key);
+                }
+                Some((key, changed))
+            }
             Err(e) => {
                 log::warn!("sync: naming book {id}: {e}");
                 None
@@ -1093,11 +1254,7 @@ impl Worker {
             && let Some(err) =
                 unreadable.or_else(|| last_rejected.clone().filter(|_| config.preset != Preset::BookOrbit))
         {
-            lock(&self.shared).status = Status {
-                last: Some((unix_now(), Err(err.clone()))),
-                last_login: Some(config.login()),
-                stopped: self.stopped.clone(),
-            };
+            self.show(config, Err(err.clone()));
             return Err(err);
         }
         if succeeded == 0 && last_rejected.is_some() {
@@ -1120,6 +1277,7 @@ impl Worker {
         self.in_time()?;
         let remote =
             self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
+        self.answered = true;
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
                 log::info!("sync: book {id} has a newer position on another device; not sending");
@@ -1188,6 +1346,7 @@ impl Worker {
             .map(|remote| remote.map(|r| r.read_under(config.matching, &key, &config.login().fingerprint())));
         self.outcome(config, result.as_ref().map(|_| ()).map_err(Clone::clone));
         let remote = result?;
+        self.answered = true;
         if self.check_due == Some(generation) {
             self.check_due = None;
         }
@@ -1252,12 +1411,19 @@ impl Worker {
                 self.backoff.fail(now, None);
             }
         }
+        // A back-off or a stop that came up ends *Sync now*'s highlights too.
+        if !matches!(result, Ok(()) | Err(SyncError::Conflict)) {
+            self.rest = None;
+        }
+        self.show(config, result);
+    }
+
+    /// Puts the last result in `Status`.
+    fn show(&self, config: &Config, result: Result<(), SyncError>) {
         let mut shared = lock(&self.shared);
-        shared.status = Status {
-            last: Some((unix_now(), result)),
-            last_login: Some(config.login()),
-            stopped: self.stopped.clone(),
-        };
+        shared.status.last = Some((unix_now(), result));
+        shared.status.last_login = Some(config.login());
+        shared.status.stopped = self.stopped.clone();
     }
 
     fn reply(&self, reply: Reply) {

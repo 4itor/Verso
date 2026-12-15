@@ -22,7 +22,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
 };
 
@@ -290,6 +290,20 @@ fn valid_id(id: &str) -> bool {
 fn manifest_path(store: &Store, book: &str) -> Result<PathBuf> {
     ensure!(valid_id(book), "invalid annotation book identity");
     Ok(store.annotation_dir().join(format!("book-{book}.json")))
+}
+/// The annotation ids with a manifest, from one listing of the folder. Empty
+/// when there is no folder yet.
+pub fn manifest_ids(store: &Store) -> std::io::Result<HashSet<String>> {
+    let entries = match std::fs::read_dir(store.annotation_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) => return Err(e),
+    };
+    let ids = entries.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        Some(name.to_str()?.strip_prefix("book-")?.strip_suffix(".json")?.to_owned())
+    });
+    Ok(ids.collect())
 }
 /// The import identities a book's manifest holds (`Manifest::sources`),
 /// without reading its records. Empty when it has no manifest.

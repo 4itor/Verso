@@ -5,6 +5,8 @@ use super::*;
 impl State {
     pub fn save(&mut self) {
         self.pending = true;
+        self.changed = true;
+        self.unread_saves += 1;
         self.quiet = false;
         if let Some(w) = &self.service {
             w.send(worker::Command::Save(self.collection.clone()));
@@ -58,9 +60,13 @@ impl State {
             }
             worker::Reply::Saved(result) => {
                 self.pending = false;
+                self.unread_saves = self.unread_saves.saturating_sub(1);
                 let quiet = std::mem::take(&mut self.quiet);
                 match result {
                     Ok(()) => {
+                        self.saved = true;
+                        // The last save holds every edit before it.
+                        self.changed = self.unread_saves > 0;
                         let retried = self.save_error.take().is_some();
                         let key = if retried { "notes-saved-after-retry" } else { "notes-saved" };
                         (retried || !quiet).then(|| self.l10n.t(key).into_owned())

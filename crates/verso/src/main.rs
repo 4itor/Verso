@@ -853,7 +853,7 @@ fn run() -> Result<i32> {
     // Quitting queued the open book's page; let the sync thread save it.
     // A request already waiting on the network isn't waited for.
     if let Some(sync) = store.sync_started()
-        && !sync.wait_idle_for(Duration::from_secs(2))
+        && !sync.quit(Duration::from_secs(2))
     {
         log::warn!("sync: still busy at exit; a page queued by quitting may not be saved");
     }

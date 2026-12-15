@@ -1366,6 +1366,11 @@ impl App {
         if let Some((dark, _)) = self.dark_pending.take() {
             self.canvas.set_dark(dark);
         }
+        // Before the reader's send for sleep: that one waits for a *Sync now*
+        // under way to stop.
+        if let Some(sync) = self.services.as_ref().and_then(|services| services.store.sync_started()) {
+            sync.sleeping();
+        }
         for s in &mut self.stack {
             s.on_sleep();
         }

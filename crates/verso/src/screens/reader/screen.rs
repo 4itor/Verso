@@ -436,6 +436,7 @@ impl Screen for Reader {
         }
         let bookmarked = self.page_bookmarked();
         if self.annotations.drain(self.cache.generation, &self.worker, cx) {
+            self.sync_annotated();
             if let Overlay::Highlights(view) = &mut self.overlay {
                 let numbering = notes_numbering_for(&self.page_map, &self.bars, &self.settings, self.pdf.is_some());
                 view.refresh_keep(&self.annotations, numbering);
@@ -536,7 +537,7 @@ impl Screen for Reader {
         if let Err(e) = self.save_all() {
             log::error!("saving before sleep: {e:#}");
         }
-        self.queue_sync(crate::sync::service::Trigger::Sleep);
+        self.sync_sleep();
         // Sleep interrupts reading; after wake the bars show the new time.
         self.bars.sampler.reset();
         self.bars.live_due = true;

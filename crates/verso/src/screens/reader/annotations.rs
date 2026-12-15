@@ -70,6 +70,13 @@ pub(super) struct State {
     pub load_error: Option<String>,
     /// The latest save failed and its snapshot is waiting for a retry.
     pub save_error: Option<String>,
+    /// Saves whose reply wasn't read yet.
+    pub unread_saves: usize,
+    /// An edit sync wasn't told about, its reply unread or its save failed:
+    /// close, sleep and quit tell it once their flush has saved it.
+    pub changed: bool,
+    /// A save's success was read: the reader tells sync (`Job::Annotated`).
+    pub saved: bool,
     /// Reading, parsing or validating the chosen KOReader file failed, or its
     /// preview became stale. Shown only in Import, separate from save retries.
     pub import_error: Option<String>,

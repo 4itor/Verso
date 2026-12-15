@@ -11,6 +11,7 @@ use crate::i18n::L10n;
 use crate::koreader::bulk::{Event, ImportPhase, Imported, Job, Preview, Scan, UNREADABLE_SHOWN};
 use crate::platform::Waker;
 use crate::store::Store;
+use crate::sync::service::Job as SyncJob;
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
@@ -86,6 +87,13 @@ impl Flow {
         self.job = None;
     }
 
+    /// Tells progress sync which books' highlights changed.
+    fn mark_highlighted(&self, result: &Imported) {
+        for book in &result.highlighted {
+            self.store.sync().send(SyncJob::Annotated { book: book.clone() });
+        }
+    }
+
     fn apply(&mut self, event: Event, l10n: L10n) -> Option<String> {
         match event {
             Event::Scanning(done, total) => {
@@ -100,21 +108,24 @@ impl Flow {
                 self.stage = Stage::Importing(phase, done, total);
                 None
             }
-            Event::Imported(result) => match result.error {
-                None => {
-                    let text = imported_text(&result, l10n);
-                    self.stage = Stage::Done(result);
-                    Some(text)
+            Event::Imported(result) => {
+                self.mark_highlighted(&result);
+                match result.error {
+                    None => {
+                        let text = imported_text(&result, l10n);
+                        self.stage = Stage::Done(result);
+                        Some(text)
+                    }
+                    Some(ref e) => {
+                        log::error!("KOReader import: {e:#}");
+                        let error = e.to_string();
+                        let mut result = result;
+                        result.error = None;
+                        self.stage = Stage::Failed(FlowError::Save { imported: result, error });
+                        None
+                    }
                 }
-                Some(ref e) => {
-                    log::error!("KOReader import: {e:#}");
-                    let error = e.to_string();
-                    let mut result = result;
-                    result.error = None;
-                    self.stage = Stage::Failed(FlowError::Save { imported: result, error });
-                    None
-                }
-            },
+            }
         }
     }
 
@@ -183,6 +194,21 @@ impl Flow {
         match &self.stage {
             Stage::Preview(scan) => Some(&scan.preview),
             _ => None,
+        }
+    }
+}
+
+/// Quitting can drop the screen while the import writes. It finishes first,
+/// and the result no one read still tells sync which highlights changed.
+impl Drop for Flow {
+    fn drop(&mut self) {
+        if !self.importing() {
+            return;
+        }
+        for event in self.job.take().map(|mut job| job.finish()).unwrap_or_default() {
+            if let Event::Imported(result) = event {
+                self.mark_highlighted(&result);
+            }
         }
     }
 }
@@ -535,6 +561,7 @@ mod tests {
                 total: 26,
                 highlights_written: 22,
                 highlights_total: 22,
+                highlighted: Vec::new(),
                 error: None,
             }),
             l10n,
@@ -549,5 +576,41 @@ mod tests {
         hl_flow.import();
         assert_eq!(hl_flow.text(l10n), ("Importing highlights… 0 of 4".into(), "".into()));
         hl_flow.job = None;
+    }
+
+    /// The books a bulk import highlighted are marked for sync, with sync
+    /// Off too, also when the screen goes (Verso quits) before reading the
+    /// result.
+    #[test]
+    fn a_bulk_import_marks_the_books_whose_highlights_changed() {
+        use crate::sync::clippings::ClippingsState;
+        use crate::sync::service::tests::setup_with;
+        let t = setup_with(None, Box::new(|_, _, _| Ok(None)));
+        let store = Store::at(t.data.clone()).with_sync(t.service.clone());
+        let imported = |book: &str| {
+            Event::Imported(Imported {
+                written: 0,
+                total: 0,
+                highlights_written: 1,
+                highlights_total: 1,
+                highlighted: vec![book.into()],
+                error: None,
+            })
+        };
+        let flow = |job| Flow {
+            store: store.clone(),
+            waker: Waker::new(|| {}),
+            stage: Stage::Importing(ImportPhase::Highlights, 0, 1),
+            job,
+        };
+        let due = || {
+            t.service.wait_idle();
+            let state = ClippingsState::load(&ClippingsState::path(&t.data)).unwrap();
+            state.due.into_iter().collect::<Vec<_>>()
+        };
+        flow(None).apply(imported("a"), L10n::default());
+        assert_eq!(due(), ["a"]);
+        drop(flow(Some(Job::ended_with(imported("b")))));
+        assert_eq!(due(), ["a", "b"]);
     }
 }

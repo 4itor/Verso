@@ -9,6 +9,7 @@
 //! A push may carry the book's `metadata` ([`Details`]). Only an `http://`
 //! address gets a client that allows plain HTTP; any other refuses it,
 //! redirects included.
+use super::clippings::Item;
 use super::{Config, Details, Key, Local, Matching, Preset, Remote, Server, SyncError};
 use crate::document::{Position, pdf};
 use crate::net::{Answer, Client, FetchError};
@@ -140,6 +141,29 @@ impl Server for Kosync {
         let answer = self.get("/users/auth")?;
         if answer.status == 200 { Ok(()) } else { Err(status_error(&answer)) }
     }
+
+    /// PUTs one batch to the clippings API; a batch counts as sent only
+    /// when the server's `accepted` equals its item count (the caller
+    /// compares). A 2xx without that count is unreadable.
+    fn send_clippings(&self, key: &Key, items: &[Item]) -> Result<usize, SyncError> {
+        let url = format!("{}/api/v1/clippings/{}", self.base, key.0);
+        let body = serde_json::json!({ "items": items });
+        let answer =
+            self.client.put_json(&url, &self.headers(), body.to_string().as_bytes(), MAX_REPLY).map_err(fetch_error)?;
+        if !(200..300).contains(&answer.status) {
+            if answer.status == 403
+                && let Some(code) = refusal_code(&answer.body)
+            {
+                log::info!("sync: clippings: the server refused a batch of {} (code {code})", items.len());
+            }
+            return Err(status_error(&answer));
+        }
+        let accepted = serde_json::from_slice::<Value>(&answer.body)
+            .ok()
+            .and_then(|v| v.get("accepted").and_then(Value::as_u64))
+            .and_then(|n| usize::try_from(n).ok());
+        accepted.ok_or(SyncError::Unreadable)
+    }
 }
 
 /// A position as kosync's `progress`: KOReader's 1-based page for a paged
@@ -224,6 +248,12 @@ fn metadata(details: &Details) -> Option<Value> {
         .map(|(k, v)| (k.to_owned(), Value::String(v.clone())))
         .collect();
     (!object.is_empty()).then_some(Value::Object(object))
+}
+
+/// The server's own `code` in a 403's body. Only a number: the rest of the
+/// body is the server's to write, and this is logged.
+fn refusal_code(body: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<Value>(body).ok()?.get("code")?.as_u64()
 }
 
 fn status_error(answer: &Answer) -> SyncError {

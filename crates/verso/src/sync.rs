@@ -7,12 +7,14 @@
 //! the cached book keys and what is still to send; the last remote position
 //! offered for a book is `BookState::sync_seen`. `service` is the
 //! `verso-sync` thread that applies them. `kosync` is the one adapter: the
-//! KOReader sync protocol, which BookOrbit speaks too.
+//! KOReader sync protocol, which BookOrbit speaks too. `clippings` carries
+//! highlights to a CrossPoint Sync server (upload only).
 use crate::document::Position;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 
+pub mod clippings;
 pub mod kosync;
 pub mod service;
 pub mod state;
@@ -20,7 +22,7 @@ pub mod state;
 mod tests;
 
 /// How a server names a book (kosync: the partial MD5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key(pub String);
 
 /// Optional metadata sent when [`Config::send_details`] is on. Servers can
@@ -194,6 +196,12 @@ pub trait Server: Send + Sync {
     /// Sends a position, with the book's details when given; returns the
     /// server's timestamp for it.
     fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<u64, SyncError>;
+    /// Sends a batch of highlight items for the book `key` named; returns
+    /// how many the server accepted. The default answers 404 (no clippings
+    /// API), which is what a server without one says.
+    fn send_clippings(&self, _key: &Key, _items: &[clippings::Item]) -> Result<usize, SyncError> {
+        Err(SyncError::Status(404))
+    }
     /// *Test connection*.
     fn check(&self) -> Result<(), SyncError>;
 }
@@ -371,6 +379,14 @@ impl Default for BookDetails {
     }
 }
 
+/// Whether highlights go to the server, per preset. Its own type because
+/// both start off, unlike [`BookDetails`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SendHighlights {
+    pub crosspoint: bool,
+    pub other: bool,
+}
+
 /// `settings.json` `progress_sync`. The password is never stored: kosync
 /// takes its MD5 as the key. Problem reports redact the address, username
 /// and key (`report.sh`).
@@ -394,6 +410,8 @@ pub struct Config {
     pub matching: Matching,
     /// Sends each book's [`Details`] with its position.
     pub send_details: BookDetails,
+    /// Sends highlights to the server (CrossPoint and Other only).
+    pub send_highlights: SendHighlights,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -411,6 +429,7 @@ impl Default for Config {
             key: String::new(),
             matching: Matching::default(),
             send_details: BookDetails::default(),
+            send_highlights: SendHighlights::default(),
         }
     }
 }
@@ -428,6 +447,22 @@ impl Config {
             Preset::BookOrbit | Preset::Koreader => {}
             Preset::CrossPoint => self.send_details.crosspoint = on,
             Preset::Other => self.send_details.other = on,
+        }
+    }
+
+    pub fn send_highlights(&self) -> bool {
+        match self.preset {
+            Preset::BookOrbit | Preset::Koreader => false,
+            Preset::CrossPoint => self.send_highlights.crosspoint,
+            Preset::Other => self.send_highlights.other,
+        }
+    }
+
+    pub fn set_send_highlights(&mut self, on: bool) {
+        match self.preset {
+            Preset::BookOrbit | Preset::Koreader => {}
+            Preset::CrossPoint => self.send_highlights.crosspoint = on,
+            Preset::Other => self.send_highlights.other = on,
         }
     }
 
@@ -484,6 +519,13 @@ impl Login {
             hash.update(format!("{:?}", self.matching).as_bytes());
         }
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The fingerprint without the password, for `sync-clippings.json`: a
+    /// mistyped or changed password is still the same account, whose sent
+    /// and removed highlights must not be forgotten.
+    pub fn account(&self) -> String {
+        Self { key: String::new(), ..self.clone() }.fingerprint()
     }
 
     /// The login for the log, which never holds the address or username:
@@ -589,6 +631,7 @@ impl<'de> Deserialize<'de> for Config {
         let v = serde_json::Value::deserialize(d)?;
         let d = Self::default();
         let details = &v["send_details"];
+        let highlights = &v["send_highlights"];
         let mut config = Self {
             on: field(&v, "on").unwrap_or(d.on),
             check: field(&v, "check").unwrap_or(d.check),
@@ -605,6 +648,10 @@ impl<'de> Deserialize<'de> for Config {
             send_details: BookDetails {
                 crosspoint: field(details, "crosspoint").unwrap_or(d.send_details.crosspoint),
                 other: field(details, "other").unwrap_or(d.send_details.other),
+            },
+            send_highlights: SendHighlights {
+                crosspoint: field(highlights, "crosspoint").unwrap_or(d.send_highlights.crosspoint),
+                other: field(highlights, "other").unwrap_or(d.send_highlights.other),
             },
         };
         // The old single switch only tells us the choice for the saved preset.

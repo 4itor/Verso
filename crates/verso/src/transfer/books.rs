@@ -56,7 +56,7 @@ impl Books {
         // One listing each of the saved states and annotations, then only
         // the books shown are read.
         let saved = self.store.book_state_ids();
-        let annotated = annotation_manifests(&self.store);
+        let annotated = annotations::manifest_ids(&self.store).unwrap_or_default();
 
         let books = title_order(&index.books);
 
@@ -389,7 +389,7 @@ impl Books {
         }
         let index = self.library.current();
         let books = title_order(&index.books);
-        let annotated = annotation_manifests(&self.store);
+        let annotated = annotations::manifest_ids(&self.store).unwrap_or_default();
         for book in books {
             if stop.check().is_err() {
                 return Err(err(503, "Wi-Fi transfer is stopping."));
@@ -720,19 +720,6 @@ fn destination_folders(index: &LibraryIndex, roots: &[PathBuf]) -> (Option<PathB
         }
     }
     (default_folder, folders)
-}
-
-/// The `annotation_id`s with a manifest, from one listing of `data/annotations/`.
-fn annotation_manifests(store: &Store) -> HashSet<String> {
-    let Ok(entries) = std::fs::read_dir(store.annotation_dir()) else { return HashSet::new() };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let id = name.to_str()?.strip_prefix("book-")?.strip_suffix(".json")?;
-            Some(id.to_owned())
-        })
-        .collect()
 }
 
 /// How many highlights and notes a book's manifest lists (0 if it can't be read).

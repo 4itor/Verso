@@ -144,16 +144,19 @@ fn switching_presets_keeps_the_login() {
     let (t, screen, mut page) = server_page(&store);
     assert_eq!(PageId::SyncServer.summary(&store), "BookOrbit");
     assert!(!page.row_ids().contains(&"send_details"));
+    assert!(!page.row_ids().contains(&"send_highlights"), "no highlights for BookOrbit");
     let presets = page.control("preset").columns(PRESETS.len(), 0);
     tap(&mut page, &t, screen, presets[1]);
     assert_eq!(store.settings().progress_sync, Config { preset: Preset::Koreader, ..login.clone() });
     draw(&mut page, &t, screen);
     assert!(!page.row_ids().contains(&"address"), "KOReader's server has its own address");
     assert!(!page.row_ids().contains(&"send_details"));
+    assert!(!page.row_ids().contains(&"send_highlights"), "no highlights for KOReader");
     tap(&mut page, &t, screen, presets[3]);
     assert_eq!(store.settings().progress_sync, Config { preset: Preset::Other, ..login });
     draw(&mut page, &t, screen);
     assert!(page.row_ids().contains(&"address"));
+    assert!(page.row_ids().contains(&"send_highlights"), "highlights for Other");
     let details = page.control("send_details");
     tap(&mut page, &t, screen, details);
     assert!(store.settings().progress_sync.send_details());
@@ -309,6 +312,7 @@ fn the_stopped_note_shows_while_either_direction_is_automatic() {
         last: Some((100, Err(crate::sync::SyncError::Network("dns error: very long transport detail".into())))),
         last_login: Some(login.login()),
         stopped: None,
+        ..Default::default()
     };
     let sync = Config { on: true, ..login };
     assert_eq!(
@@ -416,4 +420,86 @@ fn sync_options_disabled_states_and_search() {
     assert!(pages("sync options").contains(&(PageId::ProgressSyncOptions, None)));
     assert!(pages("turn wifi on to sync").contains(&(PageId::ProgressSyncOptions, Some("wifi"))));
     assert!(pages("send while reading").contains(&(PageId::ProgressSyncOptions, Some("send_every"))));
+}
+#[test]
+fn send_highlights_switch_saves_per_preset_and_asks_for_a_backfill() {
+    use crate::sync::clippings::ClippingsState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    let config = Config {
+        on: true,
+        preset: Preset::CrossPoint,
+        username: "reader".into(),
+        key: "5f4d".into(),
+        ..Config::default()
+    };
+    // A backfill already ran for this server, before the service starts.
+    ClippingsState { login: config.login().account(), backfilled: true, ..Default::default() }
+        .save(&ClippingsState::path(&dir.path().join("data")))
+        .unwrap();
+    store.update_settings(|s| s.progress_sync = config).unwrap();
+    let (t, screen, mut page) = server_page(&store);
+    assert!(page.row_ids().contains(&"send_highlights"));
+    assert!(
+        note(&page, "send_highlights").is_some_and(|n| n.contains("Nothing comes back")),
+        "the note says nothing comes back"
+    );
+    let highlights = page.control("send_highlights");
+    tap(&mut page, &t, screen, highlights);
+    assert!(store.settings().progress_sync.send_highlights(), "saved for CrossPoint");
+    let service = store.sync_started().expect("turning highlights on starts sync");
+    assert!(service.wait_idle_for(std::time::Duration::from_secs(5)));
+    let state = ClippingsState::load(&ClippingsState::path(&dir.path().join("data"))).unwrap();
+    assert!(!state.backfilled, "switching on asks for a backfill again");
+
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[3]);
+    assert!(!store.settings().progress_sync.send_highlights(), "not carried to Other");
+    draw(&mut page, &t, screen);
+    let highlights = page.control("send_highlights");
+    tap(&mut page, &t, screen, highlights);
+    assert!(store.settings().progress_sync.send_highlights(), "saved for Other");
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[2]);
+    assert!(store.settings().progress_sync.send_highlights(), "CrossPoint kept its own");
+}
+
+#[test]
+fn the_unsupported_note_shows_for_the_server_that_refused_highlights() {
+    use crate::sync::clippings::ClippingsState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    let config = Config {
+        on: true,
+        preset: Preset::CrossPoint,
+        username: "reader".into(),
+        key: "5f4d".into(),
+        ..Config::default()
+    };
+    ClippingsState { login: config.login().account(), unsupported: true, ..Default::default() }
+        .save(&ClippingsState::path(&dir.path().join("data")))
+        .unwrap();
+    store.update_settings(|s| s.progress_sync = config.clone()).unwrap();
+    let (t, screen, mut page) = server_page(&store);
+    store.sync();
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while !store.sync().status().clippings_unsupported_for(&config) {
+        assert!(Instant::now() < deadline, "the service publishes what it loaded");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut redraw = false;
+    with_cx(&t, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw, "the note changes while the page is open");
+    draw(&mut page, &t, screen);
+    assert_eq!(note(&page, "send_highlights").as_deref(), Some("The server doesn't take highlights."));
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[3]);
+    draw(&mut page, &t, screen);
+    assert_eq!(
+        note(&page, "send_highlights").as_deref(),
+        Some(
+            "Sends your highlights and their notes to the server. Nothing comes back, and the server may pass them on to services connected there."
+        ),
+        "another server's refusal isn't shown"
+    );
 }

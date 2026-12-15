@@ -329,6 +329,52 @@ fn book_details_follow_the_preset_across_restarts() -> anyhow::Result<()> {
 }
 
 #[test]
+fn highlights_follow_the_preset_across_restarts() -> anyhow::Result<()> {
+    let mut config = Config::default();
+    let presets = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other];
+    for preset in presets {
+        config.preset = preset;
+        assert!(!config.send_highlights(), "{preset:?} starts off");
+    }
+    config.preset = Preset::CrossPoint;
+    config.set_send_highlights(true);
+    config.preset = Preset::Other;
+    config.set_send_highlights(true);
+    for preset in [Preset::BookOrbit, Preset::Koreader] {
+        config.preset = preset;
+        config.set_send_highlights(true);
+        assert!(!config.send_highlights(), "{preset:?} always answers false");
+    }
+    let mut saved: Config = serde_json::from_str(&serde_json::to_string(&config)?)?;
+    for preset in presets {
+        saved.preset = preset;
+        assert_eq!(saved.send_highlights(), matches!(preset, Preset::CrossPoint | Preset::Other), "{preset:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_old_settings_file_loads_highlights_off() -> anyhow::Result<()> {
+    // No `send_highlights` at all (saved before it existed): off everywhere.
+    for json in
+        ["{}", r#"{"preset":"crosspoint"}"#, r#"{"preset":"other","send_details":{"crosspoint":true,"other":true}}"#]
+    {
+        let config: Config = serde_json::from_str(json)?;
+        for preset in [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other] {
+            let mut config = config.clone();
+            config.preset = preset;
+            assert!(!config.send_highlights(), "{json} as {preset:?}");
+        }
+    }
+    // A partial one reads field by field, like the rest.
+    let mut config: Config = serde_json::from_str(r#"{"preset":"crosspoint","send_highlights":{"other":true}}"#)?;
+    assert!(!config.send_highlights());
+    config.preset = Preset::Other;
+    assert!(config.send_highlights());
+    Ok(())
+}
+
+#[test]
 fn legacy_book_details_apply_only_to_the_saved_preset() -> anyhow::Result<()> {
     let mut config: Config = serde_json::from_str(r#"{"send_details":{"book_orbit":true,"koreader":true}}"#)?;
     for preset in [Preset::BookOrbit, Preset::Koreader] {
@@ -378,13 +424,14 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     let read = |json: &str| serde_json::from_str::<Config>(json);
     let full = r#"{"on":true,"check":"manual","send":"automatic","check_on_open":false,"check_on_wake":true,
         "send_every":15,"wifi":"battery_30","preset":"other","address":"http://pc:3000","username":"me","key":"k",
-        "matching":"filename","send_details":{"crosspoint":true,"other":true}}"#;
+        "matching":"filename","send_details":{"crosspoint":true,"other":true},"send_highlights":{"crosspoint":true,"other":true}}"#;
     let config = read(full)?;
     assert_eq!(
         (config.on, config.check, config.check_on_open, config.send_every, config.wifi, config.username.as_str()),
         (true, Direction::Manual, false, 15, WifiRule::Battery30, "me")
     );
     assert!(config.send_details());
+    assert!(config.send_highlights());
     assert_eq!(serde_json::to_value(&config)?, serde_json::from_str::<serde_json::Value>(full)?);
     // A newer build's value resets only itself, as does an interval not
     // offered; anything but an object is the default. The old `mode` is
@@ -403,6 +450,15 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     let login = Config { username: "me".into(), key: "k".into(), ..Config::default() }.login();
     assert_eq!(login.fingerprint(), "328811e6792308e236e6fc2c07c04d25");
     assert_ne!(Login { matching: Matching::Filename, ..login.clone() }.fingerprint(), login.fingerprint());
+    // Another password is the same account; anything else isn't.
+    let other = |change: fn(&mut Login)| {
+        let mut other = login.clone();
+        change(&mut other);
+        other.account() != login.account()
+    };
+    assert!(!other(|l| l.key = "other".into()));
+    assert!(other(|l| l.preset = Preset::Koreader) && other(|l| l.address = "https://a.example".into()));
+    assert!(other(|l| l.username = "you".into()) && other(|l| l.matching = Matching::Filename));
     Ok(())
 }
 

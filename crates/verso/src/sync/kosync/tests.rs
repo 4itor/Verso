@@ -1,6 +1,7 @@
 use super::*;
 use crate::net::tests::{Reply, Server};
 use crate::sync::Server as _;
+use serde_json::json;
 
 fn config(preset: Preset, address: &str) -> Config {
     Config { preset, address: address.into(), username: "reader".into(), key: "5f4dcc3b".into(), ..Config::default() }
@@ -191,4 +192,91 @@ fn only_an_http_address_allows_plain_http() {
     assert!(matches!(strict.check(), Err(SyncError::Network(e)) if e.contains("not HTTPS")));
     assert!(server.paths().is_empty());
     assert!(is_plain_http("HTTP://sync.example") && !is_plain_http("https://sync.example"));
+}
+
+fn clipping() -> Item {
+    Item::Upsert {
+        id: "verso-0123456789abcdef".into(),
+        spine: 2,
+        text: "A quote".into(),
+        note: None,
+        color: "yellow".into(),
+        chapter: "Chapter".into(),
+        created_at: 1_700_000_000,
+    }
+}
+
+#[test]
+fn clippings_put_the_batch_under_the_book_and_return_accepted() {
+    let server = Server::answering(|r| match r.method.as_str() {
+        "PUT" => json(200, r#"{"until":1700,"accepted":2}"#),
+        _ => Reply::Status(404),
+    });
+    let items = vec![clipping(), Item::removal("verso-old")];
+    assert_eq!(kosync(&server).send_clippings(&Key("abc123".into()), &items), Ok(2));
+    let put = server.request(0);
+    assert_eq!((put.method.as_str(), put.path.as_str()), ("PUT", "/api/v1/clippings/abc123"));
+    assert_eq!(
+        (put.header("x-auth-user").unwrap_or_default(), put.header("x-auth-key").unwrap_or_default()),
+        ("reader", "5f4dcc3b")
+    );
+    let body: Value = serde_json::from_str(&put.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"items": [
+            {"id":"verso-0123456789abcdef","spine":2,"text":"A quote","note":null,"color":"yellow","chapter":"Chapter","created_at":1700000000},
+            {"id":"verso-old","deleted":1},
+        ]})
+    );
+}
+
+#[test]
+fn clippings_statuses_map_and_a_2xx_without_accepted_is_unreadable() {
+    let server = Server::answering(|r| match r.header("x-auth-user").unwrap_or_default() {
+        "wrong" => Reply::Status(401),
+        "banned" => json(403, r#"{"code":2003,"message":"Invalid request"}"#),
+        "busy" => Reply::Answer(429, "Retry-After: 30\r\n".into(), Vec::new()),
+        "missing" => Reply::Status(404),
+        "garbled" => json(200, "<html>"),
+        "short" => json(200, r#"{"until":1700}"#),
+        _ => json(202, r#"{"until":1700,"accepted":1}"#),
+    });
+    let items = vec![clipping()];
+    for (user, want) in [
+        ("reader", Ok(1)),
+        ("wrong", Err(SyncError::Unauthorized)),
+        ("banned", Err(SyncError::Forbidden)),
+        ("busy", Err(SyncError::TooManyRequests { retry_after: Some(30) })),
+        ("missing", Err(SyncError::Status(404))),
+        ("garbled", Err(SyncError::Unreadable)),
+        ("short", Err(SyncError::Unreadable)),
+    ] {
+        let mut settings = config(Preset::Other, &server.base);
+        settings.username = user.into();
+        assert_eq!(Kosync::new(&settings, "KINDLE").send_clippings(&Key("abc".into()), &items), want, "{user}");
+    }
+    assert!(server.paths().iter().all(|p| p == "/api/v1/clippings/abc"), "{:?}", server.paths());
+    assert_eq!(refusal_code(br#"{"code":2003,"message":"Invalid request"}"#), Some(2003));
+    assert_eq!(refusal_code(br#"{"code":"reader"}"#), None, "only a number is logged");
+}
+
+/// A server with no clippings override answers 404 from the trait default.
+#[test]
+fn the_default_send_clippings_answers_404() {
+    struct NoClippings;
+    impl crate::sync::Server for NoClippings {
+        fn book_key(&self, _path: &Path) -> std::io::Result<Key> {
+            Err(std::io::Error::other("unused"))
+        }
+        fn pull(&self, _key: &Key) -> Result<Option<Remote>, SyncError> {
+            Ok(None)
+        }
+        fn push(&self, _key: &Key, _local: &Local, _details: Option<&Details>) -> Result<u64, SyncError> {
+            Err(SyncError::Off)
+        }
+        fn check(&self) -> Result<(), SyncError> {
+            Ok(())
+        }
+    }
+    assert_eq!(NoClippings.send_clippings(&Key("abc".into()), &[clipping()]), Err(SyncError::Status(404)));
 }

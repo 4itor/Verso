@@ -3,6 +3,8 @@ use crate::document::Position;
 use crate::sync::{Direction, Matching, Preset};
 use std::path::Path;
 
+mod clippings;
+
 /// A server in memory: one record per key, and every request it saw.
 #[derive(Default)]
 pub(crate) struct Fake {
@@ -25,6 +27,7 @@ pub(crate) struct Fake {
     /// Answers a `PUT` with a timestamp and keeps nothing (another
     /// account's or server's record, as far as the reader can tell).
     forget: Mutex<bool>,
+    highlights: clippings::FakeClippings,
 }
 impl Fake {
     pub(crate) fn requests(&self) -> Vec<String> {
@@ -81,6 +84,9 @@ impl Server for Handle {
     fn check(&self) -> Result<(), SyncError> {
         self.0.answer("check".into())
     }
+    fn send_clippings(&self, key: &Key, items: &[crate::sync::clippings::Item]) -> Result<usize, SyncError> {
+        self.0.take_clippings(key, items)
+    }
 }
 
 pub(crate) struct Setup {
@@ -131,9 +137,23 @@ fn setup_then(direction: Option<Direction>, reach: Box<Reach>, before: impl FnOn
     }));
     let stored = Arc::new(Mutex::new(None));
     let opened = Arc::new(Mutex::new(None));
+    before(&data);
+    let hooks = hooks(&fake, &config, &stored, &opened, reach);
+    let service = Arc::new(Service::with(State::path(&data), hooks));
+    Setup { _dir: dir, data, book, fake, config, stored, opened, service }
+}
+
+/// The service's view of the test's world.
+fn hooks(
+    fake: &Arc<Fake>,
+    config: &Arc<Mutex<Config>>,
+    stored: &Arc<Mutex<Option<Seen>>>,
+    opened: &Arc<Mutex<Option<Vec<OpenedBook>>>>,
+    reach: Box<Reach>,
+) -> Hooks {
     let (server, settings, read, library) = (fake.clone(), config.clone(), stored.clone(), opened.clone());
     let paths = opened.clone();
-    let hooks = Hooks {
+    Hooks {
         config: Box::new(move || lock(&settings).clone()),
         server: Box::new(move |config, device_id, bound| {
             lock(&server.bounds).push(bound);
@@ -146,10 +166,8 @@ fn setup_then(direction: Option<Direction>, reach: Box<Reach>, before: impl FnOn
             let books = lock(&paths).clone().unwrap_or_default();
             books.into_iter().map(|b| (b.id, b.path)).collect()
         }),
-    };
-    before(&data);
-    let service = Arc::new(Service::with(State::path(&data), hooks));
-    Setup { _dir: dir, data, book, fake, config, stored, opened, service }
+        highlights: clippings::hooks(fake),
+    }
 }
 impl Setup {
     fn push(&self, position: &str) {
@@ -1219,6 +1237,11 @@ fn opened_books_filters_real_store_entries() -> anyhow::Result<()> {
     assert_eq!(ids, ["epub-zero", "pdf-open", "cbz-open", "cbt-open"]);
     assert_eq!(got[0].local, Local { position: Position("/body/p[1]".into()), progress: 0, at: 100 });
     assert_eq!(got[1].path, dir.path().join("doc.pdf"), "first entry wins on duplicate ID");
+    // Highlights go whatever the format here, and for unavailable books too.
+    let library = (super::clippings::Hooks::new(&store).library)().expect("non-empty library");
+    assert!(library["epub-zero"].available && library.contains_key("txt") && !library["tombstone"].available);
+    assert_eq!(library["pdf-open"].path, dir.path().join("doc.pdf"));
+    assert_eq!(library["pdf-open"].annotation_id, "pdf-open", "an index without one uses the id");
     // With notes left out of progress, the whole text's percentage goes out.
     let main = BookState { progress: 5000, raw_progress: Some(4000), ..store.book("epub-zero") };
     store.save_book("epub-zero", &main)?;

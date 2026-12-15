@@ -1,8 +1,9 @@
 //! Settings → Reading → Progress sync → Server: the preset, the address,
 //! the username and the password (each typed in a panel above the
 //! keyboard), the plain-HTTP warning, *Test connection*, and whether pushes
-//! carry the book's details for CrossPoint and Other. Verso saves only
-//! the MD5 hash that kosync uses as the key.
+//! carry the book's details for CrossPoint and Other, and whether
+//! highlights go to the server there too. Verso saves only the MD5
+//! hash that kosync uses as the key.
 //! The test runs on `verso-sync` like *Sync now*; its answer shows on this
 //! page only.
 use crate::geom::Rect;
@@ -12,7 +13,7 @@ use crate::screens::format;
 use crate::screens::{Action, EventCx};
 use crate::store::Settings;
 use crate::sync::kosync::is_plain_http;
-use crate::sync::service::Ask;
+use crate::sync::service::{Ask, Job};
 use crate::sync::{Preset, SyncError, parse_address, password_key};
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::Theme;
@@ -25,8 +26,8 @@ use super::super::{Env, PageId, save};
 use super::{Asking, PRESETS, index, preset_name, preset_names};
 
 /// Under an `http://` address.
-pub(in crate::screens::settings) fn http_warning(l10n: L10n) -> std::borrow::Cow<'static, str> {
-    l10n.t("sync-http-warning")
+pub(in crate::screens::settings) fn http_warning(l10n: L10n, highlights: bool) -> std::borrow::Cow<'static, str> {
+    l10n.t(if highlights { "sync-http-warning-highlights" } else { "sync-http-warning" })
 }
 
 /// The Server row's value: the server's name, and whether its login is
@@ -69,6 +70,15 @@ pub(in crate::screens::settings) struct SyncServerPage {
     username_field: TextField,
     password_field: TextField,
     pub(super) test: Button,
+    /// `highlights_unsupported` when last looked at.
+    unsupported: bool,
+}
+
+/// The server doesn't take highlights, as far as the last send showed.
+fn highlights_unsupported(env: &Env) -> bool {
+    env.store
+        .sync_started()
+        .is_some_and(|service| service.status().clippings_unsupported_for(&env.store.settings().progress_sync))
 }
 
 impl SyncServerPage {
@@ -76,6 +86,7 @@ impl SyncServerPage {
         let asking = Asking::new(&env, Ask::Check);
         let l10n = env.store.l10n();
         Self {
+            unsupported: highlights_unsupported(&env),
             env,
             screen,
             editing: None,
@@ -203,7 +214,7 @@ impl Page for SyncServerPage {
                     .keywords(l10n.keywords("sync-server-kw-address")),
             );
             if is_plain_http(sync.address.trim()) {
-                rows.push(Row::text("http_warning", http_warning(l10n)));
+                rows.push(Row::text("http_warning", http_warning(l10n, sync.send_highlights())));
             }
         }
         rows.push(Row::custom("login", l10n.t("sync-login")).keywords(l10n.keywords("sync-server-kw-login")));
@@ -227,7 +238,14 @@ impl Page for SyncServerPage {
             let details = Row::switch("send_details", l10n.t("sync-send-details"), sync.send_details())
                 .note(l10n.t("sync-send-details-note"))
                 .keywords(l10n.keywords("sync-server-kw-details"));
-            sections.push(Section::new(vec![details]));
+            let highlights = Row::switch("send_highlights", l10n.t("sync-send-highlights"), sync.send_highlights())
+                .note(l10n.t(if highlights_unsupported(&self.env) {
+                    "sync-send-highlights-unsupported"
+                } else {
+                    "sync-send-highlights-note"
+                }))
+                .keywords(l10n.keywords("sync-server-kw-highlights"));
+            sections.push(Section::new(vec![details, highlights]));
         }
         sections
     }
@@ -286,6 +304,17 @@ impl Page for SyncServerPage {
             ("send_details", RowEvent::Switch(on)) => {
                 save(&self.env.store, cx, "settings-what-sync-server", |s| s.progress_sync.set_send_details(on));
             }
+            // After the setting is saved, and only off-to-on: highlights from
+            // before go with the next sends.
+            ("send_highlights", RowEvent::Switch(on)) => {
+                let was_on = self.env.store.settings().progress_sync.send_highlights();
+                if save(&self.env.store, cx, "settings-what-sync-server", |s| s.progress_sync.set_send_highlights(on))
+                    && on
+                    && !was_on
+                {
+                    self.env.store.sync().send(Job::HighlightsOn);
+                }
+            }
             _ => {}
         }
         Action::None
@@ -321,8 +350,13 @@ impl Page for SyncServerPage {
         true
     }
 
-    /// Takes the answer to the test sent, and no one else's.
+    /// Takes the answer to the test sent, and no one else's. Highlights go
+    /// after that answer, so their note can change later.
     fn on_background(&mut self, cx: &mut EventCx) {
+        let unsupported = highlights_unsupported(&self.env);
+        if std::mem::replace(&mut self.unsupported, unsupported) != unsupported {
+            cx.redraw();
+        }
         let Some(result) = self.asking.answer(&self.env) else { return };
         if self.stale {
             self.stale = false;
