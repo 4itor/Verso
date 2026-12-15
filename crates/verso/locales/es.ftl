@@ -1482,7 +1482,6 @@ wifi-note-on-ssh = Encendido. Apagar el Wi-Fi también detiene SSH.
 wifi-note-on-saved = Encendido. Usa redes guardadas en ajustes del { $device }.
 wifi-note-off = Apagado. Enciéndelo para usar una red Wi-Fi guardada.
 wifi-note-unknown = No se pudo leer el estado del Wi-Fi. Reabre Ajustes.
-wifi-auto-note-available = Enciende el Wi-Fi cuando hace falta y lo apaga 3 min después.
 wifi-auto-note-later = Empieza la próxima vez que abras Verso.
 wifi-auto-label = Wi-Fi automático
 wifi-transfer = Transferencia Wi-Fi

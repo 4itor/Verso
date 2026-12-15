@@ -3,6 +3,9 @@
 //! is likely to open next, so crengine's cache holds their layout, contents
 //! and page map, and their first open is as fast as a reopen. The process can be killed at any moment
 //! (a tapped book never waits behind it); crengine's cache survives that.
+//! Before it starts the child, the book thread checks whether any book needs
+//! laying out (reading home.json, library.json and the books/ listing), so a
+//! re-arm with nothing new costs no process.
 
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
@@ -510,6 +513,12 @@ pub struct Runner {
     /// A child may have changed the cache index since the engine read it.
     /// Set by the reader thread (see `read_reports`).
     cache_stale: Arc<AtomicBool>,
+    /// Read-only here: `start` chooses books from it before spawning. A fresh
+    /// `Store::new()` like the child's, so it holds no started service handles
+    /// and can't form an `Arc` cycle with the app's `Store`.
+    store: crate::store::Store,
+    /// Starts the child; tests swap it so none is exec'd.
+    spawner: fn(&Job) -> Result<Child>,
 }
 
 impl Runner {
@@ -527,6 +536,8 @@ impl Runner {
             runs: 0,
             noted: Default::default(),
             cache_stale: Arc::default(),
+            store: crate::store::Store::new(),
+            spawner: spawn,
         }
     }
 
@@ -582,9 +593,28 @@ impl Runner {
         }
         self.stop("settings changed");
         self.save_record();
+        // The child would choose nothing, and costs a process, a reader thread
+        // and its own parse of library.json: skip it. Reads what the child
+        // reads (home.json, library.json, the books/ listing, one
+        // books/<id>.json per pick for its language).
+        let checking = Instant::now();
+        self.record();
+        let record = self.record.as_ref().expect("loaded");
+        let store = &self.store;
+        let home = store.home_summary().unwrap_or_default();
+        let index = store.library();
+        let opened = store.book_state_ids();
+        if candidates_for_job(&home, &index, opened.as_ref(), record, job, |id| store.book(id).language).is_empty() {
+            log::info!(
+                "prelayout: nothing to lay out at {key}, checked {} books in {:?}",
+                index.books.len(),
+                checking.elapsed()
+            );
+            return;
+        }
         self.runs += 1;
         let run = self.runs;
-        match spawn(job) {
+        match (self.spawner)(job) {
             Ok(mut child) => {
                 let stdout = child.stdout.take().expect("piped");
                 let stale = self.cache_stale.clone();
@@ -1122,5 +1152,88 @@ mod tests {
         });
         let parsed: Record = serde_json::from_value(legacy).unwrap();
         assert!(!parsed.is_slow(&fast_path, &fast_stamp));
+    }
+
+    thread_local!(static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    // The record file's bytes as they were when the spawner last ran.
+    thread_local!(static RECORD_AT_SPAWN: std::cell::RefCell<(std::path::PathBuf, Vec<u8>)> = Default::default());
+    fn counting_spawner(_: &Job) -> Result<Child> {
+        SPAWNS.with(|n| n.set(n.get() + 1));
+        RECORD_AT_SPAWN.with(|r| {
+            let mut r = r.borrow_mut();
+            r.1 = std::fs::read(&r.0).unwrap_or_default();
+        });
+        anyhow::bail!("not spawned in tests")
+    }
+
+    #[test]
+    fn start_spawns_only_when_a_book_needs_layout_and_saves_the_record_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        std::fs::write(&path, vec![b'a'; MIN_CACHED_SIZE as usize]).unwrap();
+        let mut b = at(1, path.to_str().unwrap());
+        b.stamp = stamp_of(&path).unwrap();
+        let store = crate::store::Store::at(dir.path().to_path_buf());
+        store.save_library(&index(vec![b])).unwrap();
+        let job = Job {
+            layout: Layout {
+                width: 1272,
+                height: 1696,
+                margins: [83; 4],
+                font_size: 42,
+                shaping: TextShaping::Light,
+                hanging_punctuation: true,
+            },
+            typography: Typography::default(),
+            page: PageLayout::default(),
+            dpi: 300,
+            font_hash: 7,
+        };
+        let mut runner = Runner::new(Some(dir.path()));
+        runner.store = store;
+        runner.spawner = counting_spawner;
+        SPAWNS.with(|n| n.set(0));
+
+        // A new book is eligible: the run starts as before.
+        runner.start(&job, |_| {});
+        assert_eq!(SPAWNS.with(|n| n.get()), 1);
+
+        // The app laid it out at the book's own key (an open, say): nothing
+        // is left, so no child starts, and the note reaches the disk first.
+        let (home, index) = (runner.store.home_summary().unwrap_or_default(), runner.store.library());
+        let picked = candidates_for_job(&home, &index, Some(&HashSet::new()), &Record::default(), &job, |_| None);
+        runner.laid_out(&picked[0].key, &path, 0);
+        runner.start(&job, |_| {});
+        assert_eq!(SPAWNS.with(|n| n.get()), 1, "nothing to lay out");
+        let saved = Record::load(&Record::path(dir.path()));
+        assert!(saved.has(&picked[0].key, &path, &picked[0].stamp));
+
+        // The file changed: it is eligible again.
+        std::fs::write(&path, vec![b'b'; MIN_CACHED_SIZE as usize + 1]).unwrap();
+        let mut changed = index.books[0].clone();
+        changed.stamp = stamp_of(&path).unwrap();
+        runner.store.save_library(&self::index(vec![changed])).unwrap();
+        runner.start(&job, |_| {});
+        assert_eq!(SPAWNS.with(|n| n.get()), 2);
+
+        // An unsaved note for book A, with book B eligible: the child that
+        // starts reads the record from disk, so A's note is there first.
+        let noted = dir.path().join("noted.epub");
+        std::fs::write(&noted, vec![b'c'; MIN_CACHED_SIZE as usize]).unwrap();
+        let mut a = at(2, noted.to_str().unwrap());
+        a.stamp = stamp_of(&noted).unwrap();
+        let mut b = runner.store.library().books[0].clone();
+        b.stamp = stamp_of(&path).unwrap();
+        let both = self::index(vec![a.clone(), b]);
+        runner.store.save_library(&both).unwrap();
+        let (home, index) = (runner.store.home_summary().unwrap_or_default(), runner.store.library());
+        let picked = candidates_for_job(&home, &index, Some(&HashSet::new()), &Record::default(), &job, |_| None);
+        let key = &picked.iter().find(|p| p.path == noted).unwrap().key;
+        runner.laid_out(key, &noted, 0);
+        RECORD_AT_SPAWN.with(|r| r.borrow_mut().0 = Record::path(dir.path()));
+        runner.start(&job, |_| {});
+        assert_eq!(SPAWNS.with(|n| n.get()), 3);
+        let on_disk = RECORD_AT_SPAWN.with(|r| String::from_utf8(r.borrow().1.clone()).unwrap());
+        assert!(on_disk.contains("noted.epub"), "A's note is saved before the spawn: {on_disk}");
     }
 }

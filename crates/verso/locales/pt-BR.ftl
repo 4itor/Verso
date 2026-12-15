@@ -1450,7 +1450,6 @@ wifi-note-on-ssh = Ligado. Desligar o Wi-Fi também para o SSH.
 wifi-note-on-saved = Ligado. Usa as redes salvas nas configurações de { $device }.
 wifi-note-off = Desligado. Ligue-o para usar uma rede salva.
 wifi-note-unknown = Não foi possível ler o estado do Wi-Fi. Abra as Configurações novamente para tentar outra vez.
-wifi-auto-note-available = Liga o Wi-Fi quando necessário e o desliga 3 minutos depois.
 wifi-auto-note-later = Entra em vigor da próxima vez que abrir o Verso.
 wifi-auto-label = Wi-Fi automático
 wifi-transfer = Transferência por Wi-Fi

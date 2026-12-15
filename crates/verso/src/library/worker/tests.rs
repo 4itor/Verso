@@ -549,6 +549,74 @@ fn sleep_covers_prepare_while_reading_pauses_the_library() -> Result<()> {
 }
 
 #[test]
+fn the_idle_cover_branch_finishes_the_startup_identity_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let books = dir.path().join("books");
+    std::fs::create_dir_all(&books)?;
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library3.epub"), books.join("book.epub"))?;
+    let mut index = scan(&books, &LibraryIndex::default(), false, &|| false, |_| {}).unwrap().index;
+    index.books[0].fingerprint.clear();
+    index.books[0].fingerprint_attempted = false;
+    let id = index.books[0].id.clone();
+    let store = Store::at(dir.path().join("data"));
+    store.save_library(&index)?;
+    // Finished books are named in the statistics when they are synced.
+    store.save_book(&id, &BookState { finished: true, status_at: 1_700_000_000, ..Default::default() })?;
+    // As after a startup pass interrupted by a sleep cover request: its
+    // cover work done, the identity step and what follows it left to idle.
+    let shared = Arc::new(SyncState {
+        state: Mutex::new(Shared { wanted: vec![books.clone()], ..Shared::default() }),
+        wake: Condvar::new(),
+        applied: Condvar::new(),
+    });
+    let channel = Channel { shared: shared.clone(), waker: Waker::new(|| {}), waited: Default::default() };
+    let background = Background {
+        channel,
+        store: store.clone(),
+        roots: vec![books],
+        text_files: store.settings().text_files(),
+        stretch_covers: false,
+        tile_sizes: Vec::new(),
+        index,
+        index_unread: None,
+        unpublished: false,
+        unsaved: false,
+        home_stale: false,
+        covers_needed: true,
+        pending_covers: VecDeque::new(),
+        status: Status::default(),
+        last_errors: Vec::new(),
+        missing: Vec::new(),
+        attempted: HashSet::new(),
+        startup: Some(Instant::now()),
+        revision: 0,
+        published: false,
+        collections: None,
+        groups: None,
+        roots_changed: false,
+        sleep: sleep::Sleep::default(),
+        sleep_needed: false,
+        identities_owed: true,
+        startup_listing: None,
+    };
+    let thread = std::thread::spawn(|| background.run());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let named = |id: &str| {
+        crate::stats::store::read_books(store.root().as_path()).books.get(id).is_some_and(|b| !b.title.is_empty())
+    };
+    while !named(&id) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Stop the worker before asserting, so a failure doesn't hang the test binary.
+    shared.state.lock().unwrap().stop = true;
+    shared.wake.notify_all();
+    thread.join().unwrap();
+    assert!(named(&id), "idle cover work never named the books in the statistics");
+    assert!(!store.library_to_edit()?.books[0].fingerprint.is_empty());
+    Ok(())
+}
+
+#[test]
 fn checkpoints_can_resume_and_worker_stops_without_consuming_results() -> Result<()> {
     let root = std::env::temp_dir().join(format!("verso-scan-worker-{}", std::process::id()));
     std::fs::create_dir_all(&root)?;

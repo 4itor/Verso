@@ -1445,7 +1445,6 @@ wifi-note-on-ssh = Activada. Si desactives la Wi-Fi, també s’atura l’SSH.
 wifi-note-on-saved = Activada. Fa servir les xarxes desades a la configuració del { $device }.
 wifi-note-off = Desactivada. Activa-la per fer servir una xarxa desada.
 wifi-note-unknown = No s’ha pogut llegir l’estat de la Wi-Fi. Torna a obrir la configuració per reintentar-ho.
-wifi-auto-note-available = Activa la Wi-Fi quan alguna funció la necessita i la desactiva al cap de 3 minuts.
 wifi-auto-note-later = S’inicia la propera vegada que obris Verso.
 wifi-auto-label = Wi-Fi automàtica
 wifi-transfer = Transferència per Wi-Fi
