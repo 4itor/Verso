@@ -293,6 +293,8 @@ fn a_wake_without_a_book_sends_what_is_waiting() {
     let mut app = book_app(false);
     let waker = crate::platform::Waker::new(|| {});
     app.set_services(Services { store, waker, net: net.clone(), wifi: net.keeper() });
+    app.on_sleep();
+    assert_eq!(sync.service.sleeps(), 1, "a Sync now's highlights end, with no book open too");
     app.on_wake();
     sync.service.wait_idle();
     assert_eq!(sync.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);

@@ -450,6 +450,15 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     let login = Config { username: "me".into(), key: "k".into(), ..Config::default() }.login();
     assert_eq!(login.fingerprint(), "328811e6792308e236e6fc2c07c04d25");
     assert_ne!(Login { matching: Matching::Filename, ..login.clone() }.fingerprint(), login.fingerprint());
+    // Another password is the same account; anything else isn't.
+    let other = |change: fn(&mut Login)| {
+        let mut other = login.clone();
+        change(&mut other);
+        other.account() != login.account()
+    };
+    assert!(!other(|l| l.key = "other".into()));
+    assert!(other(|l| l.preset = Preset::Koreader) && other(|l| l.address = "https://a.example".into()));
+    assert!(other(|l| l.username = "you".into()) && other(|l| l.matching = Matching::Filename));
     Ok(())
 }
 

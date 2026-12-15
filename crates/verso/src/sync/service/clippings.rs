@@ -7,16 +7,25 @@
 //!   read are kept and merged in once it can.
 //! - Highlights go last in a job, after the positions, the pull and *Sync
 //!   now*'s answer, and only when those reached the server. Outside *Sync
-//!   now* a job sends at most [`BOOKS_PER_JOB`] books. Only a book whose
-//!   position the server has (`State::pushed`) is sent, under that key.
-//!   Quitting stops them after the request under way, so the jobs behind
+//!   now* a job sends at most [`BOOKS_PER_JOB`] books and
+//!   [`BATCHES_PER_JOB`] batches; a book cut short stays due and goes on
+//!   from there. Only a book whose position the server has (`State::pushed`)
+//!   is sent, under that key. Quitting stops them after the request under way, so the jobs behind
 //!   are saved in the time exit gives.
+//! - *Sync now* has no such limit but makes way: when a job waits, it stops
+//!   after the request under way and leaves its books, and the Wi-Fi hold, in
+//!   `Worker::rest` ([`Rest`]). The thread goes on with them whenever no job
+//!   waits. Each book gets one try per *Sync now*. Sleep, quitting, another
+//!   *Sync now*, a login or switch change, and a back-off or 401 stop that
+//!   comes up meanwhile end it; what is left stays due.
 //! - What is about to be sent is saved before the first request
 //!   (`ClippingsState::record_sending`): a crash or a lost answer leaves
 //!   entries whose digest matches nothing, so they are sent again, or removed
 //!   if the highlight is gone by then. Sending an item twice is harmless.
-//! - Jobs run one at a time, so an edit made during its book's send marks the
-//!   book due again after that send has cleared the mark.
+//! - Marks are taken between requests at the earliest, never during one: an
+//!   edit made during its book's last request marks the book due again after
+//!   that send has cleared the mark, and one made before is read when the
+//!   book goes on.
 //! - The first job that reaches the server with the switch on marks every
 //!   highlighted library book due (`backfilled`), but not at sleep.
 //! - No result here reaches `outcome()`: *Sync now*'s answer,
@@ -24,14 +33,18 @@
 //!   log gets counts and statuses, never text, titles, ids or keys.
 use super::{Config, Key, SyncError, Worker, lock, loggable};
 use crate::annotations::{self, Annotation};
+use crate::platform::wifi::Hold;
 use crate::sync::clippings::{ClippingsState, Item, batches, build_items, diff};
 use crate::sync::syncable;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// How many books' highlights one job sends outside *Sync now*: a close or
 /// a wake holds Wi-Fi meanwhile.
 pub(super) const BOOKS_PER_JOB: usize = 5;
+/// How many batches one job sends outside *Sync now* (about 1,000
+/// highlights): five books can hold thousands of imported ones.
+pub(super) const BATCHES_PER_JOB: usize = 20;
 
 /// A library book, as sending its highlights needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +189,41 @@ impl Highlights {
 enum Next {
     Book,
     Stop,
+    /// A job waits: *Sync now* goes on from here after it.
+    Yield,
+}
+
+/// How far a job's highlights go.
+enum Limit {
+    /// So many more books and batches.
+    Job { books: usize, batches: usize },
+    /// Until another job waits, or a sleep after this count.
+    SyncNow { sleeps: u64 },
+}
+
+/// What is left of a *Sync now*'s highlights while other jobs run.
+pub(super) struct Rest {
+    /// The one it started with.
+    config: Config,
+    /// Books not tried yet, the next first.
+    books: VecDeque<String>,
+    /// `Worker::answered` in its job.
+    answered: bool,
+    /// `Shared::sleeps` when it started.
+    sleeps: u64,
+    /// Keeps Wi-Fi on until the rest is sent or dropped.
+    _hold: Option<Hold>,
+}
+impl Rest {
+    pub fn allowed(&self, now: &Config) -> bool {
+        still_allowed(&self.config, now)
+    }
+}
+
+/// Whether highlights started under `config` may go on with the settings
+/// as they are `now`.
+fn still_allowed(config: &Config, now: &Config) -> bool {
+    now.on && now.send_highlights() && now.login() == config.login()
 }
 
 /// Whether the positions' part of a job shows a server that answers, so
@@ -208,9 +256,10 @@ impl Worker {
         self.highlights.save();
     }
 
-    pub(super) fn highlights_login(&mut self, login: &str) {
+    /// `account`: `Login::account`.
+    pub(super) fn highlights_login(&mut self, account: &str) {
         if self.highlights.loaded {
-            self.highlights.dirty |= self.highlights.state.for_login(login);
+            self.highlights.dirty |= self.highlights.state.for_login(account);
             self.highlights.save();
             self.publish_highlights();
         }
@@ -273,11 +322,41 @@ impl Worker {
     }
 
     /// A job's last step: backfills, then sends the due books, `open` first
-    /// and at most `limit`.
-    pub(super) fn send_highlights(&mut self, config: &Config, limit: Option<usize>, open: Option<&str>) {
+    /// and within the limits of one job.
+    pub(super) fn send_highlights(&mut self, config: &Config, open: Option<&str>) {
         self.backfill_highlights(config);
         if self.highlights_due(config) {
-            self.send_due(config, limit.unwrap_or(usize::MAX), open);
+            let mut limit = Limit::Job { books: BOOKS_PER_JOB, batches: BATCHES_PER_JOB };
+            self.send_books(config, &mut self.due_books(open), &mut limit);
+        }
+        self.highlights_rechecked();
+    }
+
+    /// *Sync now*'s last step: like [`Self::send_highlights`], but every due
+    /// book, making way for other jobs. `sleeps` is `Shared::sleeps` when
+    /// the job started.
+    pub(super) fn sync_now_highlights(&mut self, config: &Config, open: Option<&str>, sleeps: u64, hold: Option<Hold>) {
+        self.backfill_highlights(config);
+        self.rest = Some(Rest {
+            config: config.clone(),
+            books: self.due_books(open),
+            answered: self.answered,
+            sleeps,
+            _hold: hold,
+        });
+        self.resume_highlights();
+    }
+
+    /// Goes on with *Sync now*'s highlights until they are sent, end, or make
+    /// way again.
+    pub(super) fn resume_highlights(&mut self) {
+        let Some(mut rest) = self.rest.take() else { return };
+        if self.highlights_due(&rest.config) {
+            self.answered = rest.answered;
+            let mut limit = Limit::SyncNow { sleeps: rest.sleeps };
+            if matches!(self.send_books(&rest.config, &mut rest.books, &mut limit), Next::Yield) {
+                self.rest = Some(rest);
+            }
         }
         self.highlights_rechecked();
     }
@@ -288,11 +367,38 @@ impl Worker {
         self.publish_highlights();
     }
 
-    fn send_due(&mut self, config: &Config, limit: usize, open: Option<&str>) {
-        if self.in_time().is_err() {
-            return;
+    /// The due books the server knows, in the order to send them.
+    fn due_books(&self, open: Option<&str>) -> VecDeque<String> {
+        let state = &self.highlights;
+        let mut ids: Vec<String> =
+            state.state.due.iter().filter(|id| self.state.pushed.contains_key(*id)).cloned().collect();
+        // A book that keeps failing mustn't hold up the others.
+        ids.sort_by_key(|id| (open != Some(id.as_str()), state.unread.contains(id) || state.failed.contains(id)));
+        ids.into()
+    }
+
+    /// Why to stop before the next book or request, if at all.
+    fn halted(&mut self, config: &Config, limit: &Limit) -> Option<Next> {
+        if self.quitting() {
+            return Some(Next::Stop);
         }
-        let Some(library) = (self.hooks.highlights.library)() else { return };
+        match *limit {
+            Limit::Job { books, batches } => (books == 0 || batches == 0).then_some(Next::Stop),
+            Limit::SyncNow { sleeps } => {
+                if lock(&self.shared).sleeps != sleeps || !still_allowed(config, &(self.hooks.config)()) {
+                    return Some(Next::Stop);
+                }
+                self.job_waiting().then_some(Next::Yield)
+            }
+        }
+    }
+
+    /// Sends `books` in order, taking out each one tried.
+    fn send_books(&mut self, config: &Config, books: &mut VecDeque<String>, limit: &mut Limit) -> Next {
+        if self.in_time().is_err() {
+            return Next::Stop;
+        }
+        let Some(library) = (self.hooks.highlights.library)() else { return Next::Stop };
         let gone: Vec<String> = (self.highlights.state.due.iter())
             .filter(|id| !library.get(*id).is_some_and(|book| syncable(&book.path)))
             .cloned()
@@ -301,25 +407,33 @@ impl Worker {
             log::info!("sync: clippings: dropping {} books not in the library", gone.len());
             gone.iter().for_each(|id| self.highlights.unmark(id));
         }
-        let state = &self.highlights;
-        let mut ids: Vec<String> =
-            state.state.due.iter().filter(|id| self.state.pushed.contains_key(*id)).cloned().collect();
-        // A book that keeps failing mustn't hold up the others.
-        ids.sort_by_key(|id| (open != Some(id.as_str()), state.unread.contains(id) || state.failed.contains(id)));
-        for id in ids.iter().take(limit) {
-            if self.in_time().is_err() || self.quitting() {
-                log::info!("sync: clippings: out of time before sleep or quitting");
-                return;
+        while let Some(id) = books.front() {
+            // Not due any more: just dropped, or sent by a job in between.
+            let Some(book) = library.get(id).filter(|_| self.highlights.state.due.contains(id)) else {
+                books.pop_front();
+                continue;
+            };
+            if self.in_time().is_err() {
+                log::info!("sync: clippings: out of time before sleep");
+                return Next::Stop;
             }
-            let next = self.send_book(config, id, &library[id]);
+            if let Some(next) = self.halted(config, limit) {
+                return next;
+            }
+            let next = self.send_book(config, id, book, limit);
             self.highlights.save();
-            if matches!(next, Next::Stop) {
-                return;
+            if !matches!(next, Next::Book) {
+                return next;
+            }
+            books.pop_front();
+            if let Limit::Job { books, .. } = limit {
+                *books -= 1;
             }
         }
+        Next::Stop
     }
 
-    fn send_book(&mut self, config: &Config, id: &str, book: &LibraryBook) -> Next {
+    fn send_book(&mut self, config: &Config, id: &str, book: &LibraryBook, limit: &mut Limit) -> Next {
         let Some(key) = self.pushed_key(config, id, &book.path) else { return Next::Book };
         let records = match (self.hooks.highlights.records)(&book.annotation_id) {
             Ok(records) => records,
@@ -347,8 +461,11 @@ impl Worker {
             }
         }
         for batch in batches(diff.upserts.into_iter().chain(diff.removals.into_iter().map(Item::removal))) {
-            if self.quitting() {
-                return Next::Stop;
+            if let Some(next) = self.halted(config, limit) {
+                return next;
+            }
+            if let Limit::Job { batches, .. } = limit {
+                *batches -= 1;
             }
             match self.in_time().and_then(|()| self.server(config).send_clippings(&key, &batch)) {
                 Ok(accepted) if accepted == batch.len() => {
@@ -395,9 +512,10 @@ impl Worker {
                 self.highlights.dirty = true;
                 Next::Book
             }
-            SyncError::Status(404 | 405) | SyncError::Unreadable => self.highlights_unsupported(),
-            // The login works for positions, so it isn't the login.
-            SyncError::Unauthorized if self.answered => self.highlights_unsupported(),
+            SyncError::Status(404 | 405) => self.highlights_unsupported(),
+            // Positions work, so it isn't the login, nor a Wi-Fi login page
+            // answering everything with its own 200.
+            SyncError::Unauthorized | SyncError::Unreadable if self.answered => self.highlights_unsupported(),
             // Maybe only this book's (a 500, a 413): another goes first next time.
             _ => {
                 self.highlights.failed.insert(id.to_owned());

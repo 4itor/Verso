@@ -188,7 +188,7 @@ pub struct Status {
     pub last_login: Option<Login>,
     /// The login a 401 answered: automatic sync waits until it changes.
     pub stopped: Option<Login>,
-    /// The login ([`Login::fingerprint`]) whose server has no clippings API.
+    /// The account ([`Login::account`]) whose server has no clippings API.
     pub clippings_unsupported: Option<String>,
 }
 impl Status {
@@ -201,7 +201,7 @@ impl Status {
     /// `config`'s server doesn't take highlights, as far as the last send
     /// showed.
     pub fn clippings_unsupported_for(&self, config: &Config) -> bool {
-        self.clippings_unsupported.as_ref().is_some_and(|login| *login == config.login().fingerprint())
+        self.clippings_unsupported.as_ref().is_some_and(|account| *account == config.login().account())
     }
 
     /// How the last request with `config`'s login and server ended.
@@ -276,6 +276,9 @@ struct Shared {
     page: Option<(u64, Local)>,
     /// Verso is quitting: sending highlights stops for the jobs behind it.
     quitting: bool,
+    /// How many times the device went to sleep: each ends *Sync now*'s
+    /// highlights.
+    sleeps: u64,
 }
 
 /// The handle in `Store`. Dropping it ends the thread after its job.
@@ -321,9 +324,9 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("verso-sync".into()).spawn(move || {
-            let worker = Worker::new(path, hooks, thread_shared);
+            let worker = Worker::new(path, hooks, thread_shared, rx);
             worker.publish_highlights();
-            worker.run(rx)
+            worker.run()
         });
         let jobs = match spawned {
             Ok(_) => Some(tx),
@@ -445,6 +448,17 @@ impl Service {
         }
     }
 
+    /// The device is going to sleep: *Sync now*'s highlights end after the
+    /// request under way and let go of Wi-Fi (what is left stays due).
+    pub fn sleeping(&self) {
+        lock(&self.shared).sleeps += 1;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleeps(&self) -> u64 {
+        lock(&self.shared).sleeps
+    }
+
     /// For exit: stops sending highlights after the request under way (what
     /// is left stays due), then waits like [`Self::wait_idle_for`].
     pub fn quit(&self, timeout: Duration) -> bool {
@@ -452,8 +466,9 @@ impl Service {
         self.wait_idle_for(timeout)
     }
 
-    /// Waits up to `timeout` until every job sent before has run; false
-    /// when one still runs (a request waiting on the network).
+    /// Waits up to `timeout` until every job sent before has run, all of a
+    /// *Sync now*'s highlights included; false when one still runs (a
+    /// request waiting on the network).
     pub fn wait_idle_for(&self, timeout: Duration) -> bool {
         let (tx, rx) = mpsc::channel();
         if !lock(&self.jobs).as_ref().is_some_and(|jobs| jobs.send(Message::Ping(tx)).is_ok()) {
@@ -656,14 +671,22 @@ struct Worker {
     check_due: Option<u64>,
     /// The login a 401 answered.
     stopped: Option<Login>,
-    /// This job's login was accepted: a 401 for highlights isn't about it.
+    /// A position request in this job got a proper answer: what is wrong
+    /// with a highlights answer isn't the login or a Wi-Fi login page.
     answered: bool,
     highlights: clippings::Highlights,
+    /// *Sync now*'s highlights, set aside for the jobs that came meanwhile.
+    rest: Option<clippings::Rest>,
     shared: Arc<Mutex<Shared>>,
+    rx: mpsc::Receiver<Message>,
+    /// A message `job_waiting` took from `rx`: the next to run.
+    next: Option<Message>,
+    /// Pings that came during a *Sync now*, answered once `rest` is done.
+    pings: Vec<mpsc::Sender<()>>,
 }
 
 impl Worker {
-    fn new(path: PathBuf, hooks: Hooks, shared: Arc<Mutex<Shared>>) -> Self {
+    fn new(path: PathBuf, hooks: Hooks, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Message>) -> Self {
         let state = load_state(&path);
         Self {
             highlights: clippings::Highlights::new(&path),
@@ -677,12 +700,36 @@ impl Worker {
             check_due: None,
             stopped: None,
             answered: false,
+            rest: None,
             shared,
+            rx,
+            next: None,
+            pings: Vec::new(),
         }
     }
 
-    fn run(mut self, rx: mpsc::Receiver<Message>) {
+    /// Whether a job waits behind the one running (or the handle is gone),
+    /// so *Sync now*'s highlights make way. Pings don't count: they wait for
+    /// those highlights.
+    fn job_waiting(&mut self) -> bool {
+        while self.next.is_none() {
+            match self.rx.try_recv() {
+                Ok(Message::Ping(done)) => self.pings.push(done),
+                Ok(message) => self.next = Some(message),
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => return true,
+            }
+        }
+        true
+    }
+
+    fn run(mut self) {
         loop {
+            if self.rest.is_none() {
+                for done in self.pings.drain(..) {
+                    let _ = done.send(());
+                }
+            }
             // A back-off with positions or highlights still to send or a
             // check due retries by itself. A check still due after the back-off
             // ended early (a successful Test connection) runs now.
@@ -695,14 +742,20 @@ impl Worker {
                 }
                 None => self.check_due.map(|_| Instant::now()),
             };
+            let retry_now = retry.is_some_and(|until| until <= Instant::now());
+            if !retry_now && self.rest.is_some() && !self.job_waiting() {
+                self.resume_highlights();
+                continue;
+            }
             let message = match retry {
-                Some(until) if until <= Instant::now() => Message::Job(Box::new(self.retry())),
-                Some(until) => match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                _ if retry_now => Message::Job(Box::new(self.retry())),
+                _ if self.next.is_some() => self.next.take().expect("just checked"),
+                Some(until) => match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(message) => message,
                     Err(mpsc::RecvTimeoutError::Timeout) => Message::Job(Box::new(self.retry())),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 },
-                None => match rx.recv() {
+                None => match self.rx.recv() {
                     Ok(message) => message,
                     Err(_) => break,
                 },
@@ -747,6 +800,8 @@ impl Worker {
         }
         self.answered = false;
         let config = (self.hooks.config)();
+        // Another login's job scopes the state to it.
+        self.rest.take_if(|rest| !rest.allowed(&config));
         if !config.on {
             // Settings and the Top Drawer wait for these.
             if let Job::SyncNow { id, .. } | Job::Check { id } = job {
@@ -777,7 +832,7 @@ impl Worker {
         if self.state.for_login(&fingerprint) {
             self.save();
         }
-        self.highlights_login(&fingerprint);
+        self.highlights_login(&config.login().account());
         match job {
             Job::Pull { book, generation, trigger, battery } => {
                 // An open that has been replaced: its reply would be dropped
@@ -835,7 +890,7 @@ impl Worker {
                     self.remembered(&book, generation);
                 }
                 if sends && clippings::went_through(&sent) {
-                    self.send_highlights(&config, Some(clippings::BOOKS_PER_JOB), Some(&book.id));
+                    self.send_highlights(&config, Some(&book.id));
                 } else if replied {
                     self.backfill_highlights(&config);
                 }
@@ -848,7 +903,7 @@ impl Worker {
                     let Ok(_hold) = (self.hooks.reach)(trigger, battery, config.wifi) else { return };
                     self.deadline = (trigger == Trigger::Sleep).then(|| Instant::now() + SLEEP_SEND);
                     if clippings::went_through(&self.flush(&config, Some(&book))) {
-                        self.send_highlights(&config, Some(clippings::BOOKS_PER_JOB), Some(&book.id));
+                        self.send_highlights(&config, Some(&book.id));
                     }
                     self.deadline = None;
                 }
@@ -866,7 +921,7 @@ impl Worker {
                 self.deadline = (trigger == Trigger::Sleep).then(|| Instant::now() + SLEEP_SEND);
                 if clippings::went_through(&self.flush(&config, open.as_ref())) {
                     let open = open.as_ref().map(|book| book.id.as_str());
-                    self.send_highlights(&config, Some(clippings::BOOKS_PER_JOB), open);
+                    self.send_highlights(&config, open);
                 }
                 self.deadline = None;
             }
@@ -875,7 +930,11 @@ impl Worker {
                 if let (Some((book, _)), Some(local)) = (&open, page) {
                     self.queue(&config, book, local);
                 }
+                let sleeps = lock(&self.shared).sleeps;
                 let hold = (self.hooks.reach)(Trigger::SyncNow, None, config.wifi);
+                // This one sends what an earlier one left. Its hold goes
+                // after the new one is taken, so Wi-Fi stays on.
+                self.rest = None;
                 let result = match &hold {
                     Err(Offline) => Err(SyncError::Network("no Wi-Fi connection".into())),
                     Ok(_) => {
@@ -885,14 +944,15 @@ impl Worker {
                     }
                 };
                 log::info!("sync: sync now: {}", result_label(&result));
-                // Answered before the highlights, which may take a while;
-                // `hold` keeps Wi-Fi on for them.
+                // Answered before the highlights, which may take a while and
+                // keep `hold` until they end.
                 let reached = clippings::went_through(&result);
                 self.reply(Reply::Answered { id, result });
                 if reached {
                     self.recheck_highlights();
                     self.retry_refused_highlights();
-                    self.send_highlights(&config, None, open.as_ref().map(|(book, _)| book.id.as_str()));
+                    let open = open.as_ref().map(|(book, _)| book.id.as_str());
+                    self.sync_now_highlights(&config, open, sleeps, hold.ok().flatten());
                 }
             }
             Job::Check { id } => {
@@ -915,17 +975,20 @@ impl Worker {
                         self.stopped = None;
                         self.backoff.succeed();
                     }
-                    Err(SyncError::Unauthorized) => self.stopped = Some(config.login()),
+                    Err(SyncError::Unauthorized) => {
+                        self.stopped = Some(config.login());
+                        self.rest = None;
+                    }
                     Err(_) => {}
                 }
                 lock(&self.shared).status.stopped = self.stopped.clone();
-                self.answered = result.is_ok();
+                let works = result.is_ok();
                 self.reply(Reply::Answered { id, result });
-                if self.answered {
+                if works {
                     self.recheck_highlights();
                     if self.sends(&config) {
                         let open = lock(&self.shared).open.as_ref().map(|(book, _)| book.id.clone());
-                        self.send_highlights(&config, Some(clippings::BOOKS_PER_JOB), open.as_deref());
+                        self.send_highlights(&config, open.as_deref());
                     } else {
                         self.highlights_rechecked();
                     }
@@ -1338,6 +1401,10 @@ impl Worker {
                 log::info!("sync: {}", loggable(e));
                 self.backoff.fail(now, None);
             }
+        }
+        // A back-off or a stop that came up ends *Sync now*'s highlights too.
+        if !matches!(result, Ok(()) | Err(SyncError::Conflict)) {
+            self.rest = None;
         }
         self.show(config, result);
     }

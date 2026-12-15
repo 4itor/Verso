@@ -521,6 +521,13 @@ impl Login {
         hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    /// The fingerprint without the password, for `sync-clippings.json`: a
+    /// mistyped or changed password is still the same account, whose sent
+    /// and removed highlights must not be forgotten.
+    pub fn account(&self) -> String {
+        Self { key: String::new(), ..self.clone() }.fingerprint()
+    }
+
     /// The login for the log, which never holds the address or username:
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,

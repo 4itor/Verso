@@ -216,7 +216,7 @@ pub struct Sent {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClippingsState {
-    /// The `Login::fingerprint` the rest (except `due`) belongs to.
+    /// The `Login::account` the rest (except `due`) belongs to.
     pub login: String,
     pub sent: BTreeMap<String, Sent>,
     pub removed: BTreeMap<String, BTreeSet<String>>,

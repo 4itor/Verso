@@ -1,5 +1,5 @@
 //! Sending highlights, against the fake server.
-use super::super::clippings::{BOOKS_PER_JOB, Hooks as HighlightHooks, LibraryBook};
+use super::super::clippings::{BATCHES_PER_JOB, BOOKS_PER_JOB, Hooks as HighlightHooks, LibraryBook};
 use super::*;
 use crate::annotations::Annotation;
 use crate::sync::clippings::{ClippingsState, Item, tests::record};
@@ -56,7 +56,12 @@ pub(super) fn hooks(fake: &Arc<Fake>) -> HighlightHooks {
 /// Sending Automatic and checking Manual, book a pushed, its highlight
 /// switched on and the backfill done: nothing is due.
 fn sending() -> Setup {
-    let t = setup(Some(Direction::Automatic));
+    sending_over(Box::new(|_, _, _| Ok(None)))
+}
+
+/// The same, with Wi-Fi's rules in `reach`.
+fn sending_over(reach: Box<Reach>) -> Setup {
+    let t = setup_with(Some(Direction::Automatic), reach);
     lock(&t.config).check = Direction::Manual;
     t.add("a", "a.epub");
     t.push("/body/p[1]");
@@ -104,6 +109,26 @@ impl Setup {
     }
     fn fail(&self, error: Option<SyncError>) {
         *lock(&self.fake.highlights.error) = error;
+    }
+    /// Book b too, and both due.
+    fn two_due(&self) {
+        self.add("b", "b.epub");
+        self.push_book("b", "b.epub");
+        self.highlight("a", &["2"]);
+        self.annotated("a");
+        self.annotated("b");
+        self.service.wait_idle();
+        self.new_requests();
+    }
+    /// Runs `then` while the next batch is being sent.
+    fn during_a_batch(&self, then: impl FnOnce() + Send + 'static) {
+        let then = Mutex::new(Some(then));
+        *lock(&self.fake.highlights.on_batch) = Some(Arc::new(move || {
+            let then = lock(&then).take();
+            if let Some(then) = then {
+                then();
+            }
+        }));
     }
     fn unsupported(&self) -> bool {
         self.service.status().clippings_unsupported_for(&lock(&self.config))
@@ -251,7 +276,7 @@ fn a_server_without_the_api_is_remembered_until_test_connection() {
     let rows = [
         (SyncError::Status(404), false),
         (SyncError::Status(405), false),
-        (SyncError::Unreadable, false),
+        (SyncError::Unreadable, true),
         (SyncError::Unauthorized, true),
     ];
     for (i, (error, push)) in rows.into_iter().enumerate() {
@@ -275,14 +300,24 @@ fn a_server_without_the_api_is_remembered_until_test_connection() {
         assert_eq!(t.new_requests(), ["check", "CLIP a.epub +1 -1"], "{error:?}");
         assert!(!t.unsupported() && t.due().is_empty(), "{error:?}");
     }
-    // Saved, and shown for that login only.
+    // A Wi-Fi login page answers anything with its own 200: without a
+    // position request that worked, it says nothing about the server.
     t.highlight("a", &["9"]);
     t.annotated("a");
+    t.fail(Some(SyncError::Unreadable));
+    t.flush(Trigger::Close);
+    t.service.ask(Asker::Settings, Ask::Check);
+    t.service.wait_idle();
+    assert!(!t.unsupported() && t.due() == ["a"]);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "check", "CLIP a.epub +1 -1"]);
+    // Saved, and shown for that account only.
     t.fail(Some(SyncError::Status(404)));
     t.flush(Trigger::Close);
     let again = Service::with(State::path(&t.data), t.hooks());
     again.wait_idle();
     assert!(again.status().clippings_unsupported_for(&lock(&t.config)));
+    lock(&t.config).key = "changed".into();
+    assert!(t.unsupported());
     lock(&t.config).address = "https://other.example".into();
     assert!(!t.unsupported());
 }
@@ -430,6 +465,112 @@ fn a_job_sends_a_few_books_and_sync_now_the_rest() {
     assert_eq!(t.new_requests().len(), ids.len() - BOOKS_PER_JOB);
 }
 
+/// A book too large for one job stays due and goes on where it stopped.
+#[test]
+fn a_job_sends_a_limited_number_of_batches_and_the_next_goes_on() {
+    let t = sending();
+    let at: Vec<String> = (1..=BATCHES_PER_JOB * 50 + 11).map(|i| i.to_string()).collect();
+    t.highlight("a", &at.iter().map(String::as_str).collect::<Vec<_>>());
+    t.annotated("a");
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), vec!["CLIP a.epub +50 -0"; BATCHES_PER_JOB]);
+    assert_eq!(t.due(), ["a"]);
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +10 -0"]);
+    assert!(t.due().is_empty());
+}
+
+/// Jobs that come during *Sync now*'s highlights run after the request under
+/// way, then the rest goes on, over the same Wi-Fi hold.
+#[test]
+fn sync_now_makes_way_for_other_jobs_and_goes_on() {
+    use crate::platform::wifi::{Radio, tests::FakeRadio};
+    let (radio, keeper) = FakeRadio::auto_keeper();
+    let (wifi, held) = (keeper.clone(), Arc::new(Mutex::new(Vec::new())));
+    let during = held.clone();
+    let t = sending_over(Box::new(move |trigger, battery, rule| {
+        if trigger == Trigger::Joined {
+            lock(&during).push(wifi.held());
+        }
+        reach(&wifi, &|| radio.link(), Duration::from_secs(5), trigger, battery, rule)
+    }));
+    t.two_due();
+    t.add("late", "late.epub");
+    lock(&t.config).check = Direction::Automatic;
+    let (service, book) = (t.service.clone(), t.book.clone());
+    t.during_a_batch(move || {
+        service.send(Job::Annotated { book: "late".into() });
+        service.send(Job::Pull { book, generation: 1, trigger: Trigger::Joined, battery: None });
+    });
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "GET a.epub", "CLIP b.epub +1 -0"]);
+    assert_eq!(t.due(), ["late"]);
+    assert_eq!((&lock(&held)[..], keeper.held()), (&[true][..], false), "held for the rest, let go at the end");
+    // A book that can't be sent gets one try, however often others cut in.
+    t.highlight("a", &["3"]);
+    t.highlight("b", &["3"]);
+    t.annotated("a");
+    t.annotated("b");
+    *lock(&t.fake.highlights.short) = true;
+    let service = t.service.clone();
+    *lock(&t.fake.highlights.on_batch) = Some(Arc::new(move || {
+        service.send(Job::Annotated { book: "late".into() });
+    }));
+    assert_eq!(t.sync_now(), Ok(()));
+    *lock(&t.fake.highlights.on_batch) = None;
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP b.epub +1 -1"]);
+    assert!(!keeper.held());
+}
+
+/// What ends *Sync now*'s highlights early: the rest stays due and Wi-Fi is
+/// let go.
+#[test]
+fn sleep_a_settings_change_or_a_failure_ends_sync_nows_highlights() {
+    use crate::platform::wifi::{Radio, tests::FakeRadio};
+    type Event = fn(&Service, &Mutex<Config>, &Fake, &Book);
+    fn failing(service: &Service, fake: &Fake, book: &Book, error: SyncError) {
+        *lock(&fake.error) = Some(error);
+        service.send(Job::Pull { book: book.clone(), generation: 1, trigger: Trigger::Joined, battery: None });
+    }
+    // (what happens during the first batch, the requests after it)
+    let rows: [(&str, Event, &[&str]); 7] = [
+        ("sleep", |service, _, _, _| service.sleeping(), &[]),
+        ("the switch", |_, config, _, _| lock(config).set_send_highlights(false), &[]),
+        ("Off", |_, config, _, _| lock(config).on = false, &[]),
+        ("the login", |_, config, _, _| lock(config).username = "other".into(), &[]),
+        (
+            "a back-off",
+            |service, _, fake, book| failing(service, fake, book, SyncError::Network("no route".into())),
+            &["GET a.epub"],
+        ),
+        ("a 401", |service, _, fake, book| failing(service, fake, book, SyncError::Unauthorized), &["GET a.epub"]),
+        // It sends what the first one left, once.
+        (
+            "another Sync now",
+            |service, _, _, _| {
+                service.ask(Asker::Drawer, Ask::SyncNow);
+            },
+            &["CLIP b.epub +1 -0"],
+        ),
+    ];
+    for (what, event, after) in rows {
+        let (radio, keeper) = FakeRadio::auto_keeper();
+        let wifi = keeper.clone();
+        let t = sending_over(Box::new(move |trigger, battery, rule| {
+            reach(&wifi, &|| radio.link(), Duration::from_secs(5), trigger, battery, rule)
+        }));
+        t.two_due();
+        lock(&t.config).check = Direction::Automatic;
+        let (service, config, fake, book) = (t.service.clone(), t.config.clone(), t.fake.clone(), t.book.clone());
+        t.during_a_batch(move || event(&service, &config, &fake, &book));
+        assert_eq!(t.sync_now(), Ok(()), "{what}");
+        assert_eq!(t.new_requests(), [&["CLIP a.epub +1 -1"], after].concat(), "{what}");
+        let left: &[&str] = if what == "another Sync now" { &[] } else { &["b"] };
+        assert_eq!(t.due(), left, "{what}");
+        assert!(!keeper.held(), "{what}");
+    }
+}
+
 #[test]
 fn the_backfill_runs_once_per_login_and_switch_on_but_not_at_sleep() {
     let t = setup(Some(Direction::Automatic));
@@ -455,7 +596,19 @@ fn the_backfill_runs_once_per_login_and_switch_on_but_not_at_sleep() {
     t.push("/body/p[5]");
     assert_eq!(clips(), ["CLIP a.epub +1 -1"]);
 
-    // Another login starts over, and keeps what is due.
+    // Another password is the same account: nothing is forgotten.
+    lock(&t.config).key = "changed".into();
+    t.highlight("a", &["2", "3"]);
+    t.annotated("a");
+    t.push("/body/p[5]");
+    assert_eq!(clips(), ["CLIP a.epub +1 -0"]);
+    assert_eq!(t.clippings().removed["a"].len(), 1);
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.push("/body/p[5]");
+    assert_eq!(clips(), ["CLIP a.epub +0 -1"]);
+
+    // Another account starts over, and keeps what is due.
     t.annotated("later");
     t.service.wait_idle();
     lock(&t.config).username = "other".into();
@@ -479,10 +632,10 @@ fn sleep_stops_at_its_deadline() {
     t.new_requests();
     *lock(&t.fake.highlights.reads) = 0;
     let config = lock(&t.config).clone();
-    let mut worker = Worker::new(State::path(&t.data), t.hooks(), Arc::default());
+    let mut worker = Worker::new(State::path(&t.data), t.hooks(), Arc::default(), mpsc::channel().1);
     *lock(&t.fake.highlights.slow) = Duration::from_millis(200);
     worker.deadline = Some(Instant::now() + Duration::from_millis(100));
-    worker.send_highlights(&config, None, None);
+    worker.send_highlights(&config, None);
     assert_eq!((*lock(&t.fake.highlights.reads), t.new_requests().len()), (1, 0), "b isn't even read");
     assert_eq!(t.due(), ["a", "b"]);
 
