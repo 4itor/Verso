@@ -106,7 +106,14 @@ fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
     drop(device);
     assert_eq!(saved(), "Renamed");
 
-    // Listed back from calibre.json by a new session.
+    // Listed back from calibre.json by a new session, also from one saved
+    // before records kept their file's identity, which they then gain.
+    let records = Records::path(&env.store.root());
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&records).unwrap()).unwrap();
+    for record in old["books"].as_object_mut().unwrap().values_mut() {
+        record.as_object_mut().unwrap().remove("identity").unwrap();
+    }
+    std::fs::write(&records, old.to_string()).unwrap();
     let mut device = env.device();
     assert_eq!(
         listed(&mut device),
@@ -117,6 +124,8 @@ fn received_books_join_the_library_and_are_listed_back_under_their_lpath() {
         ]
     );
     drop(device);
+    let upgraded = Records::load(&records).unwrap();
+    assert!(upgraded.books.values().all(|r| r.identity.is_some()), "{upgraded:?}");
 
     // A book of the same name sent to another folder gets a name no record
     // holds, so the first stays listed.
@@ -143,7 +152,7 @@ fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
     // again.
     let stuck = env.folder().join("Stuck.epub");
     std::fs::create_dir(&stuck).unwrap();
-    device.records.books.insert("Stuck.epub".into(), Record { file: stuck.clone(), metadata: json!({ "uuid": "u3" }) });
+    device.records.books.insert("Stuck.epub".into(), Record::new(stuck.clone(), json!({ "uuid": "u3" })));
     assert!(device.delete("Stuck.epub").unwrap_err().starts_with("Couldn’t delete Stuck.epub"));
     assert!(device.records.books.contains_key("Stuck.epub"));
     std::fs::remove_dir(&stuck).unwrap();
@@ -157,10 +166,29 @@ fn calibre_deletes_books_and_books_deleted_in_verso_leave_its_list() {
     // save the library over it.
     let kept = env.folder().join("Kept.epub");
     std::fs::write(&kept, epub()).unwrap();
-    device.records.books.insert("Kept.epub".into(), Record { file: kept.clone(), metadata: json!({ "uuid": "u4" }) });
+    device.records.books.insert("Kept.epub".into(), Record::new(kept.clone(), json!({ "uuid": "u4" })));
     env.store.note_live_data_edit();
     assert!(device.delete("Kept.epub").unwrap_err().starts_with("Restart Verso"));
     assert!(kept.exists());
+}
+
+#[test]
+fn another_file_at_a_recorded_path_is_never_taken_for_calibres_book() {
+    let env = Env::new();
+    let mut device = env.device();
+    send(&mut device, "A/One.epub", "u1", true, &epub()).unwrap();
+    // Moved away outside calibre, and another book put at its path since.
+    let path = env.folder().join("One.epub");
+    std::fs::write(&path, b"another book").unwrap();
+    let record = device.records.books["One.epub"].clone();
+
+    assert_eq!(listed(&mut device), [], "not listed");
+    device.records.books.insert("One.epub".into(), record.clone());
+    assert_eq!(device.delete("One.epub"), Ok(String::new()), "not deleted: unknown");
+    assert!(!device.records.books.contains_key("One.epub"));
+    device.records.books.insert("One.epub".into(), record);
+    assert_eq!(send(&mut device, "One.epub", "u1", true, &epub()).unwrap(), "One (2).epub", "a new book, not a resend");
+    assert_eq!(std::fs::read(&path).unwrap(), b"another book");
 }
 
 #[test]

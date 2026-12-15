@@ -6,9 +6,9 @@
 //! file got, otherwise calibre's own is kept in [`Records`].
 //!
 //! A book calibre sends again under the same `lpath` and `uuid` (it updated
-//! its metadata) replaces the file in place, so the library keeps its
-//! reading state. Deletes go through `library::files::delete_book`, like
-//! the book menu's.
+//! its metadata) replaces the file in place, if it's still the one calibre
+//! sent, so the library keeps its reading state. Deletes go through
+//! `library::files::delete_book`, like the book menu's.
 //!
 //! Books calibre put in the folder earlier over USB or MTP are adopted from
 //! its `metadata.calibre` when a session starts ([`adopt_usb`]), so calibre
@@ -101,10 +101,23 @@ impl LibraryDevice {
         Ok(next.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
+    /// The record under `lpath`, unless another file took its book's path
+    /// since: that record is dropped, so calibre no longer lists the book
+    /// and nothing it asks for touches the other file.
+    fn record(&mut self, lpath: &str) -> Option<&Record> {
+        if self.records.books.get(lpath)?.replaced() {
+            log::info!("calibre: {lpath} was replaced by another file; forgetting it");
+            self.records.books.remove(lpath);
+            self.dirty = true;
+            return None;
+        }
+        self.records.books.get(lpath)
+    }
+
     /// The `lpath` and file of a book calibre sends again: recorded under
-    /// this `lpath`, with the same `uuid`, and still there.
-    fn resent(&self, lpath: &str, metadata: &Value) -> Option<PathBuf> {
-        let record = self.records.books.get(lpath)?;
+    /// this `lpath`, with the same `uuid`, and its file still there as sent.
+    fn resent(&mut self, lpath: &str, metadata: &Value) -> Option<PathBuf> {
+        let record = self.record(lpath)?;
         let uuid = metadata.get("uuid").and_then(Value::as_str)?;
         let same = record.metadata.get("uuid").and_then(Value::as_str) == Some(uuid);
         (same && record.file.is_file()).then(|| record.file.clone())
@@ -200,7 +213,7 @@ fn adopt_usb(records: &mut Records, folder: &Path) -> bool {
             }
             map.insert("lpath".into(), name.clone().into());
         }
-        records.books.insert(name, Record { file, metadata: super::session::strip(metadata) });
+        records.books.insert(name, Record::new(file, super::session::strip(metadata)));
         adopted += 1;
     }
     log::info!("calibre: adopted {adopted} book(s) from {}", path.display());
@@ -381,7 +394,7 @@ impl Device for LibraryDevice {
             log::warn!("calibre: saving {name}: {e}");
             say(&self.store, "calibre-err-save-book", &[("error", e.to_string())])
         })?;
-        self.records.books.insert(lpath.to_owned(), Record { file: collections::normalize(&target), metadata });
+        self.records.books.insert(lpath.to_owned(), Record::new(collections::normalize(&target), metadata));
         self.dirty = true;
         log::info!("calibre: received {}", target.display());
         let book = intake::library_book(&target, book_metadata, hasher.finish()).map_err(|e| e.to_string())?;
@@ -402,7 +415,12 @@ impl Device for LibraryDevice {
     }
 
     fn delete(&mut self, lpath: &str) -> Result<String, String> {
-        let Some(record) = self.records.books.get(lpath) else { return Ok(String::new()) };
+        let Some(record) = self.record(lpath) else {
+            self.persist_or_tell();
+            return Ok(String::new());
+        };
+        let file = record.file.clone();
+        let uuid = record.metadata.get("uuid").and_then(Value::as_str).unwrap_or_default().to_owned();
         // Deleting saves the library over data edited by hand, as adding does.
         if self.store.live_data_edited() {
             return Err(say(
@@ -411,8 +429,6 @@ impl Device for LibraryDevice {
                 &[("device", crate::platform::device_name().to_owned())],
             ));
         }
-        let file = record.file.clone();
-        let uuid = record.metadata.get("uuid").and_then(Value::as_str).unwrap_or_default().to_owned();
         let failed = |e: String| {
             log::warn!("calibre: deleting {}: {e}", file.display());
             let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -441,8 +457,7 @@ impl Device for LibraryDevice {
     }
 
     fn open(&mut self, lpath: &str) -> Option<(File, u64)> {
-        let record = self.records.books.get(lpath)?;
-        let file = File::open(&record.file).ok()?;
+        let file = File::open(&self.record(lpath)?.file).ok()?;
         let len = file.metadata().ok()?.len();
         Some((file, len))
     }
