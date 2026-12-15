@@ -12,7 +12,7 @@ decimal-separator = ,
 ## Common Actions & Switches
 
 action-cancel = Annuler
-action-done = Terminé
+action-done = OK
 action-ok = OK
 action-reset-default = Rétablir la valeur par défaut
 action-save = Enregistrer
@@ -114,7 +114,7 @@ browse-count-authors =
     }
 browse-count-series =
     { $count ->
-        [one] { $count } séries
+        [one] { $count } série
        *[other] { $count } séries
     }
 browse-count-genres =
@@ -240,16 +240,16 @@ sort-series = Série
 sort-recently-read = Lus récemment
 sort-recently-added = Ajoutés récemment
 bar-item-chapter-title = Titre du chapitre
-bar-item-chapter-pages-left = Chapitre et pages restantes
+bar-item-chapter-pages-left = Chapitre, p. restantes
 bar-item-book-title = Titre du livre
 bar-item-author = Auteur
-bar-item-pages-left = Pages restantes dans le chapitre
+bar-item-pages-left = P. restantes (chap.)
 bar-item-page-in-chapter = Page dans le chapitre
-bar-item-time-left-chapter = Temps restant dans le chapitre
+bar-item-time-left-chapter = Temps restant (chap.)
 bar-item-percent = Pourcentage
 bar-item-page-total = Page / total
 bar-item-book-page = Page du livre
-bar-item-time-left-book = Temps restant dans le livre
+bar-item-time-left-book = Temps restant du livre
 bar-item-clock-24 = Horloge (24 h)
 bar-item-clock-12 = Horloge (12 h)
 bar-item-battery = Batterie
@@ -343,9 +343,9 @@ update-dl-err-disk-full = L’espace de stockage de { $device } a été saturé 
 update-dl-err-up-to-date = Verso est déjà à jour.
 update-dl-err-release-changed = Verso { $version } est sorti entre-temps. Relancez la mise à jour pour obtenir cette version.
 update-dl-err-module-update-first = Ce téléchargement nécessite la dernière version de Verso. Mettez Verso à jour, puis réessayez.
-update-dl-err-module-installed = Cet élément est déjà installé.
-update-dl-err-module-unknown = Cet élément n’est plus proposé au téléchargement.
-update-dl-err-not-installed = Cet élément n’est pas installé.
+update-dl-err-module-installed = Ce téléchargement est déjà installé.
+update-dl-err-module-unknown = Ce téléchargement n’est plus proposé.
+update-dl-err-not-installed = Ce téléchargement n’est pas installé.
 update-dl-err-network = Le téléchargement a été interrompu. Réessayez pour le reprendre.
 update-dl-err-damaged = La mise à jour téléchargée était endommagée. Aucune modification n’a été apportée. Réessayez plus tard.
 update-dl-err-storage = Impossible d’enregistrer la mise à jour dans l’espace de stockage de { $device }.
@@ -366,7 +366,7 @@ dict-dl-err-stale = Le serveur a envoyé une liste de dictionnaires plus ancienn
 dict-dl-err-not-offered = Ce dictionnaire n’est plus proposé.
 dict-dl-err-update-verso = Ce dictionnaire nécessite Verso { $version } ou une version ultérieure.
 dict-dl-err-low-battery = La batterie est à { $percent } %. Chargez-la jusqu’à { $min } % ou branchez un chargeur.
-dict-dl-err-no-space = Il faut { $needed } d’espace libre, mais seulement { $free } sont disponibles. Supprimez d’abord quelques livres ou dictionnaires.
+dict-dl-err-no-space = Il faut { $needed } d’espace libre ; il reste { $free }. Retirez d’abord des livres ou dictionnaires.
 dict-dl-err-disk-full = L’espace de stockage est saturé. Libérez de l’espace, puis réessayez.
 dict-dl-err-download = Le téléchargement a été interrompu. Réessayez pour le reprendre là où il s’est arrêté.
 dict-dl-err-damaged = Le fichier téléchargé était endommagé. Rien n’a été installé. Réessayez.
@@ -495,7 +495,7 @@ drawer-all-options = Toutes les options
 drawer-now = Maintenant
 drawer-to-device = Vers { $device }
 drawer-problem-report = Rapport de problème
-drawer-ram-cpu = Mémoire vive et processeur
+drawer-ram-cpu = RAM et CPU
 drawer-tile-animation = Animation
 drawer-tile-swap-keys = Permuter les boutons
 drawer-tile-sync = Synchroniser
@@ -562,12 +562,12 @@ folder-picker-title = Ajouter un dossier
 folder-open-error = Impossible d’ouvrir ce dossier.
 folder-up-to = Remonter à { $folder }
 folder-no-subfolders = Aucun sous-dossier
-folder-choice-no-books = Il n’y a pas encore de livres sur { $device }. Verso ouvre les fichiers EPUB, PDF, FB2, TXT, les bandes dessinées et les fichiers Markdown, mais pas les livres Amazon aux formats AZW3, KFX ou MOBI. Transférez des livres par Wi-Fi depuis un ordinateur ou un téléphone.
-folder-choice-loose-cap = Au moins 1 000 livres se trouvent à la racine de { $device }, en dehors des dossiers où Verso effectue ses recherches. Déplacez-les dans un dossier via USB ou depuis l’onglet Fichiers du transfert Wi-Fi.
+folder-choice-no-books = Pas encore de livres sur { $device }. Verso lit EPUB, PDF, FB2, TXT, BD et Markdown, mais pas les AZW3, KFX ou MOBI d’Amazon. Envoyez-en par Wi-Fi depuis un ordinateur ou téléphone.
+folder-choice-loose-cap = Au moins 1 000 livres sont à la racine de { $device }, hors des dossiers où Verso cherche. Déplacez-les dans un dossier via USB ou depuis Fichiers dans le transfert Wi-Fi.
 folder-choice-loose =
     { $count ->
-        [one] { $count } livre se trouve à la racine de { $device }, en dehors des dossiers où Verso effectue ses recherches. Déplacez-le dans un dossier via USB ou depuis l’onglet Fichiers du transfert Wi-Fi.
-       *[other] { $count } livres se trouvent à la racine de { $device }, en dehors des dossiers où Verso effectue ses recherches. Déplacez-les dans un dossier via USB ou depuis l’onglet Fichiers du transfert Wi-Fi.
+        [one] { $count } livre est à la racine de { $device }, hors des dossiers où Verso cherche. Déplacez-le dans un dossier via USB ou depuis Fichiers dans le transfert Wi-Fi.
+       *[other] { $count } livres sont à la racine de { $device }, hors des dossiers où Verso cherche. Déplacez-les dans un dossier via USB ou depuis Fichiers dans le transfert Wi-Fi.
     }
 folder-choice-zero-books = Aucun livre
 folder-choice-cap-books = 1 000 livres ou plus
@@ -603,7 +603,7 @@ dict-folders-limit = Trop de fichiers · { $count }
 dict-folders-always-included = Toujours inclus · { $status }
 dict-folders-limit-detail = Verso a arrêté la recherche dans ce dossier. Certains dictionnaires peuvent manquer.
 dict-folders-verso-detail = Verso effectue toujours une recherche dans son propre dossier. Vous pouvez copier vos dictionnaires StarDict ici ou dans un sous-dossier.
-dict-folders-downloads-detail = Les dictionnaires obtenus via l’option Télécharger des dictionnaires sont installés ici. Utilisez cette même option pour les supprimer.
+dict-folders-downloads-detail = Les dictionnaires obtenus via l’option Obtenir des dictionnaires sont installés ici. Utilisez cette même option pour les supprimer.
 dict-folders-list-heading = Dictionnaires :
 dict-folders-config-error = Impossible de lire la configuration des dossiers de dictionnaires. La recherche est limitée au dossier de Verso. Ajouter un dossier remplace cette configuration. { $error }
 dict-folders-note = Verso parcourt ces dossiers et leurs sous-dossiers. Retirer un dossier de la liste ne supprime aucun fichier. Touchez un dossier pour afficher ses détails.
@@ -637,20 +637,20 @@ ko-import-done-both =
        *[other] Importation depuis KOReader : progression de lecture pour { $progress } livres et surlignages pour { $highlights }
     }
 ko-import-partial-progress =
-    { $total ->
+    { $done ->
         [one] Progression importée : { $done } livre sur { $total }
        *[other] Progression importée : { $done } livres sur { $total }
     }
 ko-import-partial-highlights =
-    { $highlights-total ->
+    { $highlights-done ->
         [one] Surlignages importés : { $highlights-done } livre sur { $highlights-total }
        *[other] Surlignages importés : { $highlights-done } livres sur { $highlights-total }
     }
 ko-import-partial-both =
-    { $total ->
+    { $done ->
         [one] Progression importée : { $done } livre sur { $total }
        *[other] Progression importée : { $done } livres sur { $total }
-    } ; surlignages : { $highlights-total ->
+    } ; surlignages : { $highlights-done ->
         [one] { $highlights-done } livre sur { $highlights-total }
        *[other] { $highlights-done } livres sur { $highlights-total }
     }
@@ -658,33 +658,33 @@ ko-import-empty = Aucune progression de lecture ni aucun surlignage trouvé dans
 ko-import-empty-note = KOReader conserve la progression de lecture et les surlignages de chaque livre dans un dossier .sdr à côté du fichier du livre.
 ko-import-found-progress =
     { $count ->
-        [one] Progression de lecture trouvée dans KOReader pour { $count } livre :
-       *[other] Progression de lecture trouvée dans KOReader pour { $count } livres :
+        [one] Progression KOReader pour { $count } livre :
+       *[other] Progression KOReader pour { $count } livres :
     }
 ko-import-not-started =
     { $count ->
-        [one] { "    " }{ $count } livre non commencé dans Verso
-       *[other] { "    " }{ $count } livres non commencés dans Verso
+        [one] { "    " }{ $count } non commencé dans Verso
+       *[other] { "    " }{ $count } non commencés dans Verso
     }
 ko-import-newer-ko =
     { $count ->
-        [one] { "    " }{ $count } livre avec une progression plus récente dans KOReader
-       *[other] { "    " }{ $count } livres avec une progression plus récente dans KOReader
+        [one] { "    " }{ $count } plus récent dans KOReader
+       *[other] { "    " }{ $count } plus récents dans KOReader
     }
 ko-import-newer-verso =
     { $count ->
-        [one] { "    " }{ $count } livre avec une progression plus récente dans Verso (conservée)
-       *[other] { "    " }{ $count } livres avec une progression plus récente dans Verso (conservée)
+        [one] { "    " }{ $count } plus récent dans Verso (conservé)
+       *[other] { "    " }{ $count } plus récents dans Verso (conservés)
     }
 ko-import-up-to-date =
     { $count ->
-        [one] { "    " }{ $count } livre déjà à jour
-       *[other] { "    " }{ $count } livres déjà à jour
+        [one] { "    " }{ $count } déjà à jour
+       *[other] { "    " }{ $count } déjà à jour
     }
 ko-import-open-skipped =
     { $count ->
-        [one] { "    " }{ $count } livre ouvert dans le lecteur (ignoré)
-       *[other] { "    " }{ $count } livres ouverts dans le lecteur (ignorés)
+        [one] { "    " }{ $count } ouvert dans le lecteur (ignoré)
+       *[other] { "    " }{ $count } ouverts dans le lecteur (ignorés)
     }
 ko-import-finished-only =
     { $count ->
@@ -714,8 +714,8 @@ ko-import-bm-count =
     }
 ko-import-with-highlights =
     { $books ->
-        [one] { $books } livre avec de nouveaux surlignages : { $kinds }
-       *[other] { $books } livres avec de nouveaux surlignages : { $kinds }
+        [one] Nouveautés dans { $books } livre : { $kinds }
+       *[other] Nouveautés dans { $books } livres : { $kinds }
     }
 ko-import-unreadable =
     { $count ->
@@ -724,11 +724,11 @@ ko-import-unreadable =
     }
 ko-import-unreadable-more =
     { $count ->
-        [one] Impossible de lire { $count } livre : { $names } et { $more } de plus
-       *[other] Impossible de lire { $count } livres : { $names } et { $more } de plus
+        [one] { $count } livre illisible : { $names } et { $more } autres
+       *[other] { $count } livres illisibles : { $names } et { $more } autres
     }
 ko-import-note-up-to-date = Rien à importer : toutes les données sont déjà dans Verso.
-ko-import-note-one-way = L’importation se fait dans un seul sens : les fichiers de KOReader ne sont pas modifiés.
+ko-import-note-one-way = Import à sens unique : fichiers KOReader inchangés.
 
 ## Updates, Rollback & What's New
 
@@ -836,7 +836,7 @@ settings-page-refresh = Rafraîchissement complet
 settings-page-catalogs = Catalogues
 settings-page-catalog-one = Catalogue
 settings-page-catalog-folder = Dossier d’enregistrement des livres
-settings-page-catalog-preset = Catalogue prédéfini
+settings-page-catalog-preset = Préréglage du catalogue
 settings-short-lookup = Dictionnaires
 settings-short-updates = Mises à jour
 settings-short-about = À propos
@@ -908,7 +908,7 @@ settings-what-progress-bars = les barres de progression
 settings-what-progress-sync = la synchronisation de la progression
 settings-what-provider = le service de traduction
 settings-what-rtl-turns = le changement de page de droite à gauche
-settings-what-series-numbers = les numéros dans les séries
+settings-what-series-numbers = les numéros de série
 settings-what-format-tags = les étiquettes de format
 settings-what-settings = les paramètres
 settings-what-skip-hidden = le réglage d’omission des sections masquées
@@ -923,7 +923,7 @@ settings-what-tap-zones = les zones tactiles
 settings-what-transfer-code = le code de transfert
 settings-what-text = les paramètres du texte
 settings-what-text-files = les paramètres des fichiers texte
-settings-what-prelayout = la mise en page préalable en arrière-plan
+settings-what-prelayout = la préparation de la mise en page en arrière-plan
 settings-what-text-shaping = la composition du texte
 settings-what-font-hinting = l’ajustement des glyphes à la grille de pixels
 settings-what-update-checks = la recherche de mises à jour
@@ -1033,7 +1033,7 @@ display-summary-no-refresh = pas de rafraîchissement complet
 display-summary-refresh-every-page = rafraîchissement complet à chaque page
 display-summary-refresh-every-pages =
     { $count ->
-        [one] rafraîchissement complet chaque groupe de { $count } page
+        [one] rafraîchissement complet à chaque page
        *[other] rafraîchissement complet toutes les { $count } pages
     }
 display-summary-dark = mode sombre
@@ -1135,7 +1135,7 @@ library-summary-stacked = piles de couvertures
 library-summary-latest = couvertures des dernières lectures
 library-summary-icons = icônes de dossiers
 library-covers-stretched = étirées
-library-covers-series = numéros dans les séries
+library-covers-series = numéros de série
 library-covers-formats = formats
 library-koreader-import = Importation depuis KOReader
 library-kw-folders = livres, emplacement, ajouter un dossier
@@ -1201,7 +1201,7 @@ catalog-prev = Précédent
 catalog-next = Suivant
 catalog-loading = Chargement…
 catalog-truncated = Affichage des { $limit } premières entrées ; la liste se poursuit sur le serveur
-catalog-search-failed = Impossible de récupérer la fonction de recherche du catalogue
+catalog-search-failed = Impossible de récupérer la recherche de ce catalogue
 catalog-search-placeholder = Rechercher dans ce catalogue
 catalog-download = Télécharger
 catalog-download-format = Télécharger au format { $format }
@@ -1266,9 +1266,9 @@ progress-kw-style = lecture, pourcentage, points
 progress-kw-length = taille, pages
 folders-add = Ajouter un dossier
 lookup-dictionaries = Dictionnaires
-lookup-page-sub = Dictionnaires, téléchargement de dictionnaires et traduction
+lookup-page-sub = Dictionnaires, obtenir des dictionnaires et traduction
 lookup-dictionaries-sub = Dictionnaires StarDict, ordre et dossiers
-lookup-get-dictionaries = Télécharger des dictionnaires
+lookup-get-dictionaries = Obtenir des dictionnaires
 lookup-get-dictionaries-sub = Dictionnaires gratuits à télécharger
 lookup-kw-dictionaries = stardict, recherche, définitions, mots, langues
 lookup-kw-get-dictionaries = télécharger, installer, wiktionnaire, synonymes
@@ -1310,8 +1310,8 @@ zones-kw-label = tactile, tourner les pages, gaucher
 zones-kw-corner = retirer un marque-page
 zones-kw-reading-mark = repère de lecture, point, où je me suis arrêté
 zones-kw-rtl = rtl, arabe, hébreu, droite à gauche, sens
-tap-zone-back = Précédente
-tap-zone-next = Suivante
+tap-zone-back = Retour
+tap-zone-next = Suivant
 tap-zone-menu = Menu
 pages-screen = Pages à l’écran
 pages-book = Pages du livre
@@ -1333,7 +1333,7 @@ reading-summary-zones = Zones tactiles : { $zone }
 reading-summary-font = { $font } { $size } pt
 reading-summary-koreader = vérification dans KOReader
 reading-summary-sync = synchronisation de la progression
-reading-swap-buttons = Inverser les boutons de changement de page
+reading-swap-buttons = Permuter les boutons de changement de page
 reading-swap-buttons-note = Chaque bouton tourne les pages dans le sens inverse.
 reading-double-tap = Toucher deux fois pour tourner les pages
 reading-double-tap-note = Touchez deux fois le dos ou le côté du Kindle pour passer à la page suivante.
@@ -1477,7 +1477,7 @@ wifi-note-on-ssh = Activé. Désactiver le Wi-Fi arrête aussi le serveur SSH.
 wifi-note-on-saved = Activé. Utilise les réseaux enregistrés dans les paramètres de { $device }.
 wifi-note-off = Désactivé. Activez le Wi-Fi pour utiliser un réseau enregistré.
 wifi-note-unknown = Impossible de lire l’état du Wi-Fi. Rouvrez les paramètres pour réessayer.
-wifi-auto-note-available = Active le Wi-Fi lorsqu’une fonction en a besoin et le désactive 3 minutes plus tard.
+wifi-auto-note-90s = Active le Wi-Fi lorsqu’une fonction en a besoin et le désactive 90 secondes plus tard.
 wifi-auto-note-later = Prend effet à la prochaine ouverture de Verso.
 wifi-auto-label = Wi-Fi automatique
 wifi-transfer = Transfert Wi-Fi
@@ -1632,7 +1632,7 @@ dicts-delete-dictionary-title = Supprimer le dictionnaire
 dicts-delete-set-message = Supprimer « { $name } » ? L’ordre, l’état d’activation et les langues de ce groupe seront supprimés. Les livres qui l’utilisaient passeront au groupe de leur langue ou au groupe Par défaut.
 dicts-delete-set-title = Supprimer le groupe
 dicts-deleting = Suppression…
-dicts-detail-from-pack = Téléchargé via Télécharger des dictionnaires : { $name }.
+dicts-detail-from-pack = Téléchargé via Obtenir des dictionnaires : { $name }.
 dicts-detail-read-error = Erreur de lecture :
 dicts-detail-source = Source :
 dicts-detail-source-path = Chemin source :
@@ -1647,7 +1647,7 @@ dicts-enter-set-name = Saisissez un nom de groupe
 dicts-folders = Dossiers
 dicts-forget = Oublier le dictionnaire
 dicts-forget-sub = Retirer ses préférences de tous les groupes
-dicts-get-dictionaries = Télécharger des dictionnaires
+dicts-get-dictionaries = Obtenir des dictionnaires
 dicts-hint-languages = Séparez les codes de langue par des virgules : en, ru, fr. Laissez le champ vide pour les effacer. Si une langue appartient déjà à un autre groupe, elle en est retirée.
 dicts-hint-new = Dans un nouveau groupe, tous les dictionnaires sont désactivés. Activez-les dans l’ordre où vous souhaitez les consulter.
 dicts-hint-rename = Choisissez un nom pour ce groupe de dictionnaires.
@@ -1666,8 +1666,8 @@ dicts-not-installed = Non installé
 dicts-note-card = La fiche s’ouvre à la dernière taille utilisée. Le bouton d’agrandissement à côté de × permet de changer de taille. En mode paysage, la fiche du bas s’affiche à droite.
 dicts-note-checking = Vérification des dictionnaires…
 dicts-note-dictionary-other = Ce dictionnaire se trouve dans un autre dossier. Vous pouvez seulement le désactiver ici.
-dicts-note-dictionary-pack = Ce dictionnaire provient de Télécharger des dictionnaires. Supprimez-le depuis cette option.
-dicts-remove-in-get-dictionaries = Supprimer depuis Télécharger des dictionnaires
+dicts-note-dictionary-pack = Ce dictionnaire provient de Obtenir des dictionnaires. Supprimez-le depuis cette option.
+dicts-remove-in-get-dictionaries = Supprimer depuis Obtenir des dictionnaires
 dicts-note-empty-set = Aucun dictionnaire trouvé. Ajoutez un dossier ou copiez des fichiers StarDict dans le dossier de dictionnaires de Verso.
 dicts-note-set = Les dictionnaires numérotés sont consultés dans l’ordre. Touchez un cercle pour activer ou désactiver le dictionnaire correspondant.
 dicts-note-sets = Les modifications sont enregistrées immédiatement. Touchez une ligne pour gérer le groupe correspondant.
@@ -1934,10 +1934,10 @@ downloads-empty-note = Les polices et formes de mots facultatives s’affichent 
 downloads-update-first = Mettre d’abord Verso à jour
 downloads-update-first-note = Les téléchargements proviennent de la dernière version, Verso { $version }. Mettez Verso à jour dans Paramètres → Mises à jour et téléchargements.
 module-remove-title = Retirer { $name } ?
-module-remove-message = Verso redémarrera sur l’accueil pour retirer ce module. Ses fichiers ({ $size }) seront supprimés lors de la prochaine mise à jour ou du prochain téléchargement.
-module-install-message = { $about }Téléchargement de { $download }, puis { $unpacked } après installation. Verso redémarrera sur l’accueil pour installer le module.
-module-install-from-file-message = { $about }Installation depuis le fichier de { $size } sur { $device }, sans téléchargement. Taille après installation : { $unpacked }. Verso redémarrera sur l’accueil pour installer le module.
-module-fonts-reopen-note = Verso doit recalculer la mise en page des livres. Leur première ouverture peut prendre plus de temps.
+module-remove-message = Verso redémarre à l’accueil pour le retirer. Ses fichiers ({ $size }) seront supprimés à la prochaine mise à jour ou au prochain téléchargement.
+module-install-message = { $about }Téléchargement de { $download }, { $unpacked } après installation. Verso redémarre à l’accueil pour l’installer.
+module-install-from-file-message = { $about }Depuis le fichier de { $size } sur { $device }, sans téléchargement. { $unpacked } après installation. Verso redémarre à l’accueil pour l’installer.
+module-fonts-reopen-note = Verso doit refaire la mise en page des livres. Leur première ouverture peut être plus longue.
 module-blocked-remove = Démarrez Verso normalement pour retirer les téléchargements.
 module-blocked-install = Démarrez Verso normalement pour installer les téléchargements.
 get-dicts-heading-books = Dans les langues de vos livres
@@ -1966,7 +1966,7 @@ get-dicts-empty-search = Aucun dictionnaire ne correspond
 get-dicts-empty = Aucun dictionnaire à afficher
 pack-sheet-installed = Taille installée : { $unpacked }.
 pack-sheet-removing = Suppression des fichiers : { $unpacked }.
-pack-sheet-large = Téléchargement volumineux : { $download }, puis { $unpacked } après installation. Branchez d’abord le chargeur.
+pack-sheet-large = Gros téléchargement : { $download }, { $unpacked } après installation. Branchez d’abord le chargeur.
 pack-sheet-update = Mise à jour : téléchargement de { $download }, puis { $unpacked } après installation.
 pack-sheet-available = Téléchargement de { $download }, puis { $unpacked } après installation.
 pack-sheet-needs-newer = Nécessite Verso { $version } ou une version ultérieure. Mettez Verso à jour dans Paramètres → Mises à jour et téléchargements.
@@ -2010,7 +2010,7 @@ stats-chart-days-read-goal = { $days } de lecture · objectif : { $goal }
 stats-chart-monthly = Lecture par mois
 stats-chart-weekly = Lecture par semaine
 stats-chart-yearly = Lecture par an
-stats-chart-pages-goal = { $days } de lecture · objectif en pages : { $goal }
+stats-chart-pages-goal = { $days } de lecture · objectif : { $goal } p.
 stats-compact-min = { $minutes } min
 stats-compact-pages = { $pages } p.
 stats-daily-goal-heading = Objectif de lecture quotidien
@@ -2047,18 +2047,18 @@ stats-goal-pages-left =
     }
 stats-goal-pages-pill =
     { $count ->
-        [one] Objectif : { $goal } page
-       *[other] Objectif : { $goal } pages
+        [one] Objectif { $goal } p.
+       *[other] Objectif { $goal } p.
     }
 stats-goal-pages-today-progress =
     { $count ->
-        [one] Aujourd’hui : { $done } / { $goal } page
-       *[other] Aujourd’hui : { $done } / { $goal } pages
+        [one] { $done }/{ $goal } page du jour
+       *[other] { $done }/{ $goal } pages du jour
     }
 stats-goal-pill = Objectif : { $goal }
-stats-goal-today-progress = Aujourd’hui : { $done } / { $goal }
+stats-goal-today-progress = { $done }/{ $goal } du jour
 stats-group-by-book = Regrouper par livre
-stats-kpi-avg-day = Moyenne par jour de lecture
+stats-kpi-avg-day = Moyenne par jour
 stats-kpi-books-finished = Livres terminés
 stats-kpi-days-read = Jours de lecture
 stats-kpi-pages-read = Pages lues
@@ -2069,6 +2069,7 @@ stats-legend-more = Plus
 stats-longest-label = Record
 stats-month-finished =
     { $count ->
+        [one] { $count } terminé
        *[other] { $count } terminés
     }
 stats-no-sessions = Aucune session
@@ -2098,9 +2099,9 @@ stats-sessions-count =
         [one] { $count } session
        *[other] { $count } sessions
     }
-stats-set-goal = Définir un objectif
-stats-short-hours = { $hours } h
-stats-short-hours-min = { $hours } h { $minutes } min
+stats-set-goal = Fixer un objectif
+stats-short-hours = { $hours }h
+stats-short-hours-min = { $hours }h{ $minutes }
 stats-short-kpages = { $thousands } k
 stats-span-all-time = Depuis le début
 stats-span-month = Mois
@@ -2116,7 +2117,7 @@ stats-thousands-sep = { " " }
 stats-title = Statistiques de lecture
 stats-under-min-short = < 1 min
 stats-untimed-finished = Marqué comme terminé. Aucun temps de lecture n’a été enregistré dans Verso : le statut a été importé ou le livre a été terminé auparavant.
-stats-untimed-finished-on = Marqué comme terminé le { $date }. Aucun temps de lecture n’a été enregistré dans Verso : le statut a été importé ou le livre a été terminé auparavant.
+stats-untimed-finished-on = Terminé le { $date }, sans temps de lecture enregistré dans Verso (importé ou terminé auparavant).
 stats-untitled = Sans titre
 stats-zero-mins = 0 min
 
@@ -2198,7 +2199,7 @@ web-dict-installed = { $name } installé.
 web-dict-start-failed = Impossible de démarrer l’envoi du dictionnaire.
 web-dict-unpacking = décompression…
 web-dict-unsupported-archive = { $name } : format d’archive non pris en charge. Décompressez l’archive ou recréez-la au format .zip, .tar.gz ou .tar.bz2.
-web-dict-unsupported-file = { $name } : envoyez une archive .zip, .tar.gz ou .tar.bz2, ou des fichiers StarDict non compressés. Pour les autres fichiers, utilisez l’onglet Fichiers.
+web-dict-unsupported-file = { $name } : envoyez une archive .zip, .tar.gz ou .tar.bz2, ou des fichiers StarDict séparés. Pour les autres fichiers, utilisez l’onglet Fichiers.
 web-dict-upload-cancelled = Envoi du dictionnaire annulé.
 web-dict-upload-incomplete = L’envoi du dictionnaire n’a pas abouti. Réessayez.
 web-dict-words =
@@ -2206,9 +2207,9 @@ web-dict-words =
         [one] { $formatted } mot
        *[other] { $formatted } mots
     }
-web-dicts-drop = Déposez une archive StarDict ou des fichiers non compressés ici ou
+web-dicts-drop = Déposez une archive StarDict ou des fichiers séparés ici ou
 web-dicts-empty = Aucun dictionnaire installé pour l’instant.
-web-dicts-formats = Formats acceptés : archives .zip, .tar.gz et .tar.bz2, ou fichiers .ifo, .idx, .dict et .syn non compressés.
+web-dicts-formats = Formats acceptés : archives .zip, .tar.gz et .tar.bz2, ou fichiers .ifo, .idx, .dict et .syn séparés.
 web-dicts-installed =
     { $count ->
         [one] { $count } dictionnaire installé
@@ -2451,7 +2452,7 @@ text-sheet-align-left = À gauche
 text-sheet-align-justify = Justifié
 text-sheet-para-book = Du livre
 text-sheet-para-indent = Retrait
-text-sheet-para-spaced = Espacement
+text-sheet-para-spaced = Espacé
 text-sheet-para-both = Les deux
 text-sheet-pt = { $value } pt
 font-publisher = Police de l’éditeur
@@ -2460,10 +2461,10 @@ font-loading = Chargement des polices…
 font-more = Plus de polices…
 font-more-faces = { $faces } · Téléchargement de { $size }
 font-more-size = Téléchargement de { $size }
-reader-menu-contents = Table des matières
+reader-menu-contents = Sommaire
 reader-menu-notes = Notes
-reader-menu-view = Affichage
-reader-menu-layout = Mise en page
+reader-menu-view = Vue
+reader-menu-layout = Page
 layout-title = Mise en page
 layout-bar-top = Barre supérieure
 layout-bar-bottom = Barre inférieure
@@ -2526,10 +2527,10 @@ bookmark-remove-action = Retirer
 search-title = Rechercher dans le livre
 search-placeholder = Mot ou expression
 search-submit = Rechercher
-search-return = Revenir
+search-return = Retour
 search-return-page = Revenir à la page { $page }
 search-result-page = { $chapter } · page { $page }
-search-results = Résultats
+search-results = Liste
 search-show-bar = Afficher la barre
 search-counter = { $current } sur { $total }
 search-prompt = Saisissez un mot ou une expression
@@ -2575,7 +2576,7 @@ notes-retry-saving = Réessayer l’enregistrement
 notes-koreader-path-placeholder = Chemin des métadonnées KOReader
 notes-write-placeholder = Écrire une note
 notes-locating = Recherche de l’emplacement…
-notes-unresolved = Emplacement introuvable
+notes-unresolved = Non localisé
 notes-row-note = Note : { $note }
 notes-blank-page = Page sans texte
 notes-page-short = p. { $page }
@@ -2609,7 +2610,13 @@ notes-import-summary =
     }, { $bookmarks ->
         [one] { $bookmarks } marque-page
        *[other] { $bookmarks } marque-pages
-    } · { $duplicates } déjà importés · { $unresolved } non localisés · { $unsupported } non pris en charge
+    } · { $duplicates ->
+        [one] { $duplicates } déjà importé
+       *[other] { $duplicates } déjà importés
+    } · { $unresolved ->
+        [one] { $unresolved } non localisé
+       *[other] { $unresolved } non localisés
+    } · { $unsupported } non pris en charge
 notes-import-unresolved-highlights = Les surlignages non localisés sont importés sans numéro de page.
 notes-import-unresolved-bookmarks = Les marque-pages non localisés ne sont pas importés.
 notes-import-one-way = Importation à sens unique. Les fichiers de KOReader ne sont pas modifiés.
@@ -2707,26 +2714,26 @@ library-action-select-all = Tout sélectionner
 library-action-synopsis = Résumé
 library-action-unpin = Désépingler de l’accueil
 library-add-books-hint = Ajoutez des livres, puis touchez Actualiser.
-library-clash-apply-all = Appliquer aux éléments restants
+library-clash-apply-all = Appliquer au reste
 library-clash-book = « { $name } » ou ses données KOReader existent déjà ici.
 library-clash-file = « { $name } » existe déjà ici.
 library-clash-folder = Un dossier nommé « { $name } » existe déjà ici.
-library-clash-keep-both = Conserver les deux
+library-clash-keep-both = Garder les deux
 library-clash-skip = Ignorer
 library-clash-title = Nom déjà utilisé
 library-count-items =
     { $count ->
-        [one] 1 élément
+        [one] { $count } élément
        *[other] { $count } éléments
     }
 library-count-other-files =
     { $count ->
-        [one] 1 autre fichier
+        [one] { $count } autre fichier
        *[other] { $count } autres fichiers
     }
 library-count-results =
     { $count ->
-        [one] 1 résultat
+        [one] { $count } résultat
        *[other] { $count } résultats
     }
 library-counting-folder = Comptage du contenu du dossier…
@@ -2737,7 +2744,7 @@ library-delete-book-error = Impossible de supprimer le livre : { $error }
 library-delete-book-title = Supprimer le livre ?
 library-delete-books-with-progress =
     { $count ->
-        [one] 1 livre et sa progression de lecture
+        [one] { $count } livre et sa progression de lecture
        *[other] { $count } livres et leur progression de lecture
     }
 library-delete-folder-body = « { $name } » et tout son contenu seront supprimés de cet appareil : { $items }.
@@ -2776,7 +2783,7 @@ library-folder-name-placeholder = Nom du dossier
 library-folder-path = Chemin du dossier
 library-folder-renamed = Dossier renommé
 library-go-to-page = Aller à la page
-library-loading-states = Chargement des positions de lecture…
+library-loading-states = Chargement des statuts de lecture…
 library-mark-confirm-finished = Marquer comme terminé
 library-mark-confirm-unfinished = Marquer comme non terminé
 library-mark-folder-finished-body =
@@ -2827,11 +2834,13 @@ library-missing-folders-line2 =
 library-move-cancelled =
     { $skipped ->
         [0] Déplacement : { $moved } sur { $total } · le reste est resté en place
+        [one] Déplacement : { $moved } sur { $total } · { $skipped } ignoré · le reste est resté en place
        *[other] Déplacement : { $moved } sur { $total } · { $skipped } ignorés · le reste est resté en place
     }
 library-move-failed-header =
     { $skipped ->
         [0] Éléments déplacés avant l’arrêt : { $moved } sur { $total }.
+        [one] Éléments déplacés avant l’arrêt : { $moved } sur { $total } ({ $skipped } ignoré).
        *[other] Éléments déplacés avant l’arrêt : { $moved } sur { $total } ({ $skipped } ignorés).
     }
 library-move-incomplete-title = Déplacement incomplet
@@ -2839,6 +2848,7 @@ library-move-partial-toast = Éléments déplacés avant l’arrêt : { $moved }
 library-moved-items =
     { $skipped ->
         [0] Éléments déplacés : { $items }
+        [one] Éléments déplacés : { $items } · { $skipped } ignoré
        *[other] Éléments déplacés : { $items } · { $skipped } ignorés
     }
 library-new-folder-title = Nouveau dossier
@@ -2873,11 +2883,11 @@ library-search-title = Rechercher
 library-selection-changed = La sélection a changé. Sélectionnez de nouveau les éléments.
 library-selection-count =
     { $count ->
-        [one] 1 élément sélectionné
+        [one] { $count } élément sélectionné
        *[other] { $count } éléments sélectionnés
     }
 library-selection-moving = Déplacement : { $items }
-library-selection-word = sélectionnés
+library-selection-word = sélectionné(s)
 library-starts-with = Commence par { $start }
 library-synopsis-empty = Ce livre n’a pas de résumé
 library-synopsis-empty-sheet = Ce livre n’a pas de résumé.
