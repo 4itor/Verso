@@ -105,6 +105,8 @@ fn a_footnote_marker_opens_its_note_and_other_links_jump() {
     use crate::gfx::{Canvas, IconRenderer, TextRenderer};
     let theme = Theme::for_dpi(150);
     let (mut r, commands) = test_reader("footnotes");
+    r.fonts = ["Literata", "Charis"].map(|name| FontFace { name: name.into(), file: None }).into();
+    r.settings.typography.font = "Charis".into();
     r.pages = 20;
     r.layout = LayoutState::Idle { trying: false };
     let mut page = (*test_page(1, 3)).clone();
@@ -144,7 +146,7 @@ fn a_footnote_marker_opens_its_note_and_other_links_jump() {
     let note = Note { label: "12".into(), html: "<div>The note.</div>".into() };
     let link = Link { target: Position("note-12".into()), note: Some(note) };
     test_cx(&theme, |cx| r.receive(Reply::Link { request, result: Ok(Some(link)) }, cx));
-    assert!(matches!(r.overlay, Overlay::Footnote(_)));
+    assert!(matches!(&r.overlay, Overlay::Footnote(note) if note.font() == Some("Charis")), "the book's font");
     assert_eq!(r.target, 3, "the reading position stays");
     let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());
     let mut hints = vec![];

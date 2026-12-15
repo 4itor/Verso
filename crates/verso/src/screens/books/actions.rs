@@ -120,6 +120,7 @@ impl Books {
                     &html,
                     &cx.l10n.t("library-synopsis-empty-sheet"),
                     "synopsis",
+                    crate::gfx::Family::Serif,
                     cx.theme,
                     cx.l10n,
                 )));

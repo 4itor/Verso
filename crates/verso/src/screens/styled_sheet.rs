@@ -4,7 +4,7 @@
 use crate::i18n::L10n;
 use crate::{
     geom::Rect,
-    gfx::{StyledBlock, TextRenderer},
+    gfx::{Family, StyledBlock, TextRenderer},
     screens::{dictionary::styled_blocks, paged_text::PagedText},
     ui::{
         gesture::Gesture,
@@ -31,10 +31,25 @@ pub struct StyledSheet {
 
 impl StyledSheet {
     /// `sheet` is the largest the sheet may be. An empty text shows `empty`
-    /// instead; `what` names the text in a layout error, e.g. "note".
+    /// instead; `what` names the text in a layout error, e.g. "note". The
+    /// text is drawn in `family`, `empty` in the dictionary's font.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(sheet: Sheet, screen: Rect, html: &str, empty: &str, what: &'static str, t: &Theme, l10n: L10n) -> Self {
+    pub fn new(
+        sheet: Sheet,
+        screen: Rect,
+        html: &str,
+        empty: &str,
+        what: &'static str,
+        family: Family,
+        t: &Theme,
+        l10n: L10n,
+    ) -> Self {
         let mut blocks: Vec<_> = styled_blocks(&crate::dictionary::html_blocks(html), t, l10n).collect();
+        for block in &mut blocks {
+            if let StyledBlock::Paragraph(p) = block {
+                p.base.family = family;
+            }
+        }
         if blocks.iter().all(|b| !matches!(b, StyledBlock::Paragraph(p) if !p.text.trim().is_empty())) {
             blocks = styled_blocks(&[crate::dictionary::Block::plain(empty)], t, l10n).collect();
         }
