@@ -1287,6 +1287,9 @@ mod tests {
                         "no page bleeds into the last screen: {last_text:?}"
                     );
                 }
+                // Past the end is the last screen, from its left page.
+                verso_cre_go_to_page(doc, screens);
+                assert_eq!(two_opening(doc, None, 200).1, last_text);
                 let (hits, _, searched) = two_search(doc, &format!("brk{} ", n - 1), 1000);
                 assert_eq!(hits[0].2, screens - 1, "search reports screens");
                 assert_eq!(searched, screens);
@@ -1294,6 +1297,37 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A screen is non-linear only when both its pages are: the app skips
+    /// non-linear screens, so one with main text on its right page must be main.
+    #[test]
+    fn two_pages_with_main_text_on_either_page_are_main() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let dir = std::env::temp_dir();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let css = CString::new(root.join("third_party/crengine/cr3gui/data/epub.css").to_str().unwrap()).unwrap();
+        let face = CString::new("Literata").unwrap();
+        let page = |i: usize| format!("<p style=\"page-break-after: always\">brk{i} alpha bravo cedar.</p>");
+        let notes = |pages: std::ops::Range<usize>| {
+            format!("<div style=\"-cr-hint: non-linear\">{}</div>", pages.map(page).collect::<String>())
+        };
+        // Screens: notes + main, main + notes, notes + notes, main alone.
+        let body = [notes(0..1), page(1), page(2), notes(3..6), page(6)].concat();
+        let html = format!("<html><head><title>Flows</title></head><body>{body}</body></html>");
+        unsafe {
+            for (two, main) in
+                [(0, vec![false, true, true, false, false, false, true]), (1, vec![true, true, false, true])]
+            {
+                let doc = two_open_html(&html, &dir, &face, &css, two);
+                let mut flows = vec![0u16; main.len()];
+                let n = verso_cre_pages(doc, std::ptr::null_mut(), flows.as_mut_ptr(), main.len() as c_int);
+                assert_eq!(n as usize, main.len());
+                assert_eq!(flows.iter().map(|&f| f == 0).collect::<Vec<_>>(), main, "{flows:?}");
+                verso_cre_free(doc);
+            }
+        }
     }
 
     /// A screen's range runs from its left page's start to its right page's

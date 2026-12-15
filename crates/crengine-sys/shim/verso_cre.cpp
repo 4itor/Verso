@@ -2194,7 +2194,9 @@ int verso_cre_go_to_page(VersoCreDoc *doc, int page) {
     GUARD(-1, {
         LVDocView *v = doc->view;
         if (!v->IsRendered()) forget_page(doc); // goToPage lays out first
-        bool moved = v->goToPage(page, false, false, false);
+        // regulateTwoPages: a page past the end clamps to the last crengine
+        // page, which can be a screen's right one.
+        bool moved = v->goToPage(page, false, false, true);
         if (v->getPageCount() <= 0) return -1; // goToPage kept the bookmark
         // What goToPage(.., true) does, keeping the bookmark for page_info.
         // The view's bookmark is what a relayout (a new size or settings)
@@ -2353,9 +2355,9 @@ int verso_cre_pages(VersoCreDoc *doc, uint16_t *starts, uint16_t *flows, int cap
     GUARD(-1, {
         LVDocView *v = doc->view;
         LVRendPageList *pages = v->getPageList();
-        // One entry per screen (its left internal page's): getPageCount()
-        // maps screens, getInternalPageNumber converts back. The page list
-        // itself stays internal, below.
+        // One entry per screen: getPageCount() maps screens,
+        // getInternalPageNumber converts back. The page list itself stays
+        // internal, below.
         int n = v->getPageCount();
         if (capacity > 0 && (starts || flows)) {
             int count = std::min(n, capacity);
@@ -2367,7 +2369,13 @@ int verso_cre_pages(VersoCreDoc *doc, uint16_t *starts, uint16_t *flows, int cap
                     long long y = h > 0 ? (long long)page->start * 10000 / h : 0;
                     starts[i] = (uint16_t)std::max(0LL, std::min(10000LL, y));
                 }
-                if (flows) flows[i] = page->flow;
+                if (flows) {
+                    // Main text on the right page makes the screen main: the
+                    // app may skip a screen in another flow when turning.
+                    int right = v->getInternalPageNumber(i, true);
+                    bool main = two_pages_visible(v) && right < pages->length() && (*pages)[right]->flow == 0;
+                    flows[i] = main ? 0 : page->flow;
+                }
             }
         }
         return n;
