@@ -1096,7 +1096,10 @@ mod tests {
             tap(&mut view, outside, &t, &data);
             assert!(view.picker.is_none());
             assert_eq!(view.layout.bottom.slots[0], None);
-            assert!(!view.layout.moves_text(&PageLayout::default()), "slot picks never re-lay out");
+            assert!(
+                !view.layout.moves_text(&PageLayout::default(), 600, 800, 40, false),
+                "slot picks never re-lay out"
+            );
         }
     }
 

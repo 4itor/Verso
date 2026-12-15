@@ -114,6 +114,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
             preview,
             shaping: None,
             language: None,
+            rtl: None,
         });
     };
     // (pages, current page, TOC pages) of an Opened, and its page.
@@ -196,6 +197,55 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     let map = map.expect("waited for above");
     assert!(map.opened.contains_key(&anchor.0), "the saved position's offset");
     assert!(clean_page.offset.or_else(|| map.opened.get(&clean_page.position.0).copied()).is_some());
+
+    // A preview crossing the two-page decision lays out in full: partial
+    // layout keeps the page width, and the decision halves or doubles it.
+    let two_pages = PageLayout { two_pages: true, ..page.clone() };
+    let landscape = Layout { width: 1200, height: 800, ..layout.clone() };
+    let relayout_two = |generation, typography: &Typography, position: &Position, preview| {
+        worker.send(Command::Layout {
+            generation,
+            typography: typography.clone(),
+            page: two_pages.clone(),
+            position: position.clone(),
+            pdf: None,
+            preview,
+            shaping: None,
+            language: None,
+            rtl: None,
+        });
+    };
+    worker.send(Command::Open {
+        generation: 61,
+        path: book.to_owned(),
+        language: String::new(),
+        layout: landscape,
+        typography: base.clone(),
+        page: two_pages.clone(),
+        position: anchor.clone(),
+        progress: 0,
+        pdf: None,
+    });
+    let ((two_screen_pages, ..), _) = full(until(&is_page));
+    assert!(two_screen_pages < pages, "two pages per screen: {two_screen_pages} screens vs {pages} pages");
+    // 13 pt at 300 dpi is 54 px: 1200 >= 20 * 54, still two pages, so the
+    // preview stays partial.
+    relayout_two(62, &Typography { size_pt: 13.0, ..base.clone() }, &anchor, true);
+    match until(&|r| matches!(r, Reply::Preview(_))).as_slice() {
+        [Reply::Preview(p)] => assert_eq!(p.generation, 62),
+        other => panic!("{} replies, not one preview", other.len()),
+    }
+    // 16 pt is 67 px: 1200 < 20 * 67 crosses to one page, ending partial
+    // mode with a full layout.
+    relayout_two(63, &Typography { size_pt: 16.0, ..base.clone() }, &anchor, true);
+    let (_, crossed_page) = full(until(&is_page));
+    assert_eq!(crossed_page.generation, 63, "the crossing preview laid out in full");
+    // Still one page at 17 pt: partial previews resume in the new layout.
+    relayout_two(64, &Typography { size_pt: 17.0, ..base.clone() }, &anchor, true);
+    match until(&|r| matches!(r, Reply::Preview(_))).as_slice() {
+        [Reply::Preview(p)] => assert_eq!(p.generation, 64),
+        other => panic!("{} replies, not one preview", other.len()),
+    }
 
     // A single-section book previews with full layouts.
     open(7, &single, &base, Position::default());
@@ -309,6 +359,7 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         preview: false,
         shaping: None,
         language: None,
+        rtl: None,
     });
     let replies = until(&is_page);
     assert!(matches!(replies.first(), Some(Reply::Opened { toc, .. }) if std::sync::Arc::ptr_eq(toc, &first)));

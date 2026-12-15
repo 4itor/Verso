@@ -5,7 +5,7 @@
 use super::*;
 use crate::geom::Point;
 use crate::gfx::ColorMode;
-use crate::page_layout::PageGeometry;
+use crate::page_layout::{PageGeometry, PageLayout};
 use crate::store::{MarginSide, ReadingMark};
 
 /// Dot radius in millimetres (~2.2 mm diameter at 300 DPI).
@@ -44,6 +44,10 @@ struct LinesKey {
     side: i32,
     top: i32,
     bottom: i32,
+    /// The page (of two side by side) and column count the lines were
+    /// scanned from: the other page's lines must not snap this side's dot.
+    margin: MarginSide,
+    columns: u32,
 }
 
 #[derive(Default)]
@@ -84,7 +88,18 @@ impl ReadingMarkState {
     /// Snaps `raw_y` to the optical vertical center of the nearest text line on
     /// `page`, caching the page's line centers while a gesture is active.
     /// Returns `(y, snapped)`.
-    fn snap_y(&mut self, raw_y: i32, page: &Page, screen: Rect, geometry: &PageGeometry, t: &Theme) -> (i32, bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn snap_y(
+        &mut self,
+        raw_y: i32,
+        page: &Page,
+        screen: Rect,
+        geometry: &PageGeometry,
+        t: &Theme,
+        margin: MarginSide,
+        columns: u32,
+        font_px: i32,
+    ) -> (i32, bool) {
         let key = LinesKey {
             generation: page.generation,
             number: page.number,
@@ -92,10 +107,13 @@ impl ReadingMarkState {
             side: geometry.side,
             top: geometry.top,
             bottom: geometry.bottom,
+            margin,
+            columns,
         };
         let needs_scan = self.lines_cache.as_ref().is_none_or(|(k, _)| *k != key);
         if needs_scan {
-            let lines = detect_line_centers(page, screen, geometry, t);
+            let scan = text_scan_range(screen, geometry, margin, columns, font_px);
+            let lines = detect_line_centers(page, screen, geometry, t, scan);
             self.lines_cache = Some((key, lines));
         }
         let lines = &self.lines_cache.as_ref().expect("populated above").1;
@@ -105,6 +123,7 @@ impl ReadingMarkState {
     /// Handles a touch continuation (`Move`, `End`, `Cancel`) while a margin
     /// long-press is active, and clears stale touch state on a fresh `Down`.
     /// Returns `true` when the gesture was consumed.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_active_touch(
         &mut self,
         g: &Gesture,
@@ -113,6 +132,8 @@ impl ReadingMarkState {
         page: Option<&Page>,
         persistence: &Writer,
         cx: &mut EventCx,
+        columns: u32,
+        font_px: i32,
     ) -> bool {
         if matches!(g, Gesture::Down(_)) {
             self.stop_pending(persistence);
@@ -124,7 +145,7 @@ impl ReadingMarkState {
         match *g {
             Gesture::Move(p) if !touch.removed => {
                 if let Some(page) = page {
-                    let (y, _) = self.snap_y(p.y, page, screen, geometry, cx.theme);
+                    let (y, _) = self.snap_y(p.y, page, screen, geometry, cx.theme, touch.side, columns, font_px);
                     let y_bp = y_to_bp(y, screen, geometry);
                     let moved = self.mark.as_ref().is_none_or(|m| m.side != touch.side || m.y_bp != y_bp);
                     if moved {
@@ -152,6 +173,7 @@ impl ReadingMarkState {
 
     /// Handles a `Gesture::LongPress` over a bare page. Returns `true` when
     /// the point fell in the left or right margin and placed or removed a mark.
+    #[allow(clippy::too_many_arguments)]
     pub fn long_press(
         &mut self,
         p: Point,
@@ -160,11 +182,13 @@ impl ReadingMarkState {
         page: &Page,
         persistence: &Writer,
         cx: &mut EventCx,
+        columns: u32,
+        font_px: i32,
     ) -> bool {
         let Some(side) = margin_side(p, screen, geometry) else {
             return false;
         };
-        let (y, snapped) = self.snap_y(p.y, page, screen, geometry, cx.theme);
+        let (y, snapped) = self.snap_y(p.y, page, screen, geometry, cx.theme, side, columns, font_px);
         let hit_existing = self.mark.as_ref().is_some_and(|m| {
             m.page_position == page.position && m.side == side && {
                 let c = dot_center(m, screen, geometry, cx.theme);
@@ -204,9 +228,37 @@ impl ReadingMarkState {
     }
 }
 
-/// Finds the ink-weighted vertical centers of text lines inside the page's text
-/// column from its already-rendered pixel buffer.
-pub(super) fn detect_line_centers(page: &Page, screen: Rect, geometry: &PageGeometry, t: &Theme) -> Vec<i32> {
+/// The horizontal span to scan for lines on `margin`'s side: the whole
+/// text column, or with two pages per screen only that page's column
+/// (the gutter between them is `PageLayout::two_page_gutter`).
+pub(super) fn text_scan_range(
+    screen: Rect,
+    geometry: &PageGeometry,
+    margin: MarginSide,
+    columns: u32,
+    font_px: i32,
+) -> (i32, i32) {
+    let (x0, x1) = (geometry.side, screen.w - geometry.side);
+    if columns < 2 {
+        return (x0, x1);
+    }
+    let mid = screen.w / 2;
+    let half_gutter = PageLayout::two_page_gutter(geometry.side, font_px) / 2;
+    match margin {
+        MarginSide::Left => (x0, (mid - half_gutter).max(x0)),
+        MarginSide::Right => ((mid + half_gutter).min(x1), x1),
+    }
+}
+
+/// Finds the ink-weighted vertical centers of text lines inside `scan`
+/// (one page's text column) from its already-rendered pixel buffer.
+pub(super) fn detect_line_centers(
+    page: &Page,
+    screen: Rect,
+    geometry: &PageGeometry,
+    t: &Theme,
+    scan: (i32, i32),
+) -> Vec<i32> {
     let w = screen.w.max(0) as usize;
     let h = screen.h.max(0) as usize;
     let bpp = match page.color {
@@ -218,8 +270,8 @@ pub(super) fn detect_line_centers(page: &Page, screen: Rect, geometry: &PageGeom
     }
     let top = geometry.top.clamp(0, screen.h) as usize;
     let bottom = (screen.h - geometry.bottom).clamp(geometry.top, screen.h) as usize;
-    let x0 = geometry.side.clamp(0, screen.w) as usize;
-    let x1 = (screen.w - geometry.side).clamp(geometry.side, screen.w) as usize;
+    let x0 = scan.0.clamp(0, screen.w) as usize;
+    let x1 = scan.1.clamp(0, screen.w) as usize;
     if bottom <= top || x1 <= x0 {
         return Vec::new();
     }
@@ -380,7 +432,16 @@ impl Reader {
         }
         let geometry = self.page_geometry(cx.theme.dpi);
         let page = self.shown.as_deref().filter(|p| p.dark == self.dark);
-        self.reading_mark.handle_active_touch(g, self.screen, &geometry, page, &self.persistence, cx)
+        self.reading_mark.handle_active_touch(
+            g,
+            self.screen,
+            &geometry,
+            page,
+            &self.persistence,
+            cx,
+            self.columns(),
+            self.font_px(),
+        )
     }
 
     pub(super) fn margin_long_press(&mut self, p: Point, cx: &mut EventCx) -> bool {
@@ -391,6 +452,15 @@ impl Reader {
             return false;
         };
         let geometry = self.page_geometry(cx.theme.dpi);
-        self.reading_mark.long_press(p, self.screen, &geometry, page, &self.persistence, cx)
+        self.reading_mark.long_press(
+            p,
+            self.screen,
+            &geometry,
+            page,
+            &self.persistence,
+            cx,
+            self.columns(),
+            self.font_px(),
+        )
     }
 }

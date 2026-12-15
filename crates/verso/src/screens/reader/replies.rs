@@ -611,7 +611,7 @@ impl Reader {
         if let Some(step) = queued {
             self.step(step, cx);
         }
-        self.maybe_shaping_relayout();
+        self.maybe_language_relayout();
     }
     /// A preview of tried text settings, in partial layout at the pinned
     /// anchor. It is no place to save or read ahead from: the full layout
@@ -653,7 +653,7 @@ impl Reader {
             self.bars.label_anchor = Some((page.position.clone(), offset));
         }
         if !preview {
-            self.language.pending_shaping_relayout = false;
+            self.language.pending_relayout = false;
         }
         self.worker.send(Command::Layout {
             generation: self.cache.generation,
@@ -664,6 +664,7 @@ impl Reader {
             preview,
             shaping: Some(self.effective_shaping()),
             language: Some(self.book_language()),
+            rtl: Some(self.book_rtl()),
         });
         // Hit pages belong to a layout: re-run the query for the new one. A
         // search would end a preview with a full layout, so it waits for one.
@@ -675,10 +676,10 @@ impl Reader {
     /// settings were tried, the book is laid out in full at once, silently.
     pub(super) fn close_text(&mut self) {
         self.overlay = Overlay::None;
-        if !self.layout.trying() && self.layout.due().is_none() && !self.language.pending_shaping_relayout {
+        if !self.layout.trying() && self.layout.due().is_none() && !self.language.pending_relayout {
             return;
         }
-        self.language.pending_shaping_relayout = false;
+        self.language.pending_relayout = false;
         // Previews of the old generation that land late are dropped, as is
         // a panel or image query still waiting on one.
         self.panel_pending = None;

@@ -130,6 +130,7 @@ fn layouts_coalesce_without_discarding_navigation() {
         preview,
         shaping: None,
         language: None,
+        rtl: None,
     };
     // The latest layout wins whether it previews or not; the next command waits.
     let mut pending = VecDeque::new();
@@ -183,6 +184,7 @@ fn prefetches_yield_to_turns_and_to_commands_behind_them() {
         preview: false,
         shaping: None,
         language: None,
+        rtl: None,
     };
     let (tx, rx) = mpsc::channel();
     let pending = RefCell::new(VecDeque::new());

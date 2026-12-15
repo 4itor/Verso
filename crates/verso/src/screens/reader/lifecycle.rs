@@ -59,7 +59,13 @@ impl Reader {
             && !self.card_visible();
         match &self.shown {
             Some(page) if bare => {
-                let mark = PageMark { generation: page.generation, number: page.number, offset: page.offset };
+                let mark = PageMark {
+                    generation: page.generation,
+                    number: page.number,
+                    offset: page.offset,
+                    // A two-page screen counts as the pages it shows.
+                    pages: u64::from(self.columns()),
+                };
                 self.stats.show(at, mark, self.stats_turn);
             }
             _ => self.stats.pause(at),

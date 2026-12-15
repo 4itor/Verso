@@ -37,6 +37,8 @@ pub struct PageMark {
     pub number: usize,
     /// Its text offset, for pace.
     pub offset: Option<u64>,
+    /// Book pages this screen counts as read: two for a two-page screen.
+    pub pages: u64,
 }
 
 struct PageState {
@@ -141,7 +143,7 @@ impl ReadingTracker {
             && let Some(open) = &mut self.open
         {
             if page.kept && !page.counted {
-                open.pages += 1;
+                open.pages += page.mark.pages;
                 open.dirty = true;
             }
             // Only off the page just before: two turns can reach the screen
@@ -182,7 +184,7 @@ impl ReadingTracker {
         {
             page.counted = true;
             if let Some(open) = &mut self.open {
-                open.pages += 1;
+                open.pages += page.mark.pages;
                 open.dirty = true;
             }
         }
@@ -345,7 +347,7 @@ mod tests {
         }
     }
     fn page(number: usize) -> PageMark {
-        PageMark { generation: 1, number, offset: Some(number as u64 * 1000) }
+        PageMark { generation: 1, number, offset: Some(number as u64 * 1000), pages: 1 }
     }
     fn totals(sittings: &[Sitting]) -> Totals {
         sittings.iter().fold(Totals::default(), |sum, s| sum.plus(s.totals))
@@ -375,7 +377,7 @@ mod tests {
     #[test]
     fn back_turns_image_pages_and_the_last_page_count_toward_time() {
         let clock = Clock::new(MORNING);
-        let image = PageMark { generation: 1, number: 5, offset: page(4).offset };
+        let image = PageMark { offset: page(4).offset, ..page(5) };
         let mut t = read(&clock, &[(0, 5, Turn::Jump), (30, 4, Turn::Back)]);
         t.show(clock.at(60), image, Turn::Forward);
         // The last page before the menu, and before sleep.

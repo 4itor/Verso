@@ -142,6 +142,41 @@ fn leaving_page_layout_relays_out_once_only_when_the_text_moves() {
 }
 
 #[test]
+fn flipping_two_pages_relays_out_only_where_the_decision_flips() {
+    let (mut r, commands) = test_reader("two-pages-flip");
+    let _ = std::fs::remove_file(settings_path(&r));
+    let theme = Theme::for_dpi(150);
+    r.layout = LayoutState::Idle { trying: false };
+    r.pages = 20;
+    r.shown = Some(test_page(1, 3));
+    // Portrait (the test reader's 600x800): turning two pages on saves
+    // the switch but lays out nothing, because the decision stays off.
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = true);
+    leave_layout_screen(&mut r, &theme);
+    assert!(layouts(&commands).is_empty(), "no relayout in portrait");
+    assert_eq!(r.cache.generation, 1);
+    assert!(r.store.settings().page_layout.two_pages, "the switch is saved");
+    // Landscape: both flips change the decision, so each relayouts once.
+    r.screen = Rect::new(0, 0, 1200, 800);
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = false);
+    leave_layout_screen(&mut r, &theme);
+    let sent = layouts(&commands);
+    assert_eq!(sent.len(), 1, "turning it off in landscape relayouts");
+    assert!(!sent[0].two_pages);
+    assert_eq!(r.cache.generation, 2);
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| l.two_pages = true);
+    leave_layout_screen(&mut r, &theme);
+    let sent = layouts(&commands);
+    assert_eq!(sent.len(), 1, "turning it on in landscape relayouts");
+    assert!(sent[0].two_pages);
+    assert_eq!(r.cache.generation, 3);
+    let _ = std::fs::remove_dir_all(settings_path(&r).parent().unwrap());
+}
+
+#[test]
 fn page_layout_save_failures_stay_pending_and_retry() -> anyhow::Result<()> {
     let (mut r, commands) = test_reader("page-layout-retry");
     let theme = Theme::for_dpi(150);

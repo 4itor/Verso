@@ -24,9 +24,10 @@ pub(super) struct BookLanguage {
     pub detect_at: Option<Instant>,
     /// The running detection's result.
     running: Option<Receiver<anyhow::Result<DetectedLanguage>>>,
-    /// Detected language needs a `Full`-shaping relayout once any active
-    /// layout or text-settings preview finishes.
-    pub pending_shaping_relayout: bool,
+    /// The detected language promoted shaping to `Full` or flipped the
+    /// two-page decision: relayout once any active layout or text-settings
+    /// preview finishes.
+    pub pending_relayout: bool,
 }
 
 impl BookLanguage {
@@ -110,12 +111,14 @@ impl Reader {
     pub(super) fn effective_shaping(&self) -> crate::document::TextShaping {
         crate::document::effective_shaping(self.settings.text_shaping, &self.book_language(), &self.language.title)
     }
-    /// Relayouts in `Full` once language detection promoted shaping, no
-    /// layout is under way and no text settings are being tried. It goes
-    /// through `relayout` like a settings change (a jump in flight becomes
-    /// the pending position); the full `send_layout` clears the flag.
-    pub(super) fn maybe_shaping_relayout(&mut self) {
-        if self.language.pending_shaping_relayout && !self.trying_text() && !self.layout.busy() {
+    /// Relayouts in `Full` once language detection promoted shaping, or
+    /// with the new direction once detection flipped the two-page
+    /// decision, once no layout is under way and no text settings are
+    /// being tried. It goes through `relayout` like a settings change (a
+    /// jump in flight becomes the pending position); the full
+    /// `send_layout` clears the flag.
+    pub(super) fn maybe_language_relayout(&mut self) {
+        if self.language.pending_relayout && !self.trying_text() && !self.layout.busy() {
             self.relayout();
         }
     }
@@ -124,6 +127,7 @@ impl Reader {
         self.persistence.save_language(detected.clone());
         let before = self.book_language();
         let before_shaping = self.effective_shaping();
+        let before_two_pages = self.two_pages_now();
         self.language.detected = Some(detected);
         self.sync_overlay_rtl();
         // The warm-up (or a lookup) already ran with the tag:
@@ -132,9 +136,11 @@ impl Reader {
             let selection = self.dictionary_selection(&self.store.book(&self.id));
             self.dictionary_service().prepare(selection);
         }
-        if self.pdf.is_none() && self.effective_shaping() != before_shaping {
-            self.language.pending_shaping_relayout = true;
-            self.maybe_shaping_relayout();
+        if self.pdf.is_none()
+            && (self.effective_shaping() != before_shaping || self.two_pages_now() != before_two_pages)
+        {
+            self.language.pending_relayout = true;
+            self.maybe_language_relayout();
         }
     }
 }

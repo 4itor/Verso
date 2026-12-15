@@ -1293,6 +1293,25 @@ mod tests {
                 let (hits, _, searched) = two_search(doc, &format!("brk{} ", n - 1), 1000);
                 assert_eq!(hits[0].2, screens - 1, "search reports screens");
                 assert_eq!(searched, screens);
+                if n % 2 == 1 {
+                    // Dragging a selection into the blank right half of the
+                    // odd last screen pulls the point into its left page
+                    // (there is no right page to map to).
+                    let (st, en, pg) = hits[0].clone();
+                    let (cs, ce) = (CString::new(st).unwrap(), CString::new(en).unwrap());
+                    assert_eq!(verso_cre_select(doc, pg, 2, 0, 0, cs.as_ptr(), ce.as_ptr()), 1);
+                    assert_eq!(
+                        verso_cre_select(doc, pg, 1, 1150, 700, cs.as_ptr(), ce.as_ptr()),
+                        1,
+                        "extend into the blank right half"
+                    );
+                    let rr = two_rects(doc);
+                    assert!(
+                        !rr.is_empty() && rr.iter().all(|r| r.right <= 600),
+                        "pulled into the left page: {:?}",
+                        rr.iter().map(|r| r.right).collect::<Vec<_>>()
+                    );
+                }
                 verso_cre_free(doc);
             }
         }

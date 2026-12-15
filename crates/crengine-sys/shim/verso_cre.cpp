@@ -662,6 +662,11 @@ static bool word_at(VersoCreDoc *doc, lvPoint point, ldomXRange &range) {
 // in margins, interline gaps and the empty space past a short line to the
 // nearest visible text position on the page.
 static bool extend_at(LVDocView *v, lvPoint point, ldomXRange &range) {
+    // The blank right half of an odd last screen has no page to map to
+    // (windowToDocPoint would clamp into the missing page): pull the point
+    // to the left page's edge, where getNodeByPoint pulls it further in.
+    if (two_pages_visible(v) && v->getCurPage(true) + 1 >= v->getPageCount(true))
+        point.x = std::min(point.x, v->GetWidth() / 2);
     ldomXPointerEx p = v->getNodeByPoint(point, false, true);
     if (p.isNull() || !p.isText()) return false;
     if (unit_at(p, range)) return true;

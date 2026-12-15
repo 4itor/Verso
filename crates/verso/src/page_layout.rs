@@ -24,6 +24,8 @@ pub struct PageLayout {
     pub progress: ProgressLine,
     /// Ticks at chapter starts along the progress line.
     pub chapter_marks: bool,
+    /// Two pages side by side in landscape (see `effective_two_pages`).
+    pub two_pages: bool,
     pub margins: Margins,
     /// Set once older settings are migrated: the line no longer needs its
     /// bar. Before, a line on a bar that was off was hidden, so on load a
@@ -43,6 +45,7 @@ impl Default for PageLayout {
             },
             progress: ProgressLine::Bottom,
             chapter_marks: true,
+            two_pages: false,
             margins: Margins::default(),
             standalone_line: true,
         }
@@ -215,11 +218,32 @@ impl PageLayout {
         }
     }
 
+    /// Whether this layout shows two pages on a `width` x `height` screen
+    /// at `font_px` for a book reading `rtl` (right-to-left): the setting
+    /// on, landscape, not right-to-left, and crengine's sanity rule for the
+    /// whole screen (width at least 20 em). The one decision the engine,
+    /// the pre-layout key, the reader and the layout sketch all use, so
+    /// they can never disagree about the pages shown.
+    pub fn effective_two_pages(&self, width: i32, height: i32, font_px: i32, rtl: bool) -> bool {
+        self.two_pages && width > height && !rtl && width >= 20 * font_px
+    }
+
+    /// The gap between the text columns of two side-by-side pages: the
+    /// wider of a page's side margin and 0.8 em (crengine's `updateLayout`).
+    pub fn two_page_gutter(side: i32, font_px: i32) -> i32 {
+        side.max(font_px * 80 / 100)
+    }
+
     /// True when going from `other` to this layout moves the text: margins,
-    /// bar toggles, the progress line's side and its chapter marks do; slot
-    /// contents don't.
-    pub fn moves_text(&self, other: &PageLayout) -> bool {
-        self.margins != other.margins || self.moves_fixed(other)
+    /// bar toggles, the progress line's side, its chapter marks and a change
+    /// in the effective two-page decision on this screen do; slot contents
+    /// don't. Flipping `two_pages` where the decision stays off (portrait,
+    /// a huge font, right-to-left) moves nothing.
+    pub fn moves_text(&self, other: &PageLayout, width: i32, height: i32, font_px: i32, rtl: bool) -> bool {
+        self.margins != other.margins
+            || self.moves_fixed(other)
+            || self.effective_two_pages(width, height, font_px, rtl)
+                != other.effective_two_pages(width, height, font_px, rtl)
     }
 
     /// True when going from `other` to this layout moves a fixed page (PDF or
@@ -368,32 +392,65 @@ mod tests {
     }
 
     #[test]
+    fn two_pages_decision_needs_landscape_a_sane_font_and_ltr() {
+        let on = PageLayout { two_pages: true, ..PageLayout::default() };
+        let off = PageLayout::default();
+        // Landscape at 40 px: well over 20 em wide, so two pages show.
+        assert!(on.effective_two_pages(1200, 800, 40, false));
+        assert!(!off.effective_two_pages(1200, 800, 40, false), "the setting off");
+        assert!(!on.effective_two_pages(800, 1200, 40, false), "portrait");
+        assert!(!on.effective_two_pages(800, 800, 40, false), "square is not landscape");
+        assert!(on.effective_two_pages(800, 600, 40, false), "exactly 20 em for the screen");
+        assert!(!on.effective_two_pages(799, 600, 40, false), "under 20 em for the screen");
+        assert!(!on.effective_two_pages(1200, 800, 61, false), "a larger font crosses the limit");
+        assert!(!on.effective_two_pages(1200, 800, 40, true), "right-to-left books show one page");
+        // Flipping the setting moves the text only where the decision flips.
+        assert!(on.moves_text(&off, 1200, 800, 40, false));
+        assert!(!on.moves_text(&off, 800, 1200, 40, false), "in portrait nothing is relaid out");
+        assert!(!on.moves_text(&off, 1200, 800, 40, true), "nor for a right-to-left book");
+        assert!(!on.moves_fixed(&off), "fixed pages ignore the setting");
+        // The gutter is the wider of the side margin and 0.8 em.
+        assert_eq!(PageLayout::two_page_gutter(35, 40), 35);
+        assert_eq!(PageLayout::two_page_gutter(20, 40), 32);
+        assert_eq!(PageLayout::two_page_gutter(0, 0), 0);
+    }
+
+    #[test]
     fn margins_bars_and_a_line_without_its_bar_move_the_text() {
         let base = PageLayout::default();
         let mut slots = base.clone();
         slots.top.slots = [None, Some(BarItem::Battery), None];
         slots.bottom.slots[1] = Some(BarItem::PageTotal);
-        assert!(!slots.moves_text(&base), "slot contents keep the layout");
+        assert!(!slots.moves_text(&base, 600, 800, 40, false), "slot contents keep the layout");
         let no_marks = PageLayout { chapter_marks: false, ..base.clone() };
-        assert!(no_marks.moves_text(&base), "ticks need a taller strip");
+        assert!(no_marks.moves_text(&base, 600, 800, 40, false), "ticks need a taller strip");
         let off = PageLayout { progress: ProgressLine::Off, ..base.clone() };
-        assert!(!off.moves_text(&PageLayout { chapter_marks: false, ..off.clone() }), "marks without a line");
+        assert!(
+            !off.moves_text(&PageLayout { chapter_marks: false, ..off.clone() }, 600, 800, 40, false),
+            "marks without a line"
+        );
         let mut bar = base.clone();
         bar.top.on = true;
-        assert!(bar.moves_text(&base));
+        assert!(bar.moves_text(&base, 600, 800, 40, false));
         // The line takes a strip of its own, with or without its bar.
         let mut line_top = base.clone();
         line_top.progress = ProgressLine::Top;
-        assert!(line_top.moves_text(&base));
-        assert!(base.moves_text(&PageLayout { progress: ProgressLine::Off, ..base.clone() }));
+        assert!(line_top.moves_text(&base, 600, 800, 40, false));
+        assert!(base.moves_text(&PageLayout { progress: ProgressLine::Off, ..base.clone() }, 600, 800, 40, false));
         let mut no_bottom_bar = base.clone();
         no_bottom_bar.bottom.on = false;
-        assert!(no_bottom_bar.moves_text(&base));
-        assert!(no_bottom_bar.moves_text(&PageLayout { progress: ProgressLine::Off, ..no_bottom_bar.clone() }));
+        assert!(no_bottom_bar.moves_text(&base, 600, 800, 40, false));
+        assert!(no_bottom_bar.moves_text(
+            &PageLayout { progress: ProgressLine::Off, ..no_bottom_bar.clone() },
+            600,
+            800,
+            40,
+            false
+        ));
         for change in [|m: &mut Margins| m.sides += 1, |m: &mut Margins| m.top -= 1, |m: &mut Margins| m.bottom += 3] {
             let mut margins = base.clone();
             change(&mut margins.margins);
-            assert!(margins.moves_text(&base));
+            assert!(margins.moves_text(&base, 600, 800, 40, false));
             assert!(!margins.moves_fixed(&base), "fixed pages ignore text margins");
         }
         assert!(bar.moves_fixed(&base));
@@ -425,8 +482,14 @@ mod tests {
         let mut layout = PageLayout::default();
         layout.top.slots = [Some(BarItem::Clock12), None, Some(BarItem::Battery)];
         layout.progress = ProgressLine::Top;
+        layout.two_pages = true;
         let json = serde_json::to_string(&layout).unwrap();
-        assert!(json.contains(r#""clock_12h""#) && json.contains(r#""progress":"top""#), "{json}");
+        assert!(
+            json.contains(r#""clock_12h""#)
+                && json.contains(r#""progress":"top""#)
+                && json.contains(r#""two_pages":true"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<PageLayout>(&json).unwrap(), layout);
         // An item from a newer build empties its slot and keeps the rest.
         let newer: PageLayout =
@@ -437,6 +500,7 @@ mod tests {
         let partial: PageLayout = serde_json::from_str(r#"{"margins":{"top":9}}"#).unwrap();
         assert_eq!(partial.margins, Margins { sides: 3, top: 9, bottom: 2 });
         assert!(partial.chapter_marks, "marks are on unless saved off");
+        assert!(!partial.two_pages, "a layout saved before the setting reads as off");
         let off: PageLayout = serde_json::from_str(r#"{"chapter_marks":false}"#).unwrap();
         assert!(!off.chapter_marks);
         assert!(partial.bottom.on);

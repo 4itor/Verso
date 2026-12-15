@@ -188,6 +188,9 @@ pub enum Command {
         shaping: Option<TextShaping>,
         /// Updated resolved book language for fallback font selection.
         language: Option<String>,
+        /// Updated book direction (`Layout::rtl`), for the two-page
+        /// decision; `None` keeps the open book's.
+        rtl: Option<bool>,
     },
     Page {
         generation: u64,
@@ -910,9 +913,9 @@ impl EngineLoop {
                 let lost = self.open(path, &language, layout, &typography, &page, &position, progress, pdf)?;
                 self.finish_open_or_layout(true, lost)?;
             }
-            Command::Layout { generation, typography, page, position, pdf, preview, shaping, language } => {
+            Command::Layout { generation, typography, page, position, pdf, preview, shaping, language, rtl } => {
                 self.generation = generation;
-                if self.layout(typography, page, &position, pdf, preview, shaping, language.as_deref())? {
+                if self.layout(typography, page, &position, pdf, preview, shaping, language.as_deref(), rtl)? {
                     self.finish_open_or_layout(false, false)?;
                 }
             }
@@ -1093,11 +1096,15 @@ impl EngineLoop {
         preview: bool,
         shaping: Option<TextShaping>,
         language: Option<&str>,
+        rtl: Option<bool>,
     ) -> Result<bool> {
         let Some(d) = &mut self.doc else { return Ok(true) };
         if let Some(c) = d.cre() {
             if let Some(shaping) = shaping {
                 c.set_shaping(shaping);
+            }
+            if let Some(rtl) = rtl {
+                c.set_rtl(rtl);
             }
             if let Some(language) = language
                 && language != self.fallback_language
@@ -1109,6 +1116,10 @@ impl EngineLoop {
         // A preview in partial layout: no contents (reading them would save
         // the partial layout in the cache file) and no pre-layout record.
         let previewed = match d.cre().filter(|_| preview) {
+            // Partial layout keeps the page width: a preview crossing the
+            // two-page decision (a font size over the limit) halves or
+            // doubles it, so it lays out in full instead.
+            Some(c) if c.two_pages_for(&typography, self.dpi, &page) != c.two_pages() => false,
             Some(c) => {
                 let anchor = if position.0.is_empty() { c.position()? } else { position.clone() };
                 let partial_on = c.begin_partial(&anchor).unwrap_or_else(|e| {
@@ -1123,6 +1134,18 @@ impl EngineLoop {
             None => false,
         };
         if previewed {
+            // The document already carries this layout's shaping and
+            // direction (set above): keep the stored layout matching, so
+            // the full layout a later command forces keys its cache
+            // record (and a forced layout passes neither).
+            if let Some((_, layout, _)) = &mut self.open_book {
+                if let Some(shaping) = shaping {
+                    layout.shaping = shaping;
+                }
+                if let Some(rtl) = rtl {
+                    layout.rtl = rtl;
+                }
+            }
             self.partial = Some(Partial { typography, page });
             if let Some(p) = &self.pool {
                 let dark = self.dark.load(Ordering::Acquire);
@@ -1172,6 +1195,9 @@ impl EngineLoop {
         if let Some((path, layout, opened_in)) = &mut self.open_book {
             if let Some(shaping) = shaping {
                 layout.shaping = shaping;
+            }
+            if let Some(rtl) = rtl {
+                layout.rtl = rtl;
             }
             let key = prelayout::key(layout, &typography, &page, self.dpi, self.font_hash, opened_in);
             self.prelayout.laid_out(&key, path, layout_ms);
@@ -1368,6 +1394,7 @@ fn schedule(
                 preview: false,
                 shaping: None,
                 language: None,
+                rtl: None,
             })
         }
         _ => Some(c),

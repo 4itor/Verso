@@ -66,6 +66,21 @@ fn generated_pages_follow_the_picture_book_rule_and_show_during_a_preview() {
     test_cx(&t, |cx| r3.receive(Reply::TextMap { generation: 1, map: map(0) }, cx));
     assert_eq!(r3.stable_pages(), crate::document::GeneratedPages::Screen);
     assert_eq!(book_page(&r3).as_deref(), Some("8 / 20"));
+    // Two pages per screen: the check divides by pages x columns, so 150
+    // characters per screen (75 per page) is still a picture book.
+    let name4 = "stable-pages-picture4";
+    remove_store(name4);
+    let (mut r4, _c4) = test_reader(name4);
+    r4.screen = Rect::new(0, 0, 1200, 800);
+    r4.settings.page_layout.two_pages = true;
+    assert_eq!(r4.columns(), 2);
+    r4.pages = 20;
+    place_text_page(&mut r4, 7, 900);
+    test_cx(&t, |cx| r4.receive(Reply::TextMap { generation: 1, map: map(3_000) }, cx));
+    assert_eq!(r4.stable_pages(), crate::document::GeneratedPages::Screen);
+    assert_eq!(book_page(&r4).as_deref(), Some("8 / 20"));
+    drop(r4);
+    remove_store(name4);
     drop(r2);
     drop(r3);
     remove_store(name2);
@@ -86,6 +101,7 @@ fn book_page_bar_redraws_when_the_text_map_arrives() {
     let (worker, _commands) = Worker::recording_stub();
     let mut r = Reader::new(
         Rect::new(0, 0, 600, 800),
+        300,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join(format!("verso-{name}-{}", std::process::id()))),
         "book".into(),

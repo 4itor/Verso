@@ -12,6 +12,7 @@ fn search_hits_highlight_navigate_and_return_to_where_search_began() {
     let theme = Theme::for_dpi(150);
     let mut r = Reader::new(
         screen,
+        150,
         Rc::new(worker),
         Store::at(std::env::temp_dir().join("verso-search-reader-unused")),
         "book".into(),

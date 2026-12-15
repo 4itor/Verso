@@ -334,6 +334,7 @@ fn opens_draws_and_relays_out_a_book() {
         margins: [40; 4],
         font_size: 30,
         shaping: TextShaping::Full,
+        rtl: false,
         hanging_punctuation: true,
     };
     let mut doc = engine.open(&book, &layout, None).expect("book opens");
