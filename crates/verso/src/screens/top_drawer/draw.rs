@@ -219,7 +219,9 @@ impl TopDrawer {
     }
 
     /// The Light row's Auto button: filled when on, outlined when off, like
-    /// the drawer's other two-state controls; a press inverts it.
+    /// the drawer's other two-state controls, with a check mark before the
+    /// label when on, so its state doesn't rest on the fill alone; a press
+    /// inverts it.
     fn draw_auto_button(&self, cx: &mut DrawCx, rect: Rect, on: bool, pressed: bool) {
         let t = cx.theme;
         let dark = on != pressed;
@@ -228,7 +230,17 @@ impl TopDrawer {
             cx.canvas.fill_rounded_rect(rect, t.radius, fill);
         }
         cx.canvas.stroke_rounded_rect(rect, t.radius, t.border as f32, INK);
-        cx.line(&cx.l10n.t("drawer-auto-brightness"), t.button.gray(ink), rect, HAlign::Center);
+        let label = cx.l10n.t("drawer-auto-brightness");
+        let style = t.button.gray(ink);
+        if on {
+            let (mark, gap) = (t.mm(3.0), t.mm(1.0));
+            let text_w = (cx.text.width(&label, style).ceil() as i32).min(rect.w - mark - gap);
+            let x = rect.x + (rect.w - mark - gap - text_w) / 2;
+            cx.icon(Icon::Check, Rect::new(x, rect.y, mark, rect.h), mark, ink);
+            cx.line(&label, style, Rect::new(x + mark + gap, rect.y, text_w, rect.h), HAlign::Left);
+        } else {
+            cx.line(&label, style, rect, HAlign::Center);
+        }
         if pressed {
             cx.hint(rect, RefreshMode::Fast);
         }
