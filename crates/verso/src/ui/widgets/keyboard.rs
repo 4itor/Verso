@@ -337,11 +337,12 @@ impl Keyboard {
             y += key_h + gap;
             self.add_chars("-_'\".,:;!?", 0, 20, y, x0, w_span, key_h, gap, false);
             y += key_h + gap;
-            self.add_chars("()/&+@#%=", 0, 20, y, x0, w_span, key_h, gap, false);
+            // Eleven keys, so this row is 22 half-units, as German's letters are.
+            self.add_chars("()/&+@#$%=", 0, 22, y, x0, w_span, key_h, gap, false);
             self.add_key(
-                18,
                 20,
-                20,
+                22,
+                22,
                 y,
                 x0,
                 w_span,
@@ -828,6 +829,10 @@ mod tests {
                     for ch in alphabet(language).chars() {
                         let has = |key: &Key| key.action == KeyAction::Letter(ch);
                         assert!(k.keys.iter().any(has), "{language:?} lacks {ch}");
+                    }
+                } else {
+                    for ch in "1234567890-_'\".,:;!?()/&+@#$%=".chars() {
+                        assert!(k.keys.iter().any(|key| key.action == KeyAction::Char(ch)), "symbols lack {ch}");
                     }
                 }
             }
