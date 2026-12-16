@@ -1,0 +1,57 @@
+Verso 0.6.0 is a big update: download books from catalogues and calibre,
+read two pages side by side in landscape, and use Verso in six more
+languages.
+
+## New
+- The interface is now in Spanish, French, Brazilian and European
+  Portuguese, Bulgarian and Catalan. Choose one in Settings → Display →
+  Interface → Language.
+- Browse, search and download books from OPDS catalogues, such as the
+  calibre content server, Kavita, Komga or Project Gutenberg. Add one in
+  Settings → Library → Catalogs, or from the Wi-Fi transfer page, then
+  open it from the Catalogs icon in the top bar.
+- Connect to calibre over Wi-Fi to receive books, from Settings →
+  Library → Calibre or the Calibre tile in the Top Drawer. Books calibre
+  sends over USB also appear in your library.
+- Update without Wi-Fi: copy a release zip to your Kindle, and Settings →
+  Updates & downloads offers to install it.
+- Verso can be installed and updated with KPM over Wi-Fi.
+- Turn on Two pages in landscape in Settings → Reading → Page layout to
+  read two pages side by side when the Kindle is sideways.
+- Progress sync can send your highlights to CrossPoint. Turn on Send
+  highlights in Settings → Reading → Progress sync.
+- Reset reading stats for one book from its Details, or for every book in
+  Settings → Library → Home.
+- The library shows each book's format, such as PDF or FB2, on covers
+  and rows.
+- Hold a Top Drawer tile to open its settings. Hold the bottom bar to open
+  the page layout, or the dictionary name on a lookup to manage
+  dictionaries.
+- The Wi-Fi transfer page has an All highlights view, search and Copy in
+  a book's highlights, and Download and Delete for screenshots.
+- Settings → Display has a Font's own hinting switch, and the Contrast
+  range goes higher.
+- Footnotes use the book's font. The keyboard has a $ sign.
+- Automatic Wi-Fi turns off 90 seconds after the last use. Startup,
+  library changes and dictionaries are faster, and Verso uses less
+  battery while idle.
+
+## Fixed
+- Pictures that set their own shape in the book's styles are no longer
+  squashed.
+- Page turns on older Kindles, such as the Paperwhite 2, use the refresh
+  the screen expects.
+- Auto brightness goes straight to the right level, and Amazon's own
+  auto brightness stays off while Verso runs.
+- Project Gutenberg search works, and a catalogue error no longer covers
+  the page buttons.
+- Progress sync no longer stalls after a repeated position, and it
+  retries right away after you fix a mistyped address. It keeps each
+  account's state apart, and a server that doesn't answer like a sync
+  server, such as a BookOrbit web address, now says so.
+- The battery level is read again shortly after a wake, so it no longer
+  shows a stale value.
+- The Wi-Fi transfer sign-in locks after 50 wrong codes, and a catalogue's
+  address can't change without its password.
+- On the Paperwhite 2, starting Verso uses much less of the Kindle's
+  temporary space.
