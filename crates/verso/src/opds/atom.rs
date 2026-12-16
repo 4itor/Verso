@@ -986,7 +986,6 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
                 ensure!(nodes <= NODES_LIMIT && walker.stack.len() < DEPTH_LIMIT, "feed is too complex");
                 let name = local_name(e.name().as_ref());
                 if walker.stack.is_empty() {
-                    ensure!(!root, "feed has more than one root");
                     if name != "feed" {
                         bail!(NotCatalog);
                     }
@@ -1017,6 +1016,11 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
             Event::DocType(e) => ensure!(!e.contains(&b'['), "feed declares entities"),
             Event::Eof => break,
             _ => {}
+        }
+        // The feed ends with its root: Cloudflare appends a `<script>`
+        // after `</feed>` (chitanka.info), which isn't XML, so stop here.
+        if root && walker.stack.is_empty() {
+            break;
         }
     }
     ensure!(root, "not a feed");
