@@ -1,0 +1,8 @@
+Verso 0.6.1 is a small update with fixes for catalogs and the battery
+percentage.
+
+## Fixed
+- Catalogs that label their feed as a web page, such as chitanka.info, now
+  open instead of being refused.
+- On 6-inch screens with a catalog saved, the Home top bar shows the
+  battery percentage again, not only the battery icon.
