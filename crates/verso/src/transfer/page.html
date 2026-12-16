@@ -255,6 +255,14 @@ details.group[open] summary::before { content: "▾"; }
 .settings-group + .settings-group {
   margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line);
 }
+/* The card already pads its rows; the pencil, not its button, meets the edge. */
+#catalog-list .book-row { flex-wrap: nowrap; padding-left: 0; padding-right: 0; }
+#catalog-list .book-row:first-child { border-top: 0; padding-top: 0; }
+#catalog-list .icon-btn { flex: none; margin-right: -.475rem; }
+@media (pointer: coarse) {
+  #catalog-list .icon-btn { margin-right: -.85rem; }
+}
+.catalog-url { color: var(--ink2); font-size: .88rem; word-break: break-word; }
 .settings-label { display: block; font-weight: 600; margin-bottom: .45rem; }
 .settings-hint { margin: .5rem 0 0; color: var(--ink2); font-size: .9rem; }
 .key-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .55rem; }
@@ -3899,11 +3907,15 @@ function renderCatalogs() {
       title.className = "book-title";
       title.textContent = catalogDisplayName(catalog);
       info.appendChild(title);
-      const meta = document.createElement("div");
-      meta.className = "book-meta";
-      const sub = document.createElement("span");
-      sub.textContent = catalog.url || catalogPresetName(catalog.preset);
-      meta.appendChild(sub);
+      // A catalogue without a name already has this as its title.
+      const address = catalog.url || catalogPresetName(catalog.preset);
+      if (address !== title.textContent) {
+        const sub = document.createElement("div");
+        sub.className = "catalog-url";
+        sub.textContent = address;
+        info.appendChild(sub);
+      }
+      li.appendChild(info);
       if (!locked) {
         const edit = document.createElement("button");
         edit.type = "button";
@@ -3912,9 +3924,8 @@ function renderCatalogs() {
         edit.setAttribute("aria-label", tr("web-catalog-edit", { name: catalogDisplayName(catalog) }));
         edit.appendChild(svgIcon("icon-edit"));
         edit.addEventListener("click", () => openCatalogForm(catalog));
-        meta.appendChild(edit);
+        li.appendChild(edit);
       }
-      li.append(info, meta);
       ul.appendChild(li);
     }
     list.appendChild(ul);
