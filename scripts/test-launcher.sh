@@ -1188,16 +1188,29 @@ launch
 runs_are "0.1.0"
 ! grep -q flAuto "${W}/calls" || fail "flAuto touched: $(cat "${W}/calls")"
 
-begin "Amazon's auto brightness: a killed launcher's marker still turns it back on"
+begin "Amazon's auto brightness: off at launch, back off after Verso's Auto turned it on"
 fresh
-echo 0 >"${W}/prop-flAuto"
-: >"${W}/tmp/verso-auto-light"
+printf '0\n1\n' >"${W}/prop-flAuto"
 launch
 runs_are "0.1.0"
 absent "${W}/tmp/verso-auto-light"
-[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
-    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
-    fail "flAuto not restored from the marker: $(cat "${W}/calls")"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = "lipc-set-prop com.lab126.powerd flAuto 0|" ] ||
+    fail "flAuto not turned back off: $(cat "${W}/calls")"
+
+# A killed launch left Verso's own flAuto and its marker: the marker wins.
+# An empty one, from a launcher up to 0.6.1, means on.
+begin "Amazon's auto brightness: a killed launcher's marker still has the launch state"
+for case in "0:1:0 0" ":0:1" "1:1:0 1"; do
+    marker="${case%%:*}" rest="${case#*:}"
+    fresh
+    echo "${rest%%:*}" >"${W}/prop-flAuto"
+    printf '%s' "${marker}" >"${W}/tmp/verso-auto-light"
+    launch
+    runs_are "0.1.0"
+    absent "${W}/tmp/verso-auto-light"
+    got="$(sed -n 's/^lipc-set-prop com.lab126.powerd flAuto //p' "${W}/calls" | tr '\n' ' ')"
+    [ "${got% }" = "${rest#*:}" ] || fail "marker '${marker}': flAuto set to '${got}', not '${rest#*:}'"
+done
 
 begin "Automatic Wi-Fi: a crash restores the launch state"
 fresh

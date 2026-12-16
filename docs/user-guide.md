@@ -585,19 +585,16 @@ date and time, such as `2026-12-08 14-03-21.png`, in the
 **Auto** sets the brightness from the light around you. It is experimental and
 off by default. Only Kindles with a light sensor have the button, such as the
 Paperwhite Signature Edition, the Colorsoft, the Oasis, the Voyage and the
-Scribe. When Auto is on, Verso checks the light every few seconds while the
-Kindle is awake. When you turn Auto on, the brightness changes at once. After
-that, when the room gets darker or brighter, the brightness follows within
-about ten seconds, in one change. A dark room gets a dim light, and a brighter
-room gets a brighter one, so the screen doesn't glare at night. In direct
-sunlight the light turns off, because the screen reads well without it. Warmth
-stays where you set it. Moving the Light slider or tapping **Light** turns Auto off,
-but changing Warmth doesn't. When you turn Auto off, the brightness stays where
-Auto left it.
+Scribe. Auto uses the Kindle's own automatic brightness, so the light behaves
+as it does in Amazon's reader. The brightness changes when the light around you
+changes. It may stay the same when you turn Auto on, if it already suits the
+room. The Light slider follows within a few seconds. Warmth stays where you set
+it. Moving the Light slider or tapping **Light** turns Auto off, but changing
+Warmth doesn't. When you turn Auto off, the brightness stays where Auto left it.
 
-While Verso is open, it pauses the Kindle's own automatic brightness, so the
-two don't both move the light. The Kindle's setting comes back when you leave
-Verso.
+Verso's Auto is separate from the automatic brightness in the Kindle's
+settings. While Verso is open, only Verso's Auto counts. The Kindle's setting
+comes back when you leave Verso.
 
 **Orientation** (also in **Settings → Display**) shows four arrows: tap the one
 on the side that should be the top. Oasis Kindles and the Kindle Scribe 2

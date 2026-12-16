@@ -219,8 +219,8 @@ impl App {
                 self.close_drawer();
                 self.with_screen(|screen, cx| screen.on_top_drawer_book(TopDrawerBookAction::Search, cx));
             }
-            // The drawer's Auto button: save it, restart the follower, and
-            // tell the platform. The drawer stays open.
+            // The drawer's Auto button: save it and tell the platform. The
+            // drawer stays open.
             DrawerEvent::AutoBrightness(on) => {
                 self.set_auto_brightness_from_drawer(on);
             }
@@ -234,7 +234,7 @@ impl App {
                 self.light_request = Some(light);
                 self.light_changed = true;
                 if brightness_moved {
-                    self.switch_auto_brightness_off();
+                    self.switch_auto_brightness_off("brightness moved by hand");
                 }
             }
             DrawerEvent::Light(_) => {}

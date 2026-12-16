@@ -367,11 +367,13 @@ pub enum Event {
     Usb(bool),
     /// Asynchronous startup frontlight reading from hardware.
     Frontlight(StartupLight),
-    /// Auto brightness: a room-light reading in lux (`Platform::set_auto_brightness`).
-    Ambient(u32),
-    /// While auto brightness runs, once a minute: the level the light is
-    /// at by powerd's reading, to spot another controller moving it.
+    /// While auto brightness runs, every few seconds: the level it picked
+    /// (`Platform::set_auto_brightness`).
+    AutoLight(ambient::Sample),
+    /// Auto brightness just went off: the level it left the light at.
     LightLevel(u8),
+    /// The Kindle didn't turn its auto brightness on.
+    AutoBrightnessRefused,
     /// A page-turn button or remote was pressed, or the frame double-tapped
     /// (PgUp/PgDn and T in the simulator), already turned to the way the
     /// device is held.
@@ -599,8 +601,10 @@ pub trait Platform {
     fn set_frontlight(&mut self, _value: Frontlight) -> Result<()> {
         Ok(())
     }
-    /// Follows the ambient light sensor while on and awake, sending
-    /// `Event::Ambient` readings. Only with a sensor (probed at startup).
+    /// Has the Kindle set the brightness from its ambient light sensor, and
+    /// sends the level as `Event::AutoLight` while on and awake. Meanwhile
+    /// `set_frontlight` changes only the warmth. Only with a sensor (probed
+    /// at startup).
     fn set_auto_brightness(&mut self, _on: bool) {}
     /// Logs the light for problem reports, `known` being the level the app
     /// last knew: once going to sleep, and a few times just after a wake.

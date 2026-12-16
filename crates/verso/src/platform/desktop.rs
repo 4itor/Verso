@@ -230,8 +230,9 @@ impl Platform for Desktop {
                     return Ok(Some(Event::Turned(turn)));
                 }
             }
-            if let Some(lux) = self.sim.ambient.take() {
-                return Ok(Some(Event::Ambient(lux)));
+            if let Some(sample) = self.sim.ambient.take(&mut self.sim.light) {
+                self.sim.dirty = true;
+                return Ok(Some(Event::AutoLight(sample)));
             }
             if pumped && deadline.is_some_and(|d| now >= d) {
                 return Ok(None);
@@ -309,8 +310,8 @@ struct Sim {
     /// Following the sensor, like the Kindle's `verso-motion` thread: while
     /// auto-rotate is on and awake.
     follower: Option<Follower>,
-    /// The simulated ambient reader (sim_device.rs): while auto brightness
-    /// is on and awake, the room lux every 5 s.
+    /// The simulated auto brightness (sim_device.rs): while on and awake, a
+    /// level for the room every 5 s.
     ambient: super::sim_device::AmbientReader,
     /// `None`: the device has no frontlight.
     light: Option<Frontlight>,
