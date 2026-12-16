@@ -198,21 +198,20 @@ impl TopDrawer {
         let wide = self.screen.w > self.screen.h;
         let has_auto = self.auto_button.is_some() && self.light.is_some();
         let rows = [
-            (Icon::Sun, cx.l10n.t("drawer-light"), &self.light, has_auto),
-            (Icon::Flame, cx.l10n.t("drawer-warmth"), &self.warmth, false),
+            (Icon::Sun, cx.l10n.t("drawer-light"), &self.light),
+            (Icon::Flame, cx.l10n.t("drawer-warmth"), &self.warmth),
         ];
-        let light_parts = self.layout.sliders.first().map(|row| row_parts_auto(t, *row, wide, has_auto));
-        for ((icon, label, slider, auto), row) in rows.into_iter().zip(&self.layout.sliders) {
+        for (i, (icon, label, slider)) in rows.into_iter().enumerate().take(self.layout.sliders.len()) {
             let Some(slider) = slider else { continue };
-            // The slider draws in the rect `place` gave it (Warmth's aligned
-            // with Light's there); only the icon, label and value come from here.
-            let parts = if auto { light_parts.unwrap() } else { row_parts(t, *row, wide) };
+            let parts = slider_parts(t, &self.layout.sliders, i, wide, has_auto);
             cx.icon(icon, parts.icon, t.mm(3.7), INK);
             cx.line(&label, t.body, parts.label, HAlign::Left);
             slider.draw(cx);
             let value = format!("{}", slider.value.round() as i32);
             cx.line(&value, t.small.weight(Weight::SemiBold).gray(INK2), parts.value, HAlign::Right);
-            if auto && let (Some(rect), Some((on, press))) = (self.auto_rect, &self.auto_button) {
+            if i == 0
+                && let (Some(rect), Some((on, press))) = (self.auto_rect, &self.auto_button)
+            {
                 self.draw_auto_button(cx, rect, *on, press.is_down());
             }
         }

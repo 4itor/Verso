@@ -183,9 +183,8 @@ pub(super) fn row_parts(t: &Theme, row: Rect, wide: bool) -> RowParts {
 
 /// `auto` (the Light row, with a sensor): an Auto button at the row's right
 /// end (the row's height; `place` expands its tap rect to at least a target,
-/// like the slider's), and the slider shrinks to make room for it. The Warmth
-/// row keeps its full width (no button), and its slider's right end lines up
-/// with Light's (the drawer aligns it).
+/// like the slider's), and the value and the slider move left to make room for
+/// it. [`slider_parts`] lines the Warmth row up with it.
 pub(super) fn row_parts_auto(t: &Theme, row: Rect, wide: bool, auto: bool) -> RowParts {
     let gap = t.mm(if wide { 1.0 } else { 1.2 });
     let icon = Rect::new(row.x, row.y, t.mm(3.7), row.h);
@@ -202,4 +201,17 @@ pub(super) fn row_parts_auto(t: &Theme, row: Rect, wide: bool, auto: bool) -> Ro
     let h = t.mm(6.0);
     let slider = Rect::new(x, row.center().y - h / 2, value.x - gap - x, h);
     RowParts { icon, label, slider, value, auto }
+}
+
+/// The parts of slider row `i` (0 Light, 1 Warmth), for placing and drawing.
+/// `has_auto`: the Light row has the Auto button. A Warmth row under it
+/// leaves the button's place empty, so the sliders and the values line up;
+/// side by side (wide) Warmth fills its own row.
+pub(super) fn slider_parts(t: &Theme, rows: &[Rect], i: usize, wide: bool, has_auto: bool) -> RowParts {
+    let row = rows[i];
+    if !has_auto || row.x != rows[0].x {
+        return row_parts(t, row, wide);
+    }
+    let parts = row_parts_auto(t, row, wide, true);
+    RowParts { auto: parts.auto.filter(|_| i == 0), ..parts }
 }
