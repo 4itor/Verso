@@ -4,6 +4,9 @@ use crate::calibre::wire::Op;
 use serde_json::json;
 use std::net::TcpListener;
 
+/// Calibre's side of the fake connection.
+impl Stream for TcpStream {}
+
 struct Radio;
 
 impl wifi::Radio for Radio {

@@ -11,7 +11,7 @@
 //! `last_modified`), then asks for the full metadata of the books it hasn't
 //! cached by their `priKey`, the book's index in the list sent.
 
-use super::wire::{Conn, Frame, Op};
+use super::wire::{Conn, Frame, Op, Stream};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::io::{self, Read, Write};
@@ -100,12 +100,18 @@ pub trait Device {
 }
 
 /// Answers calibre until the session ends.
-pub fn run<S: Read + Write, D: Device>(conn: &mut Conn<S>, device: &mut D) -> io::Result<End> {
+pub fn run<S: Stream, D: Device>(conn: &mut Conn<S>, device: &mut D) -> io::Result<End> {
     let mut session = Session { conn, device, listed: Vec::new(), library: None };
     loop {
         let Some(frame) = session.conn.read_frame()? else {
             return Ok(End::Closed);
         };
+        // Calibre's bare NOOP comes every few seconds while it stays
+        // connected, and it doesn't keep the device awake: one left connected
+        // sleeps (and disconnects) like an idle device.
+        if frame.op != Some(Op::Noop) || frame.payload.as_object().is_some_and(|map| !map.is_empty()) {
+            session.conn.active();
+        }
         if let Some(end) = session.handle(frame)? {
             return Ok(end);
         }
@@ -136,7 +142,7 @@ struct Session<'a, S, D> {
     library: Option<String>,
 }
 
-impl<S: Read + Write, D: Device> Session<'_, S, D> {
+impl<S: Stream, D: Device> Session<'_, S, D> {
     fn ok(&mut self, payload: Value) -> io::Result<()> {
         self.conn.send(Op::Ok, &payload)
     }

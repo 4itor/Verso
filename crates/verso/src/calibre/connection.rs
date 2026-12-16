@@ -19,7 +19,7 @@
 //! still be saving `calibre.json` when the next one opens it.
 
 use super::session::{self, Device, End, Event};
-use super::wire::Conn;
+use super::wire::{Conn, Stream};
 use crate::platform::Waker;
 use crate::platform::wifi;
 use crate::store::Store;
@@ -251,6 +251,8 @@ where
     match &phase {
         // The other device's name stays out of the log.
         Phase::Ended(End::Busy(_)) => log::info!("calibre: Ended(Busy)"),
+        // The reason may name a folder.
+        Phase::Failed(Failure::Library(_)) => log::info!("calibre: Failed(Library)"),
         phase => log::info!("calibre: {phase:?}"),
     }
     shared.update(waker, |s| {
@@ -376,7 +378,7 @@ where
             return Phase::Failed(Failure::Lost);
         }
     }
-    shared.update(waker, |s| s.phase = Phase::Connected);
+    // Connected only once calibre accepts the password (Event::Connected).
     let mut conn = Conn::new(Ticking { stream, awake });
     let result = session::run(&mut conn, &mut device);
     shared.lock().stream = None;
@@ -532,8 +534,8 @@ impl<'a> Awake<'a> {
     }
 }
 
-/// The socket, keeping the Kindle awake on every read and write: calibre's
-/// `NOOP`s arrive every few seconds, and a book copied back is all writes.
+/// The socket, keeping the Kindle awake while calibre uses it: a request
+/// other than its keep-alive `NOOP`, or a book's bytes either way.
 struct Ticking<'a, 'p> {
     stream: TcpStream,
     awake: &'a Mutex<Awake<'p>>,
@@ -541,18 +543,22 @@ struct Ticking<'a, 'p> {
 
 impl Read for Ticking<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
         self.stream.read(buf)
     }
 }
 
 impl Write for Ticking<'_, '_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
         self.stream.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+impl Stream for Ticking<'_, '_> {
+    fn active(&mut self) {
+        self.awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
     }
 }
 

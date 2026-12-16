@@ -47,9 +47,9 @@ pub struct Record {
 }
 
 /// A file's size and modified time: what tells the file calibre sent from
-/// another one put at its path since. Whole seconds, as every filesystem
-/// (FUSE over ext4 on the Kindle, FAT) keeps at least those the same between
-/// reads.
+/// another one put at its path since. Whole seconds, and within FAT's two:
+/// kernels before 4.19 (Kobo's) round a time to them only once the file
+/// leaves the cache, so it can read a second earlier after a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub size: u64,
@@ -58,6 +58,10 @@ pub struct Identity {
 }
 
 impl Identity {
+    fn matches(self, recorded: Self) -> bool {
+        self.size == recorded.size && self.modified.abs_diff(recorded.modified) <= 2
+    }
+
     /// The identity of what is at `path` now, or none when it can't be read.
     pub fn of(path: &Path) -> Option<Self> {
         let meta = std::fs::metadata(path).ok()?;
@@ -80,7 +84,7 @@ impl Record {
     /// Whether something other than the recorded file is at its path now. A
     /// missing file isn't: nothing there can be harmed.
     pub fn replaced(&self) -> bool {
-        self.identity.is_some_and(|recorded| Identity::of(&self.file).is_some_and(|now| now != recorded))
+        self.identity.is_some_and(|recorded| Identity::of(&self.file).is_some_and(|now| !now.matches(recorded)))
     }
 }
 

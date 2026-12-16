@@ -1,5 +1,5 @@
 use super::session::{self, Device, End, Event, Incoming, Space};
-use super::wire::{Conn, Op};
+use super::wire::{Conn, Op, Stream};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Write};
@@ -10,6 +10,14 @@ struct Script {
     input: Cursor<Vec<u8>>,
     step: usize,
     output: Vec<u8>,
+    /// How often the device was told it's in use.
+    active: usize,
+}
+
+impl Stream for Script {
+    fn active(&mut self) {
+        self.active += 1;
+    }
 }
 
 impl Read for Script {
@@ -127,12 +135,13 @@ fn converse(device: &mut Fake, script: &[Vec<u8>]) -> (End, Vec<(Op, Value)>) {
             refuse: device.refuse.clone(),
             ..Fake::default()
         };
-        let mut conn = Conn::new(Script { input: Cursor::new(input.clone()), step, output: Vec::new() });
+        let mut conn = Conn::new(Script { input: Cursor::new(input.clone()), step, output: Vec::new(), active: 0 });
         let end = session::run(&mut conn, &mut fake).unwrap();
         let mut replies = Conn::new(Script {
             input: Cursor::new(conn.get_ref().output.clone()),
             step: usize::MAX,
             output: Vec::new(),
+            active: 0,
         });
         let mut decoded = Vec::new();
         while let Some(frame) = replies.read_frame().unwrap() {
@@ -276,7 +285,20 @@ fn deleting_answers_once_and_then_once_per_book() {
 #[test]
 fn malformed_messages_are_errors() {
     for bad in [&b"[0,{}]"[..], b"12x[0,{}]", b"9999999999[", b"5[0,{"] {
-        let mut conn = Conn::new(Script { input: Cursor::new(bad.to_vec()), step: usize::MAX, output: Vec::new() });
+        let mut conn =
+            Conn::new(Script { input: Cursor::new(bad.to_vec()), step: usize::MAX, output: Vec::new(), active: 0 });
         assert!(conn.read_frame().is_err(), "{}", String::from_utf8_lossy(bad));
     }
+}
+
+#[test]
+fn calibres_keep_alive_alone_doesnt_keep_the_device_awake() {
+    let active = |script: Vec<Vec<u8>>| {
+        let input = Cursor::new(script.concat());
+        let mut conn = Conn::new(Script { input, step: usize::MAX, output: Vec::new(), active: 0 });
+        session::run(&mut conn, &mut Fake::default()).unwrap();
+        conn.get_ref().active
+    };
+    assert_eq!(active(vec![frame(Op::Noop, json!({})); 3]), 0);
+    assert_eq!(active(vec![frame(Op::Noop, json!({})), frame(Op::FreeSpace, json!({}))]), 1);
 }

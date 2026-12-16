@@ -105,8 +105,9 @@ impl LibraryDevice {
     /// since: that record is dropped, so calibre no longer lists the book
     /// and nothing it asks for touches the other file.
     fn record(&mut self, lpath: &str) -> Option<&Record> {
-        if self.records.books.get(lpath)?.replaced() {
-            log::info!("calibre: {lpath} was replaced by another file; forgetting it");
+        let record = self.records.books.get(lpath)?;
+        if record.replaced() {
+            log::info!("calibre: {} was replaced by another file; forgetting its record", record.file.display());
             self.records.books.remove(lpath);
             self.dirty = true;
             return None;
@@ -370,8 +371,10 @@ impl Device for LibraryDevice {
 
     fn finish(&mut self, part: Part, lpath: &str, metadata: Value) -> Result<(), String> {
         let Part { mut file, name, format, replaces, hasher, head, error, .. } = part;
+        // Logged rooted, so problem reports hide the book's name.
+        let shown = replaces.clone().unwrap_or_else(|| self.folder.join(&name));
         if let Some(e) = error {
-            log::warn!("calibre: writing {name}: {e}");
+            log::warn!("calibre: writing {}: {e}", shown.display());
             return Err(say(&self.store, "calibre-err-write", &[("error", e.to_string())]));
         }
         intake::sniff(format, &name, &head).map_err(|e| e.to_string())?;
@@ -391,7 +394,7 @@ impl Device for LibraryDevice {
             None => intake::finish_book_part(&mut file, &self.folder, &name),
         };
         let target = placed.map_err(|e| {
-            log::warn!("calibre: saving {name}: {e}");
+            log::warn!("calibre: saving {}: {e}", shown.display());
             say(&self.store, "calibre-err-save-book", &[("error", e.to_string())])
         })?;
         self.records.books.insert(lpath.to_owned(), Record::new(collections::normalize(&target), metadata));

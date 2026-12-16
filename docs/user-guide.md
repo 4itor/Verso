@@ -1166,7 +1166,9 @@ must be on the same Wi-Fi network.
 
 The connection stays open while the Calibre screen is open. It ends when you
 tap **Disconnect**, leave the screen, or the Kindle sleeps. Verso keeps Wi-Fi
-on while it's connected.
+on while it's connected. The Kindle stays awake while calibre sends or asks for
+something. When calibre has sent nothing for a while, the Kindle goes to sleep
+as usual, which ends the connection.
 
 While connected, calibre can also:
 

@@ -82,6 +82,13 @@ pub const MAX_FRAME: usize = 16 << 20;
 const MAX_DIGITS: usize = 9;
 const CHUNK: usize = 64 * 1024;
 
+/// The socket under a [`Conn`], told when calibre is doing more than keeping
+/// the connection open.
+pub trait Stream: Read + Write {
+    /// Calibre asked for something, or a book is moving: the device is in use.
+    fn active(&mut self) {}
+}
+
 pub struct Conn<S> {
     stream: S,
     buf: Vec<u8>,
@@ -93,7 +100,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-impl<S: Read + Write> Conn<S> {
+impl<S: Stream> Conn<S> {
     pub fn new(stream: S) -> Self {
         Self { stream, buf: Vec::new(), at: 0 }
     }
@@ -174,12 +181,17 @@ impl<S: Read + Write> Conn<S> {
             if self.pending().is_empty() && !self.fill()? {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
+            self.stream.active();
             let take = self.pending().len().min(usize::try_from(len).unwrap_or(usize::MAX));
             out.write_all(&self.pending()[..take])?;
             self.at += take;
             len -= take as u64;
         }
         Ok(())
+    }
+
+    pub fn active(&mut self) {
+        self.stream.active();
     }
 
     pub fn send(&mut self, op: Op, payload: &Value) -> io::Result<()> {
@@ -192,9 +204,20 @@ impl<S: Read + Write> Conn<S> {
 
     /// Sends exactly `len` raw bytes from `from` (a book calibre asked for).
     pub fn send_raw(&mut self, from: &mut impl Read, len: u64) -> io::Result<()> {
-        let copied = io::copy(&mut from.take(len), &mut self.stream)?;
-        if copied != len {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+        let mut chunk = vec![0; CHUNK];
+        let mut left = len;
+        while left > 0 {
+            let want = CHUNK.min(usize::try_from(left).unwrap_or(usize::MAX));
+            let read = match from.read(&mut chunk[..want]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => other?,
+            };
+            if read == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.stream.active();
+            self.stream.write_all(&chunk[..read])?;
+            left -= read as u64;
         }
         self.stream.flush()
     }

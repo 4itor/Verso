@@ -177,8 +177,14 @@ fn another_file_at_a_recorded_path_is_never_taken_for_calibres_book() {
     let env = Env::new();
     let mut device = env.device();
     send(&mut device, "A/One.epub", "u1", true, &epub()).unwrap();
-    // Moved away outside calibre, and another book put at its path since.
     let path = env.folder().join("One.epub");
+    // FAT keeps times to 2 s, so after a restart one can read a second
+    // earlier: still calibre's book.
+    let recorded = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(recorded - std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(listed(&mut device).len(), 1, "a second off");
+    // Moved away outside calibre, and another book put at its path since.
     std::fs::write(&path, b"another book").unwrap();
     let record = device.records.books["One.epub"].clone();
 
