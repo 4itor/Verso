@@ -139,7 +139,15 @@ impl Server for Kosync {
 
     fn check(&self) -> Result<(), SyncError> {
         let answer = self.get("/users/auth")?;
-        if answer.status == 200 { Ok(()) } else { Err(status_error(&answer)) }
+        if answer.status != 200 {
+            return Err(status_error(&answer));
+        }
+        // A web app can answer every path with its page and a 200 (BookOrbit's
+        // address under Other does): only JSON is a kosync answer.
+        match serde_json::from_slice::<Value>(&answer.body) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(SyncError::NotSyncServer),
+        }
     }
 
     /// PUTs one batch to the clippings API; a batch counts as sent only

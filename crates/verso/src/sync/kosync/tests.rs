@@ -142,6 +142,8 @@ fn statuses_map_to_errors() {
         ("busy", Err(SyncError::TooManyRequests { retry_after: Some(30) })),
         ("busy-date", Err(SyncError::TooManyRequests { retry_after: None })),
         ("broken", Err(SyncError::Status(500))),
+        // A website's page for every path, as BookOrbit's address under Other.
+        ("garbled", Err(SyncError::NotSyncServer)),
     ] {
         let mut settings = config(Preset::Other, &server.base);
         settings.username = user.into();

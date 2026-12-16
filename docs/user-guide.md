@@ -1265,6 +1265,13 @@ On the **Server** page:
   CrossPoint Sync app or website); Verso never creates one. The password is saved only as a hash, never itself. **Test
   connection** checks the address and login without syncing. If the server
   says the login is wrong, automatic sync waits until you change it.
+  BookOrbit's sync login is separate from the one you sign in to its website
+  with. Create it in BookOrbit under **Settings → KOReader**, and enter that
+  username and password in Verso.
+  Choose *BookOrbit* for a BookOrbit server, not *Other* with its address.
+  With *Other*, **Test connection** says *"The address answered, but not as a
+  sync server"*, because Verso reaches BookOrbit's website instead of its sync
+  service.
   Enter the address the server finally answers at. If the server sends Verso
   on to another address, for example from `http://` to `https://` or to the
   same address with a slash at the end, **Test connection** and **Sync now**

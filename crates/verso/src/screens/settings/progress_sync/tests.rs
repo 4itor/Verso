@@ -201,6 +201,12 @@ fn test_connection_and_sync_now_answer_on_the_page() {
     assert_eq!(settle(&mut server, &t, screen).as_deref(), Some("Connected"));
     assert_eq!(sync.fake.requests(), ["check"]);
     assert_eq!(note(&server, "test").as_deref(), Some("Connected: the address and login work."));
+    // A 401 from BookOrbit points at its own sync login, not the web sign-in.
+    server.page.tested = Some(Err(crate::sync::SyncError::Unauthorized));
+    assert_eq!(note(&server, "test").as_deref(), Some("Wrong username or password."));
+    store.update_settings(|s| s.progress_sync.preset = Preset::BookOrbit).unwrap();
+    assert!(note(&server, "test").is_some_and(|n| n.contains("Settings → KOReader in BookOrbit")));
+    store.update_settings(|s| s.progress_sync.preset = Preset::Other).unwrap();
 
     // The reader's open book is checked too.
     sync.service.set_open(sync.book.clone(), 3);

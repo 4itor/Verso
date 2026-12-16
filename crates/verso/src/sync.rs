@@ -156,6 +156,9 @@ pub enum SyncError {
     Network(String),
     /// An answer that isn't what the protocol says.
     Unreadable,
+    /// The login check got a page, not a kosync answer: the address is a
+    /// website, not the sync server's root.
+    NotSyncServer,
     /// The server accepted a book's first position, but reading it back
     /// found no record: it didn't keep it.
     NotKept,
@@ -177,6 +180,7 @@ impl std::fmt::Display for SyncError {
             Self::Status(code) => write!(f, "The server answered {code}"),
             Self::Network(e) => write!(f, "Couldn't reach the server: {e}"),
             Self::Unreadable => f.write_str("The server's answer couldn't be read"),
+            Self::NotSyncServer => f.write_str("The address doesn't answer as a sync server"),
             Self::NotKept => f.write_str("The server didn't keep the position"),
             Self::Conflict => f.write_str("Another device has a newer position"),
             Self::Off => f.write_str("Progress sync is off"),

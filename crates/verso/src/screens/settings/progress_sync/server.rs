@@ -62,7 +62,7 @@ pub(in crate::screens::settings) struct SyncServerPage {
     /// *Test connection*, until its answer comes.
     asking: Asking,
     /// *Test connection*'s answer, while the page is open.
-    tested: Option<Result<(), SyncError>>,
+    pub(super) tested: Option<Result<(), SyncError>>,
     /// The login or server changed while a test was in flight: its
     /// answer tested the old one, so `on_background` discards it.
     stale: bool,
@@ -222,6 +222,10 @@ impl Page for SyncServerPage {
             (Some(_), _) => l10n.t("sync-testing").into_owned(),
             (None, Some(Ok(()))) => l10n.t("sync-test-ok").into_owned(),
             (None, Some(Err(SyncError::Network(_)))) => l10n.t("sync-test-unreachable").into_owned(),
+            // BookOrbit's sync login is its own, not the web sign-in people try first.
+            (None, Some(Err(SyncError::Unauthorized))) if sync.preset == Preset::BookOrbit => {
+                l10n.t("sync-test-bookorbit-login").into_owned()
+            }
             (None, Some(Err(e))) => l10n.fmt("sync-test-error", &[("error", format::sync_error(e, l10n).into())]),
             (None, None) => l10n.t("sync-test-idle").into_owned(),
         };
