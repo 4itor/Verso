@@ -1602,7 +1602,9 @@ shows no firmware version there yet.
 
 - **Device:** the model, the firmware version, the Verso version with its
   build, and the uptime since the Kindle last restarted (on older Kindles
-  that is time awake, as their clock stops while asleep).
+  that is time awake, as their clock stops while asleep). **IP address** is
+  the Kindle's address on your Wi-Fi network, or **Not connected** when Wi-Fi
+  is off or hasn't joined a network.
 - **Resources:** **RAM free / total** is the memory still available to
   apps, then all the memory the Kindle has. **Verso RAM used** is how much
   of it Verso itself holds. **Storage free / total** is the space left for

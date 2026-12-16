@@ -29,7 +29,7 @@ PAGES = ['reading', 'display', 'library', 'dictionaries', 'wifi', 'updates', 'he
 ABOUT = {'VERSO_SIM_SYSINFO': 'mem_total=254828;mem_available=68920;mem_estimated=1;rss=22052;'
                               'uptime=147657;firmware=5.12.2.2 (379151 038);'
                               'storage_free=1932735283;storage_total=3435973836;'
-                              'cpu_system=8;cpu_verso=3;load=0.24 1.04 0.92'}
+                              'cpu_system=8;cpu_verso=3;load=0.24 1.04 0.92;address=192.168.1.23'}
 # A new install's tiles; files without the key keep the old eight.
 NEW_DRAWER = {'drawer_tiles': ['wifi', 'bluetooth', 'dark_mode', 'orientation', 'refresh', 'transfer', 'settings']}
 # The Top Drawer editor at the limit: 8 shown with Bluetooth.
