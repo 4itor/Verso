@@ -512,6 +512,9 @@ pub(super) mod tests {
             }
             Action::None
         }
+        fn on_text_input(&mut self, _: &TextInput, _: &mut EventCx) -> bool {
+            true
+        }
         fn allows_top_drawer(&self) -> bool {
             self.allows
         }
@@ -621,9 +624,11 @@ pub(super) mod tests {
         tap(&mut d.app, Point::new(300, 100));
         assert!(d.app.usb_prompt.is_none(), "the tap dismissed the USB prompt");
         assert!(d.app.drawer.is_some(), "and didn't reach the drawer");
-        assert!(d.app.on_text_input(&TextInput::Insert("q".into())), "typing doesn't reach the screen below");
+        let typed = TextInput::Insert("l".into());
+        assert!(!d.app.on_text_input(&typed), "left to the simulator, not typed into the screen below");
         assert!(d.app.on_text_input(&TextInput::Dismiss));
         assert!(d.app.drawer.is_none());
+        assert!(d.app.on_text_input(&typed), "the screen gets it again");
     }
 
     #[test]

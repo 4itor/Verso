@@ -959,10 +959,13 @@ impl App {
             return true;
         }
         if self.drawer.is_some() {
-            if matches!(input, TextInput::Dismiss) {
+            // Nothing to type into, and the screen below doesn't get it: the
+            // rest is left to the simulator's shortcuts.
+            let dismiss = matches!(input, TextInput::Dismiss);
+            if dismiss {
                 self.close_drawer();
             }
-            return true;
+            return dismiss;
         }
         let mut consumed = false;
         self.with_screen(|screen, cx| {
