@@ -239,6 +239,18 @@ fn test_connection_answers_on_the_page() {
     assert_eq!(toast.as_deref(), Some("This address isn't an OPDS catalog"));
     assert_eq!(screen.page.tested, Some(Err(TestError::NotCatalog)));
 
+    // A real feed mislabelled `text/html` (chitanka.info): the body
+    // decides, so it connects.
+    let server = Server::answering(|_| Http::Answer(200, "Content-Type: text/html; charset=UTF-8\r\n".into(), feed()));
+    let mut catalog = sample("home");
+    catalog.url = server.url("/opds");
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    settle(&mut screen, &t, SCREEN);
+    assert_eq!(screen.page.tested, Some(Ok(())));
+
     // Wi-Fi off in manual mode: nothing is asked.
     let server = Server::answering(|_| Http::Ok(feed()));
     let mut catalog = sample("home");

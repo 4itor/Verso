@@ -10,7 +10,7 @@ use crate::i18n::L10n;
 use crate::library::covers::{self, CoverImage};
 use crate::lock::MutexExt;
 use crate::net::FetchError;
-use crate::opds::atom::{self, FEED_LIMIT};
+use crate::opds::atom::FEED_LIMIT;
 use crate::opds::client::{Auth, CatalogueClient, ClientError, log_host};
 use crate::opds::feed::Feed;
 use crate::opds::opensearch::{DESCRIPTION_LIMIT, Template};
@@ -303,12 +303,11 @@ impl Service {
             Ask::Feed(url) => {
                 let answer = client.get_feed(url, FEED_LIMIT).map_err(FetchFail::from)?;
                 let content_type = answer.content_type.as_deref().unwrap_or("");
-                if atom::looks_like_html(content_type, &answer.body) {
-                    log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
-                    return Err(FetchFail::NotCatalog);
-                }
-                let feed = crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
-                    .map_err(|_| FetchFail::NotCatalog)?;
+                let feed =
+                    crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type).map_err(|_| {
+                        log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
+                        FetchFail::NotCatalog
+                    })?;
                 Ok(Got::Feed(Box::new(feed)))
             }
             Ask::Description(url) => {
