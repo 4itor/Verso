@@ -30,7 +30,6 @@ use crate::library::intake::{self, Reservation};
 use crate::library::{self, Book, LibraryIndex, PathChange, files, search};
 #[cfg(test)]
 use crate::library::{Cover, epub};
-use crate::markdown;
 use crate::store::{BookState, Store};
 
 /// Everything the Books API handlers need.
@@ -133,13 +132,7 @@ impl Books {
             Err(e) => return Err(intake_error(e)),
         };
         let format = BookFormat::from_path(Path::new(&name)).expect("validated by sanitize_book_name");
-        if format == BookFormat::Markdown && size > markdown::MAX_BYTES as u64 {
-            return Err(err(413, "Markdown files can be at most 16 MB."));
-        }
-        let plain_xml = format == BookFormat::Fb2 && !intake::is_zipped_fb2(&name);
-        if (plain_xml || format == BookFormat::Text) && size > library::fb2::XML_LIMIT {
-            return Err(err(413, "FB2 and text files can be at most 256 MB."));
-        }
+        intake::size_limit(format, &name, size).map_err(|msg| err(413, msg))?;
         if format == BookFormat::Text {
             intake::text_shown(&self.store.settings().text_files(), &name, size).map_err(|msg| err(400, &msg))?;
         }

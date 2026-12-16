@@ -1154,13 +1154,17 @@ open80="INPUT -p tcp --dport 80 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
 printf '%s\n' "${open80}" "OUTPUT -p tcp --sport 80 -m conntrack --ctstate ESTABLISHED -j ACCEPT" "${open80}" \
     "INPUT -p tcp --dport 80 -m state --state NEW,ESTABLISHED -j ACCEPT" \
     "OUTPUT -p tcp --sport 80 -m state --state ESTABLISHED -j ACCEPT" \
-    "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" >"${W}/rules"
+    "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" \
+    "INPUT -p udp --dport 8134 -j ACCEPT" >"${W}/rules"
 : >"${W}/tmp/verso-transfer-firewall"
+# A calibre search's UDP port, left open the same way.
+: >"${W}/tmp/verso-calibre-firewall"
 echo crash >"${W}/queue-0.1.0"
 launch
 runs_are "0.1.0"
 ui_restored_once
 absent "${W}/tmp/verso-transfer-firewall"
+absent "${W}/tmp/verso-calibre-firewall"
 ! grep -q 'preventScreenSaver' "${W}/calls" || fail "touched keep-awake"
 [ "$(cat "${W}/rules")" = "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" ] ||
     fail "firewall rules left: $(cat "${W}/rules")"
@@ -2306,11 +2310,15 @@ log "launcher version 2"' "${KOBO_LAUNCHER}" >"${W}/launcher-2.sh"
     begin "kobo: Wi-Fi transfer left on"
     kobo_fresh 4
     printf '%s\n' "${open80}" "OUTPUT -p tcp --sport 80 -m conntrack --ctstate ESTABLISHED -j ACCEPT" \
-        "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" >"${W}/rules"
+        "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" \
+        "INPUT -p udp --dport 8134 -j ACCEPT" >"${W}/rules"
     : >"${W}/tmp/verso-transfer-firewall"
+    : >"${W}/tmp/verso-calibre-firewall"
     echo crash >"${W}/default-0.1.0"
     kobo_launch
     absent "${W}/tmp/verso-transfer-firewall"
+    absent "${W}/tmp/verso-calibre-firewall"
+    logged "closed UDP port 8134"
     [ "$(cat "${W}/rules")" = "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" ] ||
         fail "firewall rules left: $(cat "${W}/rules")"
     logged "closed port 80"

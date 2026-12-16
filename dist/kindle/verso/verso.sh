@@ -51,6 +51,9 @@ TITLE_BAR_MIN=10
 
 # Wi-Fi transfer (crates/verso/src/transfer/mod.rs has the same names).
 TRANSFER_FIREWALL="${TMP}/verso-transfer-firewall"
+# Calibre's search opens UDP port 8134 with this marker
+# (crates/verso/src/calibre/connection.rs).
+CALIBRE_FIREWALL="${TMP}/verso-calibre-firewall"
 TRANSFER_PORT=80
 # Automatic Wi-Fi's launch state (crates/verso/src/platform/wifi/mod.rs).
 WIFI_RESTORE="${TMP}/verso-wifi-restore"
@@ -161,6 +164,15 @@ close_port() {
         while [ "${n}" -lt 4 ] && iptables -D ${rule} 2>/dev/null; do
             n=$((n + 1))
         done
+    done
+}
+
+# Removes every copy of the rule that lets UDP in to port $1
+# (platform/firewall.rs's set_udp).
+close_udp_port() {
+    n=0
+    while [ "${n}" -lt 4 ] && iptables -D INPUT -p udp --dport "$1" -j ACCEPT 2>/dev/null; do
+        n=$((n + 1))
     done
 }
 
@@ -330,6 +342,11 @@ restore() {
         close_port "${TRANSFER_PORT}"
         rm -f "${TRANSFER_FIREWALL}"
         log "closed port ${TRANSFER_PORT}, left open by Wi-Fi transfer"
+    fi
+    if [ -f "${CALIBRE_FIREWALL}" ]; then
+        close_udp_port 8134
+        rm -f "${CALIBRE_FIREWALL}"
+        log "closed UDP port 8134, left open by calibre"
     fi
     restore_wifi
     restore_services

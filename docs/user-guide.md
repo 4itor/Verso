@@ -554,13 +554,15 @@ Reader Menu.
     use. Back returns you to that screen.
   - **Screenshot**, which saves a picture of the screen three seconds after
     you tap it (see below).
+  - **Calibre**, which connects to calibre on your computer (see [Sending
+    books from calibre](#sending-books-from-calibre)).
 
 Hold a tile for about half a second to open its settings instead of switching
 it. Dark mode opens **Dark mode**, and Wi-Fi, SSH and Transfer open **Wi-Fi &
 transfer**. Orientation and Animation open **Display**, Refresh opens **Full
-refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading** and Sync
-opens **Progress sync**. The settings open over the screen you are on, so Back
-returns you to it. You can lift your finger anywhere, and nothing on the
+refresh**, Sleep opens **Sleep screen**, Swap keys opens **Reading**, Sync
+opens **Progress sync** and Calibre opens **Calibre**. The settings open over
+the screen you are on, so Back returns you to it. You can lift your finger anywhere, and nothing on the
 settings page changes. The other tiles do nothing when held.
 
 Choose and order the tiles in **Settings → Display → Interface → Top Drawer**. Tap a tile's
@@ -1145,6 +1147,56 @@ when you exit to connect over USB, or after 10 minutes without activity.
   the page never shows it again. Turn sync on and choose the server on the
   Kindle, in **Settings → Reading → Progress sync**. The same network warning
   applies.
+
+### Sending books from calibre
+
+Verso works with calibre's wireless device connection, so you can send books
+from calibre on your computer without a cable. Your computer and the Kindle
+must be on the same Wi-Fi network.
+
+1. In calibre, click **Connect/share**, then **Start wireless device
+   connection**. The first time, calibre asks you to confirm its settings;
+   the defaults work.
+2. On the Kindle, open **Settings → Library → Calibre** and tap **Connect to
+   calibre**. You can also add a **Calibre** tile to the Top Drawer.
+3. Verso finds calibre on its own and shows **Connected to** with the name of
+   your calibre library. Calibre shows the Kindle as a connected device.
+4. In calibre, select books and click **Send to device**. Each book shows on
+   the Kindle as it arrives, and it joins your library straight away.
+
+The connection stays open while the Calibre screen is open. It ends when you
+tap **Disconnect**, leave the screen, or the Kindle sleeps. Verso keeps Wi-Fi
+on while it's connected. The Kindle stays awake while calibre sends or asks for
+something. When calibre has sent nothing for a while, the Kindle goes to sleep
+as usual, which ends the connection.
+
+While connected, calibre can also:
+
+- list the books it sent, and mark them as on the device in its library;
+- send a book again after you change its details, which replaces the file and
+  keeps your reading position;
+- delete books from the Kindle, from calibre's **Device** view.
+
+Books calibre sent to the Kindle earlier over USB or an MTP app are
+recognised too, as long as they're in the folder Verso sends books to. Calibre
+then won't send them again as copies.
+
+The **Calibre** settings page has these options:
+
+- **Calibre address:** *Automatic* (the default) finds calibre on your
+  network. Some routers block this. If Verso can't find calibre, type the
+  address calibre shows in its **Connect/share** menu, such as
+  `192.168.1.20:9090`.
+- **Password:** if you set a password in calibre's wireless connection
+  settings, type the same one here.
+- **Send books to:** the folder that new books go into. By default it's a
+  folder called **Calibre** in your first library folder. Every book goes
+  straight into this folder, without author folders. When a file of the same
+  name is already there, the new book gets a number after its name.
+
+Calibre sends only the kinds of book Verso can open. If a book is too large
+for the free space, calibre shows that it wasn't sent. The connection isn't
+encrypted, so only use it on a network you trust.
 
 ---
 

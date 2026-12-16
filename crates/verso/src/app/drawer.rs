@@ -392,6 +392,13 @@ impl App {
                 let screen = Box::new(crate::screens::transfer::TransferScreen::new(&self.theme, bounds, store, waker));
                 self.apply(crate::screens::Action::Push(screen));
             }
+            DrawerEvent::Calibre => {
+                self.drop_drawer();
+                let Some(services) = &self.services else { return };
+                let (store, waker) = (services.store.clone(), services.waker.clone());
+                let screen = Box::new(crate::screens::calibre::CalibreScreen::new(&self.theme, bounds, store, waker));
+                self.apply(crate::screens::Action::Push(screen));
+            }
         }
     }
 

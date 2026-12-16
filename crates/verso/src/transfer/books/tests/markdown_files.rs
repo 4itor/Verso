@@ -27,7 +27,7 @@ fn markdown_upload_validation_metadata_clash_and_download() {
     assert!(!env.library_dir.join(".verso-upload.part").exists());
 
     // Reject oversize Markdown on both check and PUT without creating a file.
-    let oversize = markdown::MAX_BYTES + 1;
+    let oversize = crate::markdown::MAX_BYTES + 1;
     assert_eq!(env.json("GET", &format!("/api/books/check?folder={folder}&name=Big.md&size={oversize}"), b"").0, 413);
     let head = format!(
         "PUT /api/books?folder={folder}&name=Big.md HTTP/1.1\r\nHost: verso.local\r\nCookie: {}\r\nX-Verso-Request: 1\r\n",

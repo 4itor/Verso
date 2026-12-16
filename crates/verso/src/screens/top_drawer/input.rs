@@ -163,6 +163,7 @@ impl TopDrawer {
             }
             Tile::Refresh => Some(DrawerEvent::Refresh),
             Tile::Transfer => Some(DrawerEvent::Transfer),
+            Tile::Calibre => Some(DrawerEvent::Calibre),
             Tile::Settings => Some(DrawerEvent::Settings),
             Tile::Sleep => Some(DrawerEvent::Sleep),
             Tile::Exit => Some(DrawerEvent::Exit),

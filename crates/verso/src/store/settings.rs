@@ -162,6 +162,9 @@ pub struct Settings {
     /// Reading-position sync with a server; Off until set up. Settings →
     /// Reading → Progress sync. Read field by field (`sync::Config`).
     pub progress_sync: crate::sync::Config,
+    /// Calibre's wireless device connection: its address, password and
+    /// where books go (`calibre::Config`). Problem reports redact it.
+    pub calibre: crate::calibre::Config,
     /// First-time setup was finished or skipped; until then it shows over
     /// Home on every launch (`screens/setup.rs`).
     pub setup_done: bool,
@@ -328,6 +331,7 @@ impl Default for Settings {
             translate_provider: TranslateProvider::default(),
             deepl_api_key: None,
             progress_sync: Default::default(),
+            calibre: Default::default(),
             setup_done: false,
             dark_mode: false,
             dark_page_flash: None,
@@ -1016,6 +1020,7 @@ mod tests {
                 "translate_provider",
                 "deepl_api_key",
                 "progress_sync",
+                "calibre",
                 "setup_done",
                 "dark_mode",
                 "dark_page_flash",
@@ -1123,10 +1128,11 @@ mod tests {
         // Not a list: as if missing, and the rest of the file still reads.
         let s: Settings = serde_json::from_str(r#"{"drawer_tiles":"wifi","page_flash":3}"#)?;
         assert_eq!((s.drawer_tiles.as_slice(), s.page_flash), (LEGACY_DRAWER_TILES.as_slice(), 3));
-        // Every tile fits: the eleven every device shows are under the cap,
-        // and the four only some show don't count toward it.
+        // Every tile: the four only some devices show don't count toward
+        // the cap, and past it the last before Settings (About) gives way.
         let all = serde_json::to_string(&serde_json::json!({ "drawer_tiles": Tile::ALL }))?;
-        assert_eq!(read(&all)?, Tile::ALL);
+        let capped: Vec<Tile> = Tile::ALL.into_iter().filter(|&k| k != Tile::About).collect();
+        assert_eq!(read(&all)?, capped);
         Ok(())
     }
     /// A language adds its layout once, in the keyboard's order, and never

@@ -373,6 +373,14 @@ stored_secrets() {
                 value_at(login, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 value_at(login, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
             }
+            # The calibre address and password, by the same rule. The
+            # password may hold a brace, so the object is scanned, not
+            # matched.
+            calibre = object_at(settings, "\"calibre\"[ \t\r\n]*:[ \t\r\n]*[{]")
+            if (calibre != "") {
+                value_at(calibre, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                value_at(calibre, "\"password\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+            }
         }
     }
     ' "$@" 2>/dev/null
@@ -968,6 +976,18 @@ settings_summary() {
                     }
                 }
                 printf "  %s: {%s} (address, username and key redacted)\n", key, shown
+                printed++
+                continue
+            }
+            if (key == "calibre") {
+                # Whether each is set, never the address, password or folder.
+                shown = ""
+                calibre_n = split("address password folder", calibre_names, " ")
+                for (calibre_f = 1; calibre_f <= calibre_n; calibre_f++) {
+                    set = match(val, "\"" calibre_names[calibre_f] "\" ?: ?\"[^\"]")
+                    shown = shown (shown == "" ? "" : ", ") calibre_names[calibre_f] " " (set ? "set" : "unset")
+                }
+                printf "  %s: {%s}\n", key, shown
                 printed++
                 continue
             }

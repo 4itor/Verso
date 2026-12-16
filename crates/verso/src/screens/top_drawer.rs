@@ -85,6 +85,8 @@ pub enum Tile {
     Orientation,
     Refresh,
     Transfer,
+    /// Connects to calibre as a wireless device.
+    Calibre,
     Settings,
     Sleep,
     Exit,
@@ -161,6 +163,8 @@ pub enum DrawerEvent {
     Refresh,
     /// Open Wi-Fi transfer.
     Transfer,
+    /// Open the Calibre screen.
+    Calibre,
     /// Open Settings.
     Settings,
     /// Put the Kindle to sleep, as the power button does.

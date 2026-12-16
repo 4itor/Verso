@@ -216,6 +216,7 @@ mod tests {
                 "translate_provider": "deepl",
                 "deepl_api_key": "12345678-1234-1234-1234-1234567890ab:fx",
                 "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "other", "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "other": true}},
+                "calibre": {"address": "calibre-host.lan:9090", "password": "calibre}secret", "folder": "/mnt/us/Secret Shelf/Calibre"},
                 "orientation": "portrait",
                 "sleep_show": "pictures"
             }"#,
@@ -379,6 +380,10 @@ mod tests {
                 "sync: shelf}owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
                 "sync: <redacted> at <redacted> key <redacted>",
             ),
+            (
+                "calibre: connecting to calibre-host.lan:9090 with calibre}secret",
+                "calibre: connecting to <redacted> with <redacted>",
+            ),
             // So do catalogue addresses (with a Kavita key), usernames and
             // passwords, at any length: a short address still holds a key,
             // and a short username or password is still a credential. The
@@ -522,6 +527,10 @@ mod tests {
         );
         for login in ["sync.example.lan", "shelf}owner", "0123456789abcdef"] {
             assert!(!text.contains(login), "progress sync login leaked into report:\n{text}");
+        }
+        assert!(text.contains("calibre: {address set, password set, folder set}"), "{text}");
+        for secret in ["calibre-host", "calibre}secret"] {
+            assert!(!text.contains(secret), "calibre setting leaked into report:\n{text}");
         }
         assert!(!text.contains("12345678-1234-1234-1234-1234567890ab"), "DeepL API key leaked into report:\n{text}");
         assert!(!text.contains("99999999-aaaa-bbbb"), "DeepL-Auth-Key header leaked into report:\n{text}");

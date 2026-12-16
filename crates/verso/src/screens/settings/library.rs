@@ -1,5 +1,5 @@
 //! Settings → Library: links to the library folders, text files, Home,
-//! Covers, Progress bars and the KOReader import; the Home, Covers and
+//! Covers, Progress bars, Catalogs, Calibre and the KOReader import; the Home, Covers and
 //! Progress bars pages; and the Library folders screen, the one settings page
 //! that pages, since it's a list rather than settings. Home also has Reset
 //! reading stats, which asks, then resets every book's on a thread.
@@ -133,6 +133,10 @@ impl Page for LibraryPage {
                     .value(PageId::Catalogs.summary(store))
                     .keywords(l10n.keywords("catalog-kw-open"))
                     .opens(PageId::Catalogs),
+                Row::link("calibre", PageId::Calibre.title(l10n))
+                    .value(PageId::Calibre.summary(store))
+                    .keywords(l10n.keywords("library-kw-calibre"))
+                    .opens(PageId::Calibre),
                 Row::link("koreader", l10n.t("library-koreader-import")).keywords(l10n.keywords("library-kw-koreader")),
             ]),
         ]
@@ -146,6 +150,9 @@ impl Page for LibraryPage {
             }
             ("home", RowEvent::Tap) => {
                 return Action::Push(PageId::Home.open(cx.theme, cx.screen, &self.env));
+            }
+            ("calibre", RowEvent::Tap) => {
+                return Action::Push(PageId::Calibre.open(cx.theme, cx.screen, &self.env));
             }
             ("covers", RowEvent::Tap) => {
                 return Action::Push(PageId::Covers.open(cx.theme, cx.screen, &self.env));

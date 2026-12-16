@@ -55,6 +55,9 @@ EXCLUDE_SYNC='ExcludeSyncFolders=(\\.(?!kobo|adobe).+|([^.][^/]*/)+\\..+)'
 HARDWARE_FIFO="${TMP}/nickel-hardware-status"
 # Wi-Fi transfer's marker while it may have port 80 open in the firewall.
 TRANSFER_FIREWALL="${TMP}/verso-transfer-firewall"
+# Calibre's search opens UDP port 8134 with this marker
+# (crates/verso/src/calibre/connection.rs).
+CALIBRE_FIREWALL="${TMP}/verso-calibre-firewall"
 TRANSFER_PORT=80
 
 run_from_tmp "$@"
@@ -288,6 +291,18 @@ close_port() {
     return "${removed}"
 }
 
+# Removes every copy of the rule that lets UDP in to port $1
+# (platform/firewall.rs's set_udp); succeeds when it removed any.
+close_udp_port() {
+    removed=1
+    n=0
+    while [ "${n}" -lt 4 ] && iptables -D INPUT -p udp --dport "$1" -j ACCEPT 2>/dev/null; do
+        n=$((n + 1))
+        removed=0
+    done
+    return "${removed}"
+}
+
 # Settings' SSH server (Dropbear and, watching it, the mDNS responder) lives
 # on after Verso exits, but under Nickel nothing of Verso may keep running,
 # and Wi-Fi comes back up there with the server reachable. Only Verso's own
@@ -397,6 +412,10 @@ restore() {
     if [ -f "${TRANSFER_FIREWALL}" ]; then
         close_port "${TRANSFER_PORT}" && log "closed port ${TRANSFER_PORT}, left open by Wi-Fi transfer"
         rm -f "${TRANSFER_FIREWALL}"
+    fi
+    if [ -f "${CALIBRE_FIREWALL}" ]; then
+        close_udp_port 8134 && log "closed UDP port 8134, left open by calibre"
+        rm -f "${CALIBRE_FIREWALL}"
     fi
     stop_ssh
     if pidof nickel >/dev/null 2>&1; then

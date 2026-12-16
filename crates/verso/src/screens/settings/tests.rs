@@ -425,7 +425,10 @@ fn back_on_pickers_shows_pressed_and_pops_on_lift() {
         ("InterfaceFont", Box::new(interface::InterfaceFontScreen::new(&t, screen, env.clone()))),
         ("SleepPicture", Box::new(sleep::SleepPictureScreen::new(&t, screen, env.clone()))),
         ("CatalogPreset", Box::new(catalogs::CatalogPresetScreen::new(&t, screen, env.clone(), String::new()))),
-        ("CatalogFolder", Box::new(catalogs::CatalogFolderScreen::new(&t, screen, store.clone(), None))),
+        (
+            "CatalogFolder",
+            Box::new(catalogs::CatalogFolderScreen::new(PageId::CatalogFolder, &t, screen, store.clone(), None)),
+        ),
     ];
 
     for (label, picker) in &mut pickers {
