@@ -870,6 +870,10 @@ mod tests {
         }
         assert_eq!(drained.len(), 1);
         assert!(drained[0].is_err());
+        // The writer sends the result before it wakes, so wait for the wake.
+        while wakes.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
         assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), 1);
         // Page 4 recovers -> wakes once more with Ok(()).
         writer.save(presented(4)).unwrap();
