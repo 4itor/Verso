@@ -522,7 +522,7 @@ impl Books {
         // flows one button wider when a catalogue exists. On a narrow
         // screen the title is already as wide as it gets, so there the
         // gaps the icon adds are taken from the wider inter-group gaps and
-        // the battery slot instead (see `layout_catalogs_action`).
+        // the battery slot instead (see `navigation::battery_slot`).
         let mut catalogs_action = IconButton::new(Icon::Library);
         catalogs_action.enabled = has_catalogs;
         if has_catalogs && !narrow {
@@ -544,31 +544,7 @@ impl Books {
         }
         let mut home_action = IconButton::new(Icon::Home);
         home_action.place_at(Point::new(t.margin + t.icon / 2, cy), t);
-        let search_left = search_action.rect().x;
-        // On a narrow screen with the Catalogs icon, the battery slot
-        // gives up the room the icon took from the title, down to its
-        // icon, so the titles keep the width they have without it.
-        let battery_rect = if narrow_catalogs {
-            // The title keeps its width by starting the battery slot
-            // 1.5 mm later; the slot itself (capped by what's left, and
-            // down to its icon) gives that room up, and Exit's tighter
-            // gap above buys some of it back.
-            let title_end = t.margin + t.mm(18.0);
-            let avail = (search_left - title_end - t.mm(0.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail).max(t.icon).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else if narrow {
-            let title_end = t.margin + t.mm(16.5);
-            let avail = (search_left - title_end - t.mm(1.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else {
-            let x = search_left - t.mm(16.2);
-            let w = (search_left - x - t.mm(1.5)).max(0);
-            Rect::new(x, 0, w, t.top_bar)
-        };
+        let battery_rect = navigation::battery_slot(t, narrow, has_catalogs, search_action.rect());
         let title_rect = Rect::new(t.margin, 0, (battery_rect.x - t.margin - t.mm(2.0)).max(0), t.top_bar);
         let mut pager = Pager::new(1);
         pager.jump = true;

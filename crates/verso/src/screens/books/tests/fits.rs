@@ -255,7 +255,14 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
 
         // The top bar: no overlaps, gaps before Wi-Fi and Exit, inside the screen.
         assert!(books.title_rect.right() <= books.battery_rect.x, "{w}x{h}");
-        assert!(books.battery_rect.right() <= books.search_action.rect().x, "{w}x{h}");
+        // The battery slot may run into search's touch target, not its glyph,
+        // and holds "100%" beside a battery glyph.
+        let search_glyph = books.search_action.rect().center().x - t.icon / 2;
+        assert!(books.battery_rect.right() < search_glyph, "{w}x{h}");
+        assert!(
+            crate::ui::widget::battery_slot_icon(&mut text, &t, books.battery_rect.w).is_some(),
+            "{w}x{h}: battery percentage fits"
+        );
         assert!(books.search_action.rect().right() <= books.rescan_action.rect().x, "{w}x{h}");
         assert!(books.rescan_action.rect().right() <= books.catalogs_action.rect().x, "{w}x{h}: rescan|Catalogs");
         // Wide screens keep a real gap before Wi-Fi transfer; on a narrow

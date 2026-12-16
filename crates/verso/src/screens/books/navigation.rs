@@ -90,26 +90,7 @@ impl Books {
             self.rescan_action.place_at(Point::new(refresh_cx, cy), t);
             self.search_action.place_at(Point::new(refresh_cx - t.target, cy), t);
         }
-        let search_left = self.search_action.rect().x;
-        self.battery_rect = if narrow && self.has_catalogs {
-            // As in `with_library`: the title keeps its width, the
-            // battery slot gives the room up.
-            let title_end = t.margin + t.mm(18.0);
-            let avail = (search_left - title_end - t.mm(0.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail).max(t.icon).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else if narrow {
-            let title_end = t.margin + t.mm(16.5);
-            let avail = (search_left - title_end - t.mm(1.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else {
-            let x = search_left - t.mm(16.2);
-            let w = (search_left - x - t.mm(1.5)).max(0);
-            Rect::new(x, 0, w, t.top_bar)
-        };
+        self.battery_rect = battery_slot(t, narrow, self.has_catalogs, self.search_action.rect());
         self.title_rect = Rect::new(t.margin, 0, (self.battery_rect.x - t.margin - t.mm(2.0)).max(0), t.top_bar);
     }
     /// Takes a catalogue added or removed in Settings or the web app while
@@ -536,6 +517,31 @@ impl Books {
     pub(super) fn prune_changes(&mut self) {
         let acknowledged = self.index_revision.min(self.worker_home_revision);
         self.changes.retain(|(r, _)| *r > acknowledged);
+    }
+}
+
+/// The Home and Library top bar's battery slot, between the title and the
+/// search button. On a narrow screen with the Catalogs icon the title keeps
+/// its width by starting the slot 1.5 mm later, and the slot runs on into
+/// the empty part of search's touch target, up to a hair before its glyph,
+/// so the percentage still fits beside a (smaller) battery glyph. The
+/// battery isn't tappable, so sharing that air takes nothing from search.
+pub(super) fn battery_slot(t: &Theme, narrow: bool, has_catalogs: bool, search: Rect) -> Rect {
+    let search_left = search.x;
+    if narrow && has_catalogs {
+        let x = t.margin + t.mm(18.0);
+        let right = search.center().x - t.icon / 2 - t.mm(0.8);
+        Rect::new(x, 0, (right - x).max(0), t.top_bar)
+    } else if narrow {
+        let title_end = t.margin + t.mm(16.5);
+        let avail = (search_left - title_end - t.mm(1.5)).max(0);
+        let slot_w = t.mm(14.5).min(avail);
+        let x = title_end + (avail - slot_w) / 2;
+        Rect::new(x, 0, slot_w, t.top_bar)
+    } else {
+        let x = search_left - t.mm(16.2);
+        let w = (search_left - x - t.mm(1.5)).max(0);
+        Rect::new(x, 0, w, t.top_bar)
     }
 }
 

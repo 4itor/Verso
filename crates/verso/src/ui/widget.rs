@@ -137,9 +137,13 @@ impl<'a> DrawCx<'a> {
 
     /// Dynamic battery icon (proportional fill or charging bolt) + `"82%"`,
     /// left-aligned inside `rect` and clipped to it so it never overflows.
+    /// A slot too narrow for `"100%"` beside the usual glyph gets a smaller
+    /// glyph, chosen by the widest label so its size doesn't change with
+    /// the level.
     pub fn battery_indicator(&mut self, rect: Rect) {
         let Some(battery) = self.battery else { return };
-        self.battery_with_label(rect, battery, &battery_label(battery));
+        let icon = battery_slot_icon(self.text, self.theme, rect.w).unwrap_or(self.theme.mm(BATTERY_ICON_SMALL_MM));
+        self.battery_with_label(rect, battery, &battery_label(battery), icon);
     }
 
     /// The battery indicator ending at `right` in the row `y`..`y + h`, as
@@ -150,17 +154,17 @@ impl<'a> DrawCx<'a> {
         let label = battery_label(battery);
         let w = t.mm(BATTERY_ICON_MM) + t.mm(BATTERY_GAP_MM) + self.text.width(&label, t.small).ceil() as i32 + 2;
         let rect = Rect::new(right - w, y, w, h);
-        self.battery_with_label(rect, battery, &label);
+        self.battery_with_label(rect, battery, &label, t.mm(BATTERY_ICON_MM));
         Some(rect.x)
     }
 
-    fn battery_with_label(&mut self, rect: Rect, battery: crate::platform::Battery, label: &str) {
+    fn battery_with_label(&mut self, rect: Rect, battery: crate::platform::Battery, label: &str, icon: i32) {
         if rect.is_empty() {
             return;
         }
         let t = self.theme;
         let style = t.small.gray(crate::ui::theme::INK);
-        let icon = t.mm(BATTERY_ICON_MM).min(rect.h).min(rect.w);
+        let icon = icon.min(rect.h).min(rect.w);
         let square = Rect::new(rect.x, rect.y + (rect.h - icon) / 2, icon, icon);
         self.battery_icon(square, battery, style.gray);
         let text_x = square.right() + t.mm(BATTERY_GAP_MM);
@@ -176,7 +180,19 @@ impl<'a> DrawCx<'a> {
 
 /// The battery indicator's icon, and the gap between it and its label.
 const BATTERY_ICON_MM: f32 = 5.4;
+/// The icon in a slot too narrow for the usual one and `"100%"`.
+const BATTERY_ICON_SMALL_MM: f32 = 4.2;
 const BATTERY_GAP_MM: f32 = 0.8;
+
+/// The battery glyph for a slot `w` wide, sized so `"100%"` fits beside
+/// it: the usual one, else the smaller one; None when neither leaves room.
+pub fn battery_slot_icon(text: &mut TextRenderer, t: &Theme, w: i32) -> Option<i32> {
+    let widest = text.width("100%", t.small.gray(crate::ui::theme::INK)).ceil() as i32;
+    [BATTERY_ICON_MM, BATTERY_ICON_SMALL_MM]
+        .into_iter()
+        .map(|mm| t.mm(mm))
+        .find(|&icon| icon + t.mm(BATTERY_GAP_MM) + widest <= w)
+}
 
 fn battery_label(battery: crate::platform::Battery) -> String {
     format!("{}%", battery.percent.min(100))
