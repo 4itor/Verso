@@ -2286,7 +2286,6 @@ web-new-name-label = Nom nou
 web-no-folders-here = No hi ha carpetes aquí.
 web-ok = D’acord
 web-provider-google = Traductor de Google
-web-readonly = Només lectura
 web-rename = Canvia el nom
 web-rename-confirm-title = Vols canviar el nom de «{ $name }»?
 web-rename-dialog-title = Canvia el nom de «{ $name }»

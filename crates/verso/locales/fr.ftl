@@ -2342,7 +2342,6 @@ web-new-name-label = Nouveau nom
 web-no-folders-here = Aucun dossier ici.
 web-ok = OK
 web-provider-google = Google Traduction
-web-readonly = Lecture seule
 web-rename = Renommer
 web-rename-confirm-title = Renommer « { $name } » ?
 web-rename-dialog-title = Renommer « { $name } »

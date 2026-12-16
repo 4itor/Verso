@@ -217,11 +217,17 @@ details.group[open] summary::before { content: "▾"; }
 .shortcuts button { font-size: .9rem; padding: .35rem .7rem; }
 .shortcuts button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
 .readonly-note { display: flex; gap: .45rem; align-items: center; color: var(--ink2); font-size: .92rem; margin: 0 0 .5rem; }
-.readonly-note svg, .lock svg { width: 1rem; height: 1rem; stroke: currentColor; fill: none; stroke-width: 1.8; }
-.lock { display: inline-flex; color: var(--ink2); }
+.readonly-note svg { flex: none; width: 1rem; height: 1rem; stroke: currentColor; fill: none; stroke-width: 1.8; }
+/* Every Files row is as tall as one with icon buttons, whatever it shows. */
+#files-list .book-meta { min-height: 2rem; }
+@media (pointer: coarse) {
+  #files-list .book-meta { min-height: 2.75rem; }
+}
+/* A read-only folder keeps its upload controls, greyed out. */
+.drop.off { border-style: solid; border-color: var(--line); color: var(--ink2); }
 .file-name { display: flex; gap: .5rem; align-items: center; min-width: 0; }
 .file-name svg { flex: none; width: 1.1rem; height: 1.1rem; stroke: var(--ink2); fill: none; stroke-width: 1.7; stroke-linejoin: round; }
-.file-name button { border: 0; background: none; padding: 0; text-align: left; font-weight: 500; word-break: break-word; }
+.file-name button { border: 0; background: none; padding: 0; text-align: left; font-weight: 500; word-break: break-word; line-height: inherit; }
 .file-name button:hover { text-decoration: underline; }
 .file-name span { word-break: break-word; }
 .switch { display: inline-flex; gap: .4rem; align-items: center; color: var(--ink2); font-size: .92rem; cursor: pointer; }
@@ -760,6 +766,9 @@ footer a { color: inherit; }
 </template>
 <template id="icon-lock">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+</template>
+<template id="icon-pin">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/><path d="M12 14v7"/></svg>
 </template>
 <template id="icon-download">
   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -3090,6 +3099,15 @@ function iconButton(icon, label, onClick) {
   return b;
 }
 
+// A lock or pin that explains itself: a hover tip, and a notice when tapped,
+// since a phone shows no tip.
+function whyButton(icon, text) {
+  return iconButton(icon, text, () => {
+    const top = $("files-notices").firstElementChild;
+    if (!top || top.firstElementChild.textContent !== text) addFilesNotice(text);
+  });
+}
+
 function renderFiles() {
   const data = filesData;
   const shortcuts = $("files-shortcuts");
@@ -3103,10 +3121,21 @@ function renderFiles() {
     shortcuts.appendChild(b);
   }
   crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path, "push").catch(() => {}));
-  $("files-drop").hidden = !data.writable;
+  // In developer mode only the system's own files stay read-only.
+  const locked = tr(data.developer ? "web-files-locked-system" : "web-files-locked");
+  // A read-only folder greys out its upload controls instead of hiding
+  // them, and says why.
+  const drop = $("files-drop");
+  drop.classList.toggle("off", !data.writable);
+  drop.title = data.writable ? "" : locked;
+  for (const id of ["files-pick", "files-mkdir-toggle"]) $(id).disabled = !data.writable;
+  if (!data.writable) {
+    $("files-mkdir-form").hidden = true;
+    $("files-mkdir-name").value = "";
+  }
   const note = $("files-readonly");
   note.hidden = data.writable;
-  note.replaceChildren(svgIcon("icon-lock"), document.createTextNode(tr("web-folder-readonly")));
+  note.replaceChildren(svgIcon("icon-lock"), document.createTextNode(locked));
   $("files-live").hidden = !(data.live && data.writable);
 
   const entries = data.entries || [];
@@ -3175,11 +3204,9 @@ function renderFiles() {
         () => warnBeforeChange(entry, "move").then((go) => go && moveEntry(entry))));
       meta.appendChild(iconButton("icon-trash", tr("web-delete-label", { name: entry.name }), () => deleteEntry(entry).catch(() => {})));
     } else if (entry.readonly) {
-      const lock = document.createElement("span");
-      lock.className = "lock";
-      lock.title = tr("web-readonly");
-      lock.appendChild(svgIcon("icon-lock"));
-      meta.appendChild(lock);
+      meta.appendChild(whyButton("icon-lock", locked));
+    } else if (entry.protected) {
+      meta.appendChild(whyButton("icon-pin", tr("web-files-protected")));
     }
     li.append(info, meta);
     ul.appendChild(li);
@@ -3508,6 +3535,10 @@ $("files-input").addEventListener("change", () => {
 const filesDrop = $("files-drop");
 filesDrop.addEventListener("dragover", (ev) => {
   ev.preventDefault();
+  if (filesData && !filesData.writable) {
+    ev.dataTransfer.dropEffect = "none";
+    return;
+  }
   filesDrop.classList.add("over");
 });
 filesDrop.addEventListener("dragleave", (ev) => {
@@ -3516,6 +3547,7 @@ filesDrop.addEventListener("dragleave", (ev) => {
 filesDrop.addEventListener("drop", (ev) => {
   ev.preventDefault();
   filesDrop.classList.remove("over");
+  if (filesData && !filesData.writable) return;
   if (ev.dataTransfer && ev.dataTransfer.files.length > 0) queueFilesUpload(ev.dataTransfer.files);
 });
 $("files-hidden").addEventListener("change", () => loadFiles().catch(() => {}));

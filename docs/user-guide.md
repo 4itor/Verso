@@ -1138,7 +1138,10 @@ when you exit to connect over USB, or after 10 minutes without activity.
   *Everything*. You can upload, download, rename, move and delete files.
   System folders are hidden. Verso's own app and live data, and common
   jailbreak tools (KUAL, MRInstaller, usbnet and others), are read-only
-  unless developer mode is on. Deleting a library folder or a KOReader folder
+  unless developer mode is on, and show a lock. Folders that Verso or the
+  Kindle needs in place, such as `documents` and `extensions`, show a pin:
+  you can add files to them, but you can't rename, move or delete them. Tap a
+  lock or a pin to see why. Deleting a library folder or a KOReader folder
   asks you to confirm twice. `settings.json` and `catalogs.json` in
   `/mnt/us/verso/data/` hold your passwords and keys, so they can't be
   downloaded.

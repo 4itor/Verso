@@ -653,8 +653,11 @@ impl Files {
             "dir": target.dir,
             "size": (!target.dir).then_some(target.len),
             "writable": target.movable(self.developer),
-            // Shown with a lock; a pinned folder is neither.
+            // Shown with a lock.
             "readonly": !target.class.writable(self.developer),
+            // Files go in, but it stays where it is (`documents`, a pinned
+            // folder): shown with a pin.
+            "protected": target.class.writable(self.developer) && !target.movable(self.developer),
             "link": target.link,
             "twice": Self::ask_twice(&needs),
             "needs": needs,
@@ -733,6 +736,8 @@ impl Files {
             &json!({
                 "path": join(&folder.rel),
                 "writable": folder.class.writable(self.developer),
+                // Which reason the page gives for a read-only entry.
+                "developer": self.developer,
                 // Developer mode: changes here apply after a restart.
                 "live": folder.class == Class::LiveData,
                 "crumbs": crumbs,

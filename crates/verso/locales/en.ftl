@@ -2311,8 +2311,11 @@ web-files-folders-count =
         [one] { $count } folder
        *[other] { $count } folders
     }
+web-files-locked = Read-only: Verso or the jailbreak needs this as it is. To change it, turn on developer mode: on the { $device }, tap the version line in Settings → Updates & downloads five times.
+web-files-locked-system = Read-only, even in developer mode: the { $device }’s system needs this as it is.
 web-files-live-note = Verso uses changes here after it restarts: tap Done on the { $device }, then Restart. Until then the Books tab is read-only.
 web-restart-first = Restart Verso to apply your edits first: tap Done on the { $device }.
+web-files-protected = You can open this folder and add files to it, but not rename, move or delete it: Verso or the { $device } needs it where it is.
 web-files-show-hidden = Show hidden files
 web-files-shortcut-books = Books
 web-files-shortcut-fonts = Fonts
@@ -2422,7 +2425,6 @@ web-new-name-label = New name
 web-no-folders-here = No folders here.
 web-ok = OK
 web-provider-google = Google Translate
-web-readonly = Read-only
 web-rename = Rename
 web-rename-confirm-title = Rename “{ $name }”?
 web-rename-dialog-title = Rename “{ $name }”
