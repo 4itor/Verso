@@ -230,15 +230,23 @@ fn classify_verso(rel: &[String]) -> Class {
     Class::App
 }
 
-/// Verso's files that hold credentials in plain text: catalogue passwords
-/// (`catalogs.json`), the DeepL key and the sync key (`settings.json`).
-/// Their own APIs never hand them back, so Files doesn't either.
-const SECRETS: [&[&str]; 2] = [&["verso", "data", "catalogs.json"], &["verso", "data", "settings.json"]];
+/// Verso's files in `verso/data` that hold credentials in plain text:
+/// catalogue passwords (`catalogs.json`), the DeepL key and the sync key
+/// (`settings.json`). Their own APIs never hand them back, so Files doesn't
+/// either.
+const SECRETS: [&str; 2] = ["catalogs.json", "settings.json"];
 
-/// Whether `rel` is one of `SECRETS`, compared ignoring ASCII case.
+/// Whether `rel` is one of `SECRETS` or a copy beside it with a suffix
+/// (`.bad` from `store::set_aside`, `.tmp` from `atomic_bytes`), which
+/// hold the same credentials; compared ignoring ASCII case.
 fn is_secret(layout: Layout, rel: &[String]) -> bool {
     let rel = lower(rel);
-    layout.in_verso(&rel).is_some_and(|verso| SECRETS.iter().any(|s| is(verso, s)))
+    layout.in_verso(&rel).is_some_and(|verso| match verso {
+        [dir, data, name] if dir == "verso" && data == "data" => {
+            SECRETS.iter().any(|s| name.strip_prefix(s).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+        }
+        _ => false,
+    })
 }
 
 /// Whether `rel` is, or holds, a path that must stay: Verso's folder, its

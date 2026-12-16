@@ -891,8 +891,16 @@ fn symlinks_are_checked_where_they_lead() {
     // files holding passwords can't be downloaded either way.
     let settings = fs::read(env.root.join("verso/data/settings.json")).unwrap();
     fs::write(env.root.join("verso/data/catalogs.json"), "{}").unwrap();
+    fs::write(env.root.join("verso/data/catalogs.json.bad"), "{}").unwrap();
+    fs::write(env.root.join("verso/data/settings.json.tmp"), "{}").unwrap();
     fs::write(env.root.join("verso/data/home.json"), "{}").unwrap();
-    for path in ["documents/data/settings.json", "verso/data/settings.json", "documents/data/catalogs.json"] {
+    for path in [
+        "documents/data/settings.json",
+        "verso/data/settings.json",
+        "documents/data/catalogs.json",
+        "verso/data/catalogs.json.bad",
+        "verso/data/settings.json.tmp",
+    ] {
         assert_eq!(env.json("GET", &format!("/api/files/download?path={path}"), b"").0, 403, "{path}");
     }
     let (status, _, body) = env.req("GET", "/api/files/download?path=documents/data/home.json", b"");
