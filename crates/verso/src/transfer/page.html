@@ -223,6 +223,14 @@ details.group[open] summary::before { content: "▾"; }
 @media (pointer: coarse) {
   #files-list .book-meta { min-height: 2.75rem; }
 }
+/* A lock or info icon: not a button, it only says why on hover, focus or tap. */
+.why { cursor: help; }
+.why:hover { background: none; border-color: transparent; }
+.why-tip {
+  position: absolute; z-index: 10; width: max-content; max-width: min(20rem, calc(100vw - 2rem));
+  padding: .5rem .7rem; border-radius: .4rem; background: var(--ink); color: #fff;
+  font-size: .85rem; line-height: 1.4; pointer-events: none;
+}
 /* A read-only folder keeps its upload controls, greyed out. */
 .drop.off { border-style: solid; border-color: var(--line); color: var(--ink2); }
 .file-name { display: flex; gap: .5rem; align-items: center; min-width: 0; }
@@ -594,6 +602,7 @@ footer a { color: inherit; }
       </div>
 
       <div id="files-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
+      <div id="files-why" class="why-tip" aria-hidden="true" hidden></div>
     </section>
     <section role="tabpanel" id="settings" aria-labelledby="tab-settings" hidden>
       <h2 class="settings-title" data-i18n="web-settings-translation">Translation</h2>
@@ -767,8 +776,8 @@ footer a { color: inherit; }
 <template id="icon-lock">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
 </template>
-<template id="icon-pin">
-  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/><path d="M12 14v7"/></svg>
+<template id="icon-info">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5v.01"/></svg>
 </template>
 <template id="icon-download">
   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -3099,14 +3108,42 @@ function iconButton(icon, label, onClick) {
   return b;
 }
 
-// A lock or pin that explains itself: a hover tip, and a notice when tapped,
-// since a phone shows no tip.
-function whyButton(icon, text) {
-  return iconButton(icon, text, () => {
-    const top = $("files-notices").firstElementChild;
-    if (!top || top.firstElementChild.textContent !== text) addFilesNotice(text);
-  });
+// A lock or info icon that says why in a tip beside it. The tip is the page's
+// own, not a `title`, since a phone shows none; it sits outside the list,
+// which would clip it.
+function whyIcon(icon, text) {
+  const el = document.createElement("span");
+  el.className = "icon-btn why";
+  el.tabIndex = 0;
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", text);
+  el.appendChild(svgIcon(icon));
+  const show = () => {
+    const tip = $("files-why");
+    tip.textContent = text;
+    tip.hidden = false;
+    const at = el.getBoundingClientRect();
+    const box = tip.getBoundingClientRect();
+    const below = at.bottom + 4 + box.height <= window.innerHeight;
+    tip.style.left = Math.max(8, at.right - box.width) + window.scrollX + "px";
+    tip.style.top = (below ? at.bottom + 4 : at.top - 4 - box.height) + window.scrollY + "px";
+  };
+  for (const event of ["mouseenter", "focus", "click"]) el.addEventListener(event, show);
+  for (const event of ["mouseleave", "blur"]) el.addEventListener(event, hideWhy);
+  return el;
 }
+
+function hideWhy() {
+  $("files-why").hidden = true;
+}
+
+// A tap elsewhere doesn't always take the focus off the icon.
+document.addEventListener("pointerdown", (ev) => {
+  if (!ev.target.closest(".why")) hideWhy();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") hideWhy();
+});
 
 function renderFiles() {
   const data = filesData;
@@ -3147,6 +3184,7 @@ function renderFiles() {
   $("files-count").textContent = parts.join(", ");
 
   const list = $("files-list");
+  hideWhy();
   list.replaceChildren();
   if (entries.length === 0) {
     const p = document.createElement("p");
@@ -3204,9 +3242,9 @@ function renderFiles() {
         () => warnBeforeChange(entry, "move").then((go) => go && moveEntry(entry))));
       meta.appendChild(iconButton("icon-trash", tr("web-delete-label", { name: entry.name }), () => deleteEntry(entry).catch(() => {})));
     } else if (entry.readonly) {
-      meta.appendChild(whyButton("icon-lock", locked));
+      meta.appendChild(whyIcon("icon-lock", locked));
     } else if (entry.protected) {
-      meta.appendChild(whyButton("icon-pin", tr("web-files-protected")));
+      meta.appendChild(whyIcon("icon-info", tr("web-files-protected")));
     }
     li.append(info, meta);
     ul.appendChild(li);

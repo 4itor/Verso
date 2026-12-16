@@ -656,7 +656,7 @@ impl Files {
             // Shown with a lock.
             "readonly": !target.class.writable(self.developer),
             // Files go in, but it stays where it is (`documents`, a pinned
-            // folder): shown with a pin.
+            // folder): shown with an info icon.
             "protected": target.class.writable(self.developer) && !target.movable(self.developer),
             "link": target.link,
             "twice": Self::ask_twice(&needs),
