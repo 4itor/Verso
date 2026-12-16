@@ -239,7 +239,9 @@ only such files is hidden.
 - **Covers** (**Settings → Library → Covers**):
   - **Folder previews**: **Stack** (default, three covers with the book you read
     last in front), **Latest** (the cover of the book you read last under a
-    folder tab), or **Icon** (a folder icon with the number of books).
+    folder tab), or **Icon** (a folder icon with the number of books). A book
+    without a cover shows its title and author on a plain card, as it does on
+    its own.
   - **Stretch covers to fill** (off by default): stretches book covers to fill
     their 2:3 frame without margins, instead of keeping their original aspect
     ratio.

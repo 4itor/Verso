@@ -1,14 +1,12 @@
 //! Folder tiles in Collections show covers of the folder's books.
 //! Each mode draws inside the tile rectangle the
 //! folder icon uses, so names, the pressed outline and the selection tick
-//! keep their places.
+//! keep their places. A book without a cover shows the title card it has
+//! alone in the library (`cover_draw::draw_title_card`).
+use super::cover_draw::draw_title_card;
 use super::*;
 use crate::store::FolderPreview;
-use crate::ui::theme::{INK3, PAPER};
-
-/// A chosen book whose art can't be shown: a plain light-gray card. At
-/// mosaic size a title would be unreadable noise. An exact panel gray.
-const PLACEHOLDER: u8 = 0xdd;
+use crate::ui::theme::PAPER;
 
 /// Where a tile draws its previews.
 #[derive(Debug, PartialEq, Eq)]
@@ -169,6 +167,8 @@ pub(super) fn draw(
     let t = cx.theme;
     let layout = layout(mode, books.len(), r, t)?;
     let outline = cover_outline(t) as f32;
+    // The front card's author ends above the count badge.
+    let badge_top = count_badge_rect(layout.front, 0, t).y;
     for &(i, rect, fit) in &layout.covers {
         if let Some(cover) = cache.load(store, books[i], rect.w, rect.h, fit) {
             cover.blit(cx.canvas, rect);
@@ -178,8 +178,11 @@ pub(super) fn draw(
                 cx.canvas.stroke_rounded_rect(rect, 0.0, outline, INK);
             }
         } else {
-            cx.fill(rect, PLACEHOLDER);
-            cx.canvas.stroke_rounded_rect(rect, 0.0, outline, INK3);
+            // On paper: a stack's front card hides the ones behind it.
+            // Latest frames its cover square below, so no rounded outline.
+            cx.fill(rect, PAPER);
+            let above = (rect == layout.front).then_some(badge_top);
+            draw_title_card(cx, books[i], rect, above, layout.tab.is_none());
         }
     }
     if let Some(tab) = layout.tab {
