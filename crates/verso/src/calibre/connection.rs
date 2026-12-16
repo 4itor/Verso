@@ -43,8 +43,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WIFI_WAIT: Duration = Duration::from_secs(30);
 const SLICE: Duration = Duration::from_millis(250);
-/// How often the `hello` goes out again while searching.
+/// How often the `hello`s go out again while searching.
 const RESEND: Duration = Duration::from_secs(2);
+/// Between two `hello`s of a round. Wi-Fi access points drop the first
+/// packets of a broadcast burst: sent back to back, the one to calibre's
+/// usual port arrived 31% of the time; 100-200 ms apart, about 90%.
+const GAP: Duration = Duration::from_millis(200);
 
 /// One search at a time: a connection stopped while searching may still
 /// hold the port (and its firewall rule) when the next one starts.
@@ -67,8 +71,8 @@ pub struct Platform {
     pub markers: PathBuf,
     /// The local UDP port replies come to; 0 picks any (tests).
     pub discovery_port: u16,
-    /// Where the `hello` goes.
-    pub calibre: Vec<SocketAddr>,
+    /// Where the `hello` goes, worked out when a search starts.
+    pub calibre: Hook<Vec<SocketAddr>>,
     /// How long to search before giving up.
     pub search: Duration,
     /// How long to wait for a network after Wi-Fi is on.
@@ -89,7 +93,10 @@ impl Platform {
             firewall: Box::new(|_| {}),
             markers: crate::platform::storage::paths().temp.clone(),
             discovery_port: DISCOVERY_PORT,
-            calibre: CALIBRE_PORTS.iter().map(|&p| SocketAddr::from((Ipv4Addr::BROADCAST, p))).collect(),
+            calibre: Box::new(|| {
+                let to = broadcast_address();
+                CALIBRE_PORTS.iter().map(|&p| SocketAddr::from((to, p))).collect()
+            }),
             search: Duration::from_secs(10),
             network_wait: crate::transfer::NETWORK_WAIT,
             devices: &DEVICES,
@@ -400,11 +407,11 @@ fn search(platform: &Platform, shared: &Shared, awake: &Mutex<Awake>) -> io::Res
     let _one = SEARCH.lock().unwrap_or_else(|e| e.into_inner());
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, platform.discovery_port))?;
     socket.set_broadcast(true)?;
-    socket.set_read_timeout(Some(SLICE))?;
+    let targets = (platform.calibre)();
     // Crash recovery closes the port only when the marker says it's open.
     write_marker(&platform.markers)?;
     (platform.firewall)(true);
-    let found = listen(platform, &socket, shared, awake);
+    let found = listen(platform, &socket, &targets, shared, awake);
     (platform.firewall)(false);
     remove_marker(&platform.markers);
     found
@@ -413,22 +420,34 @@ fn search(platform: &Platform, shared: &Shared, awake: &Mutex<Awake>) -> io::Res
 fn listen(
     platform: &Platform,
     socket: &UdpSocket,
+    targets: &[SocketAddr],
     shared: &Shared,
     awake: &Mutex<Awake>,
 ) -> io::Result<Option<(String, SocketAddr)>> {
     let started = Instant::now();
-    let mut sent: Option<Instant> = None;
+    // A round sends one `hello` per target, GAP apart, every RESEND.
+    let (mut round, mut next, mut at) = (started, started, 0);
+    let mut warned = false;
     let mut buf = [0u8; 512];
     while started.elapsed() < platform.search && !shared.stopping() {
         awake.lock().unwrap_or_else(|e| e.into_inner()).tick();
-        if sent.is_none_or(|at| at.elapsed() >= RESEND) {
-            sent = Some(Instant::now());
-            for target in &platform.calibre {
-                if let Err(e) = socket.send_to(b"hello", target) {
-                    log::debug!("calibre: hello to port {}: {e}", target.port());
-                }
+        let now = Instant::now();
+        if now >= next && !targets.is_empty() {
+            if at == 0 {
+                round = now;
             }
+            let target = targets[at];
+            if let Err(e) = socket.send_to(b"hello", target)
+                && !std::mem::replace(&mut warned, true)
+            {
+                log::warn!("calibre: hello to port {}: {e}", target.port());
+            }
+            at = (at + 1) % targets.len();
+            next = if at == 0 { round + RESEND } else { now + GAP };
         }
+        // Replies are read between sends; a zero timeout isn't allowed.
+        let wait = next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), SLICE);
+        socket.set_read_timeout(Some(wait))?;
         match socket.recv_from(&mut buf) {
             Ok((len, from)) => {
                 if let Some((host, port)) = parse_reply(&buf[..len]) {
@@ -442,6 +461,22 @@ fn listen(
         }
     }
     Ok(None)
+}
+
+/// Where discovery broadcasts go: Wi-Fi's subnet broadcast, which, unlike
+/// 255.255.255.255, needs no default route (a hotspot without internet has
+/// none, and Linux refuses the send).
+fn broadcast_address() -> Ipv4Addr {
+    #[cfg(any(feature = "kindle", feature = "kobo"))]
+    if let Some(wifi) = verso_mdns::interface_address(crate::platform::wifi::interface()) {
+        return subnet_broadcast(wifi.addr, wifi.netmask);
+    }
+    Ipv4Addr::BROADCAST
+}
+
+#[cfg_attr(not(any(feature = "kindle", feature = "kobo")), allow(dead_code))]
+fn subnet_broadcast(addr: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(addr) | !u32::from(netmask))
 }
 
 /// Calibre's reply to `hello`: `calibre wireless device client (on HOST);`

@@ -43,7 +43,7 @@ fn platform(markers: PathBuf) -> Platform {
         firewall: Box::new(|_| {}),
         markers,
         discovery_port: 0,
-        calibre: Vec::new(),
+        calibre: Box::new(Vec::new),
         search: Duration::from_secs(1),
         network_wait: Duration::from_secs(1),
         devices: Box::leak(Box::new(std::sync::Mutex::new(()))),

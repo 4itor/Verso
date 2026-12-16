@@ -37,7 +37,7 @@ fn platform(markers: &Path, calibre: Vec<SocketAddr>, calls: &Calls) -> Platform
         firewall: Box::new(move |open| firewall.lock().unwrap().push(if open { "open" } else { "close" })),
         markers: markers.to_owned(),
         discovery_port: 0,
-        calibre,
+        calibre: Box::new(move || calibre.clone()),
         search: Duration::from_secs(5),
         network_wait: Duration::from_secs(1),
         devices: Box::leak(Box::new(Mutex::new(()))),
@@ -154,9 +154,20 @@ fn closing_the_screen_disconnects_at_once() {
 fn says_when_calibre_isnt_there_and_tries_again() {
     let markers = tempfile::tempdir().unwrap();
     let calls = Calls::default();
-    let nobody = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    // Two of calibre's ports, with nobody answering, noting when hellos come.
+    let ports = [(); 2].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
+    let targets: Vec<SocketAddr> = ports.iter().map(|p| p.local_addr().unwrap()).collect();
+    let heard: Vec<_> = ports
+        .into_iter()
+        .map(|port| {
+            std::thread::spawn(move || {
+                port.recv(&mut [0; 16]).unwrap();
+                Instant::now()
+            })
+        })
+        .collect();
     let searching = || {
-        let mut searching = platform(markers.path(), vec![nobody], &calls);
+        let mut searching = platform(markers.path(), targets.clone(), &calls);
         searching.search = Duration::from_millis(300);
         searching
     };
@@ -166,6 +177,10 @@ fn says_when_calibre_isnt_there_and_tries_again() {
     wait_for(&connection, |s| s.phase == Phase::NotFound);
     // Nothing is connected: Wi-Fi is let go and sleep no longer put off.
     assert!(!wifi.held());
+    // Spaced, not a burst: access points drop a burst's first packets.
+    let mut heard = heard.into_iter().map(|h| h.join().unwrap());
+    let (a, b) = (heard.next().unwrap(), heard.next().unwrap());
+    assert!(b.duration_since(a) >= GAP - Duration::from_millis(50), "{:?}", b.duration_since(a));
     // Try again is a new connection, which searches again.
     let connection = start(searching(), "");
     wait_for(&connection, |s| s.phase == Phase::NotFound);
@@ -225,6 +240,9 @@ fn reads_calibres_reply_and_typed_addresses() {
     assert_eq!(reply("calibre wireless device client (on my (pc));,9191"), Some(("my (pc)".into(), 9191)));
     assert_eq!(reply("calibre wireless device client (on desk);8080,"), None);
     assert_eq!(reply("hello"), None);
+
+    let broadcast = subnet_broadcast(Ipv4Addr::new(192, 168, 27, 6), Ipv4Addr::new(255, 255, 255, 0));
+    assert_eq!(broadcast, Ipv4Addr::new(192, 168, 27, 255));
 
     assert_eq!(parse_address("192.168.1.5"), Some(("192.168.1.5".into(), DEFAULT_PORT)));
     assert_eq!(parse_address(" desk.lan:9191 "), Some(("desk.lan".into(), 9191)));
