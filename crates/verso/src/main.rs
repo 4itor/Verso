@@ -76,6 +76,10 @@ use ui::gesture::{GestureConfig, GestureDetector};
 
 /// Events handled at most before drawing a frame.
 const MAX_BATCH: usize = 64;
+/// Longer than this between two looks at input, the UI thread logs that it
+/// was busy: it never blocks, so a stall is a bug (or a slow device).
+/// Startup, the sleep screen and `run_pending_work` are allowed to take longer.
+const STALL: Duration = Duration::from_secs(1);
 
 const fn build_abi() -> &'static str {
     if cfg!(target_env = "musl") {
@@ -543,6 +547,8 @@ fn run() -> Result<i32> {
     let mut last_release: Option<Instant> = None;
     let mut watch = frame_watch::FrameWatch::new(platform::SHARED_SCREEN);
     let mut shown_screen = "";
+    // When the loop last came back from waiting for input.
+    let mut input_seen = Instant::now();
 
     'main: loop {
         if let Some(light) = app.light_request()
@@ -631,6 +637,7 @@ fn run() -> Result<i32> {
                 if settings.check_updates {
                     store.updates().check_on_start(&platform.waker(), platform.battery());
                 }
+                input_seen = Instant::now();
             }
         }
         if let Some(line) = watch.take_touch_summary() {
@@ -692,6 +699,7 @@ fn run() -> Result<i32> {
         if app.has_pending_work() {
             // Its "please wait" frame is on screen now; do the slow part.
             app.run_pending_work();
+            input_seen = Instant::now();
             continue;
         }
 
@@ -704,7 +712,13 @@ fn run() -> Result<i32> {
         // drag or burst of taps draws once per batch instead of once per report.
         app.begin_batch();
         for _ in 0..MAX_BATCH {
-            match platform.next_event(timeout)? {
+            let busy = input_seen.elapsed();
+            if busy > STALL {
+                log::warn!("the UI thread was busy {:.1} s without reading input ({shown_screen})", busy.as_secs_f32());
+            }
+            let event = platform.next_event(timeout)?;
+            input_seen = Instant::now();
+            match event {
                 None => break,
                 Some(Event::Background) => app.on_background(),
                 Some(Event::TextInput { input, repeat }) => {
@@ -758,6 +772,7 @@ fn run() -> Result<i32> {
                     app.after_sleep_present();
                     platform.battery_snapshot("sleep");
                     platform.log_sleep_light(app.frontlight);
+                    input_seen = Instant::now();
                 }
                 Some(Event::Wake) => {
                     log::info!("wake");

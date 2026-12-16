@@ -658,6 +658,7 @@ impl Platform for Kobo {
     }
 
     fn prepare_sleep(&mut self) -> Result<()> {
+        self.touch.end_wake_trace("sleep");
         self.sleep_screen = true;
         self.queue.clear();
         Ok(())

@@ -27,7 +27,8 @@ use anyhow::{Context, Result, bail};
 use crate::platform::input_scan::{self, Caps, KEY_BYTES, KEY_F1, KEY_H, KEY_POWER, KeyBits, MSC_RAW, RotationMap};
 use crate::platform::remote::{self, Gate, Kind};
 use crate::platform::touch::{
-    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, BTN_TOUCH, Decoder, MAX_SLOTS, Mapping, Protocol,
+    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, BTN_TOUCH, Decoder, MAX_SLOTS, Mapping,
+    Protocol, WakeTrace,
 };
 use crate::platform::{Event, KeyAction, KeyFrom, Orientation, PageButtons, Unsupported};
 
@@ -98,6 +99,8 @@ pub struct TouchInput {
     device_name: String,
     touches: Decoder,
     buf: Vec<InputEvent>,
+    /// Counts what came in and out after the last wake, until it's logged.
+    wake: Option<WakeTrace>,
 }
 
 impl TouchInput {
@@ -120,6 +123,7 @@ impl TouchInput {
             device_name: name,
             touches: Decoder::new(map, (x.minimum, x.maximum), (y.minimum, y.maximum), protocol),
             buf: vec![InputEvent::default(); 64],
+            wake: None,
         };
         input.reset_contacts();
         Ok(input)
@@ -153,28 +157,49 @@ impl TouchInput {
         self.file.as_raw_fd()
     }
 
-    /// On wake: drops touches made while asleep and resyncs the contacts.
+    /// On wake: drops touches made while asleep, resyncs the contacts and
+    /// starts the wake trace.
     pub fn resync(&mut self) -> Result<()> {
+        self.end_wake_trace("next wake");
         self.read(&mut VecDeque::new())?;
-        self.reset_contacts();
+        let kernel = self.reset_contacts();
+        self.wake = Some(WakeTrace::new(Instant::now(), kernel));
         Ok(())
     }
 
-    fn reset_contacts(&mut self) {
+    /// Logs the wake trace, if one is running.
+    pub fn end_wake_trace(&mut self, why: &str) {
+        if let Some(trace) = self.wake.take() {
+            log::info!("{}", trace.summary(why, &self.touches, Instant::now()));
+        }
+    }
+
+    /// Returns the kernel's contact state, for the wake trace.
+    fn reset_contacts(&mut self) -> String {
+        let mut ids = Vec::new();
         // evdev suppresses unchanged coordinates, even across EVIOCGRAB. Keep
         // the kernel's per-slot positions or the first tap after wake may have
         // one axis at zero. (Without slots evdev keeps and suppresses nothing.)
-        for code in [ABS_MT_POSITION_X, ABS_MT_POSITION_Y] {
+        // The tracking ids are only logged: a contact the kernel still holds.
+        for code in [ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID] {
             let mut values = [0i32; MAX_SLOTS + 1];
             values[0] = code as i32;
             let request = ioc(IOC_READ, 0x0a, size_of_val(&values) as u32); // EVIOCGMTSLOTS
-            if unsafe { libc::ioctl(self.fd(), request as _, values.as_mut_ptr()) } >= 0 {
+            if unsafe { libc::ioctl(self.fd(), request as _, values.as_mut_ptr()) } < 0 {
+                continue;
+            }
+            if code == ABS_MT_TRACKING_ID {
+                let held = values[1..].iter().enumerate().filter(|(_, id)| **id >= 0);
+                ids.extend(held.map(|(i, id)| format!("{i}:{id}")));
+            } else {
                 self.touches.set_positions(code, &values[1..]);
             }
         }
         let slot = abs_info(self.fd(), ABS_MT_SLOT).map_or(0, |info| info.value);
         let held = key_state(self.fd()).is_some_and(|keys| keys.has(BTN_TOUCH));
         self.touches.reset(slot, held);
+        let ids = if ids.is_empty() { "none".into() } else { ids.join(" ") };
+        format!("slot {slot}, BTN_TOUCH {}, ids {ids}", if held { "down" } else { "up" })
     }
 
     /// Reads everything available (without blocking) and queues touch events.
@@ -197,9 +222,19 @@ impl TouchInput {
             let now = Instant::now();
             for i in 0..n / event_size {
                 let ev = self.buf[i];
+                let before = out.len();
+                if let Some(trace) = &mut self.wake {
+                    trace.note(ev.kind, ev.code, ev.value, now);
+                }
                 if self.touches.handle(ev.kind, ev.code, ev.value, now, out) {
                     self.reset_contacts();
                 }
+                if let Some(trace) = &mut self.wake {
+                    out.range(before..).for_each(|e| trace.out(e));
+                }
+            }
+            if self.wake.as_ref().is_some_and(|trace| trace.due(now)) {
+                self.end_wake_trace("2 min");
             }
         }
     }

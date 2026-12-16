@@ -22,7 +22,7 @@
 //! until it lifts.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::geom::Point;
 use crate::platform::{Event, Orientation, Touch, TouchPhase};
@@ -38,7 +38,7 @@ pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
-const ABS_MT_TRACKING_ID: u16 = 0x39;
+pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 pub const MAX_SLOTS: usize = 10;
 
@@ -266,6 +266,22 @@ impl Decoder {
         }
     }
 
+    /// The fingers it holds, for the log: each slot with a finger, one
+    /// reported to the app, or one ignored.
+    pub fn contacts(&self) -> String {
+        let mut parts: Vec<String> = (self.slots.iter().enumerate())
+            .filter(|(_, s)| s.id >= 0 || s.reported_id >= 0 || s.ignored_id >= 0)
+            .map(|(i, s)| format!("slot {i} id {} reported {} ignored {}", s.id, s.reported_id, s.ignored_id))
+            .collect();
+        if self.held {
+            parts.push("held".into());
+        }
+        if self.dropping {
+            parts.push("dropping".into());
+        }
+        if parts.is_empty() { "no contacts".into() } else { parts.join(", ") }
+    }
+
     /// Raw coordinates to a panel pixel (portrait, before the orientation).
     fn to_panel(&self, raw_x: i32, raw_y: i32) -> Point {
         let (mut rx, mut ry, mut xr, mut yr) = (raw_x, raw_y, self.x_range, self.y_range);
@@ -281,6 +297,86 @@ impl Decoder {
             y = self.map.height as i32 - 1 - y;
         }
         Point::new(x, y)
+    }
+}
+
+/// How long after a wake `WakeTrace` counts.
+pub const WAKE_TRACE: Duration = Duration::from_secs(120);
+
+/// What the panel sent after a wake and which touches came out of it, logged
+/// as one line when the trace ends. It tells a panel that sends nothing from
+/// contacts the decoder drops: a PW6 on 0.5.1 saw no touch for up to 70 s
+/// after a long hibernation, until it slept and woke again.
+pub struct WakeTrace {
+    since: Instant,
+    /// The kernel's contact state at the wake (`TouchInput::resync`).
+    kernel: String,
+    events: u32,
+    /// Raw `ABS_MT_TRACKING_ID` values: a contact (>= 0) or a lift.
+    contacts: u32,
+    lifts: u32,
+    first_event: Option<Duration>,
+    downs: u32,
+    ups: u32,
+    /// When the first Down came out, and how many contacts had come in by then.
+    first_down: Option<(Duration, u32)>,
+}
+
+impl WakeTrace {
+    pub fn new(since: Instant, kernel: String) -> Self {
+        Self { since, kernel, events: 0, contacts: 0, lifts: 0, first_event: None, downs: 0, ups: 0, first_down: None }
+    }
+
+    /// A raw event from the panel.
+    pub fn note(&mut self, kind: u16, code: u16, value: i32, now: Instant) {
+        self.events += 1;
+        self.first_event.get_or_insert(now.saturating_duration_since(self.since));
+        if (kind, code) == (EV_ABS, ABS_MT_TRACKING_ID) {
+            if value >= 0 {
+                self.contacts += 1;
+            } else {
+                self.lifts += 1;
+            }
+        }
+    }
+
+    /// An event the decoder queued.
+    pub fn out(&mut self, event: &Event) {
+        let Event::Touch(t) = event else { return };
+        match t.phase {
+            TouchPhase::Down => {
+                self.downs += 1;
+                let at = t.time.saturating_duration_since(self.since);
+                self.first_down.get_or_insert((at, self.contacts));
+            }
+            TouchPhase::Up => self.ups += 1,
+            TouchPhase::Move => {}
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.since + WAKE_TRACE
+    }
+
+    /// The log line: `why` the trace ended, and the decoder's state then.
+    pub fn summary(&self, why: &str, decoder: &Decoder, now: Instant) -> String {
+        let secs = |d: Duration| format!("+{:.1} s", d.as_secs_f32());
+        let first_event = self.first_event.map_or_else(String::new, |d| format!(" from {}", secs(d)));
+        let first_down = match self.first_down {
+            Some((at, contacts)) => format!("first at {} after {contacts} contact(s)", secs(at)),
+            None => "none".into(),
+        };
+        format!(
+            "touch after wake ({why}, {:.1} s): {} events{first_event}, {} contacts, {} lifts; out {} downs ({first_down}), {} ups; kernel at wake: {}; decoder now: {}",
+            now.saturating_duration_since(self.since).as_secs_f32(),
+            self.events,
+            self.contacts,
+            self.lifts,
+            self.downs,
+            self.ups,
+            self.kernel,
+            decoder.contacts(),
+        )
     }
 }
 
@@ -346,6 +442,25 @@ mod tests {
 
     fn down(id: i32, x: i32, y: i32) -> Vec<(u16, u16, i32)> {
         [&[(EV_KEY, BTN_TOUCH, 1)], &finger(id, x, y)[..], &[SYN]].concat()
+    }
+
+    #[test]
+    fn the_wake_trace_counts_contacts_in_and_touches_out() {
+        let mut d = decoder(Protocol::MtB);
+        let since = Instant::now();
+        let mut trace = WakeTrace::new(since, "slot 0, BTN_TOUCH up, ids none".into());
+        let tap = [(EV_ABS, ID, 7), (EV_ABS, X, 10), (EV_ABS, Y, 20), SYN, (EV_ABS, ID, -1), SYN];
+        let mut out = VecDeque::new();
+        for (kind, code, value) in tap {
+            trace.note(kind, code, value, since);
+            let before = out.len();
+            d.handle(kind, code, value, since, &mut out);
+            out.range(before..).for_each(|e| trace.out(e));
+        }
+        assert_eq!(
+            trace.summary("sleep", &d, since + Duration::from_secs(3)),
+            "touch after wake (sleep, 3.0 s): 6 events from +0.0 s, 1 contacts, 1 lifts; out 1 downs (first at +0.0 s after 1 contact(s)), 1 ups; kernel at wake: slot 0, BTN_TOUCH up, ids none; decoder now: no contacts"
+        );
     }
 
     #[test]

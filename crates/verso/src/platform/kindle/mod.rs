@@ -598,6 +598,7 @@ impl Platform for Kindle {
 
     fn prepare_sleep(&mut self) -> Result<()> {
         self.finish_startup()?;
+        self.inputs_mut().touch.end_wake_trace("sleep");
         self.sleeping = true;
         self.wake_light = None;
         self.sync_motion();
