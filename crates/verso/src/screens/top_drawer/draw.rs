@@ -201,6 +201,9 @@ impl TopDrawer {
             (Icon::Sun, cx.l10n.t("drawer-light"), &self.light),
             (Icon::Flame, cx.l10n.t("drawer-warmth"), &self.warmth),
         ];
+        // With the Auto button the numbers start right after the sliders;
+        // without it they end at the margin, like the rest of the drawer.
+        let value_align = if has_auto { HAlign::Left } else { HAlign::Right };
         for (i, (icon, label, slider)) in rows.into_iter().enumerate().take(self.layout.sliders.len()) {
             let Some(slider) = slider else { continue };
             let parts = slider_parts(t, &self.layout.sliders, i, wide, has_auto);
@@ -208,7 +211,7 @@ impl TopDrawer {
             cx.line(&label, t.body, parts.label, HAlign::Left);
             slider.draw(cx);
             let value = format!("{}", slider.value.round() as i32);
-            cx.line(&value, t.small.weight(Weight::SemiBold).gray(INK2), parts.value, HAlign::Right);
+            cx.line(&value, t.small.weight(Weight::SemiBold).gray(INK2), parts.value, value_align);
             if i == 0
                 && let (Some(rect), Some((on, press))) = (self.auto_rect, &self.auto_button)
             {

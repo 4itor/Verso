@@ -446,8 +446,11 @@ fn the_auto_button_shows_only_with_a_sensor_and_a_frontlight_and_fits() {
         }
         assert_eq!(auto.right(), light_row.right(), "{auto:?} at the row's right end");
         assert!(light_row.contains_rect(&auto), "{auto:?} drawn inside the row {light_row:?}");
-        assert!(parts.value.right() <= auto.x, "clear of the value");
-        assert!(parts.slider.right() <= parts.value.x, "clear of the slider");
+        let (before, after) = (parts.value.x - parts.slider.right(), auto.x - parts.value.right());
+        assert!(
+            0 <= before && before < after,
+            "{screen:?}: the value is nearer the slider ({before}) than Auto ({after})"
+        );
         // Stacked, Warmth's slider and value sit under Light's; side by side
         // (wide) they fill their own row, and Light's half grows by the
         // button so the tracks stay equal.

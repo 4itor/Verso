@@ -6,6 +6,14 @@ use super::*;
 /// A row of tiles narrower than this wraps into one more balanced row.
 pub(super) const MIN_ROW_TILE_MM: f32 = 17.0;
 
+/// Between the Light row's value and its Auto button: wider than the gap
+/// before the value, so the number reads as the slider's, not the button's.
+const AUTO_GAP_MM: f32 = 2.4;
+
+fn auto_width(t: &Theme) -> i32 {
+    t.target.max(t.mm(13.0))
+}
+
 impl DrawerLayout {
     /// `sliders`: 0 (no frontlight reading), 1 (light) or 2 (light and
     /// warmth). `tiles`: 1 to `MAX_DRAWER_TILES` (balanced, 4 + 3 say, when
@@ -54,7 +62,7 @@ impl DrawerLayout {
                 // half): the split moves by half the button-plus-gap, not
                 // the whole button, and the halves keep their gap.
                 let gap = t.mm(4.7);
-                let extra = if sensor { t.target.max(t.mm(13.0)) + t.mm(1.0) } else { 0 };
+                let extra = if sensor { auto_width(t) + t.mm(AUTO_GAP_MM) } else { 0 };
                 let light_w = (content_w - gap + extra) / 2;
                 let warmth_w = content_w - gap - light_w;
                 rows.push(Rect::new(status.x, y, light_w, row_h));
@@ -191,11 +199,11 @@ pub(super) fn row_parts_auto(t: &Theme, row: Rect, wide: bool, auto: bool) -> Ro
     let label = Rect::new(icon.right() + gap, row.y, t.mm(if wide { 11.5 } else { 12.4 }), row.h);
     let value_w = t.mm(if wide { 4.7 } else { 5.2 });
     let auto = auto.then(|| {
-        let w = t.target.max(t.mm(13.0));
+        let w = auto_width(t);
         Rect::new(row.right() - w, row.y, w, row.h)
     });
     // The value sits left of the button where there is one.
-    let value_right = auto.map_or(row.right(), |a| a.x - gap);
+    let value_right = auto.map_or(row.right(), |a| a.x - t.mm(AUTO_GAP_MM));
     let value = Rect::new(value_right - value_w, row.y, value_w, row.h);
     let x = label.right() + gap;
     let h = t.mm(6.0);
