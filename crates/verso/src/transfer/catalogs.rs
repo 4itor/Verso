@@ -6,9 +6,12 @@
 //!
 //! A password is write-only, as on the sync tab: responses carry only
 //! `has_password`, and a `PUT` without a password keeps the saved one (an
-//! empty string is refused, as entering one on the Kindle is). The address
-//! must parse as one on the Kindle (scheme, no spaces); an empty address
-//! saves a catalogue at no address, as Settings does while one is drafted.
+//! empty string is refused, as entering one on the Kindle is). As on the
+//! sync tab, a new address for a catalogue with a saved password needs the
+//! password again, or anyone who reaches the page could send it to their own
+//! server. The address must parse as one on the Kindle (scheme, no spaces);
+//! an empty address saves a catalogue at no address, as Settings does while
+//! one is drafted.
 
 use std::sync::Arc;
 
@@ -48,8 +51,10 @@ impl Catalogs {
     /// address is parsed as the Kindle parses one; the preset must be one
     /// of the offered keys (an unknown one is 400, never silently *Other*).
     /// A field given replaces the saved one; a field left out — the
-    /// password above all — keeps it. An empty name, address or username
-    /// clears that field, as the Kindle's editors allow while drafting.
+    /// password above all — keeps it, except that a new address for a
+    /// catalogue with a saved password is 400 without the password. An empty
+    /// name, address or username clears that field, as the Kindle's editors
+    /// allow while drafting.
     pub fn update(&self, body: &mut Body<'_>) -> Response {
         if self.store.live_data_edited() {
             return Response::json(
@@ -114,6 +119,7 @@ impl Catalogs {
         }
 
         let mut unknown = false;
+        let mut needs_password = false;
         let result = self.store.update_catalogs(|catalogs| {
             let existing = update.id.as_deref().and_then(|id| catalogs.iter().position(|c| c.id == id));
             if update.id.is_some() && existing.is_none() {
@@ -121,6 +127,18 @@ impl Catalogs {
                 // leave the list untouched — it rewrites the same bytes —
                 // and answer 404 below.
                 unknown = true;
+                return;
+            }
+            // A different server must not receive the saved password. The
+            // closure can't stop the write either, so this too leaves the
+            // list untouched and answers below.
+            if let (Some(index), Some(url)) = (existing, &url)
+                && password.is_none()
+                && !url.is_empty()
+                && *url != catalogs[index].url
+                && !catalogs[index].password.is_empty()
+            {
+                needs_password = true;
                 return;
             }
             let catalog = match existing {
@@ -148,6 +166,9 @@ impl Catalogs {
         });
         if unknown {
             return err(404, &l10n.t("catalog-web-not-found"));
+        }
+        if needs_password {
+            return err(400, &l10n.t("sync-web-address-needs-password"));
         }
         if let Err(e) = result {
             // The store refuses without naming a field: the limits were
@@ -400,6 +421,18 @@ pub(super) mod tests {
         assert_eq!(body["catalogs"][0]["has_password"], true);
         assert_eq!(env.store.catalogs()[0].password, "hunter2");
         assert_eq!(env.store.catalogs()[0].name, "Work");
+
+        // A new address needs the password again, so the saved one can't be
+        // sent to another server; with it, the address changes.
+        let before = env.store.catalogs();
+        let moved = json!({ "id": id, "url": "http://attacker.lan/opds" });
+        assert_eq!(env.put("/api/catalogs", moved).0, 400);
+        assert_eq!(env.store.catalogs(), before);
+        let moved = json!({ "id": id, "url": "http://192.168.1.51/opds", "password": "hunter3" });
+        assert_eq!(env.put("/api/catalogs", moved).0, 200);
+        assert_eq!(env.store.catalogs()[0].password, "hunter3");
+        let same = json!({ "id": id, "url": "http://192.168.1.51/opds", "name": "Work" });
+        assert_eq!(env.put("/api/catalogs", same).0, 200, "an unchanged address needs no password");
 
         // A broken body changes nothing — not even the counter.
         let saves = env.store.catalog_saves();
