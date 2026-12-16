@@ -1,0 +1,20 @@
+Verso 0.6.2 is a small update with a change to auto brightness and a few
+things testers asked for.
+
+## New
+- Folders and series now show title cards for books without covers, instead
+  of a bare folder icon or a blank gray card.
+- About this Kindle now shows the Kindle's IP address.
+- The Auto brightness button in the Top Drawer now shows a check mark when
+  it's on.
+- Problem reports now include up to 10,000 lines of the log, so they reach
+  much further back.
+- The Wi-Fi transfer page now says why a file or folder is locked or
+  protected, and greys out the upload controls in read-only folders.
+
+## Fixed
+- Auto brightness did nothing on some Kindles. It now uses the Kindle's own
+  automatic brightness to set the light.
+- The Light and Warmth numbers in the Top Drawer now sit next to their
+  sliders, so the Light number no longer looks like part of the Auto button.
+- The catalog rows in the Wi-Fi transfer page's Settings are now lined up.
