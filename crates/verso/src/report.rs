@@ -486,7 +486,7 @@ mod tests {
         let s1 = text.find("== 1. Verso version and settings ==").expect("section 1");
         let s2 = text.find("== 2. Update state ==").expect("section 2");
         let s3 = text.find("== 3. Crash reports ==").expect("section 3");
-        let s4 = text.find("== 4. Logs (up to 1000 lines, book names redacted) ==").expect("section 4");
+        let s4 = text.find("== 4. Logs (up to 10000 lines, book names redacted) ==").expect("section 4");
         let s5 = text.find("== 5. Hardware diagnostics ==").expect("section 5");
         assert!(sessions < s1 && s1 < s2 && s2 < s3 && s3 < s4 && s4 < s5, "sections out of order");
 

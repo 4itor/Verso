@@ -1699,7 +1699,7 @@ To save a problem report, use **Settings → Help → Create problem report**, o
 unexpectedly, it saves a `crash-*.txt` there too, keeping the newest five.
 
 A report includes a summary of recent sessions, the version, the update state,
-settings that don't identify you, up to 1,000 lines of log and hardware
+settings that don't identify you, up to 10,000 lines of log and hardware
 diagnostics. Book paths, library folders, API keys and the device's name are
 left out or replaced with `<book N>` or `<redacted>`. Local network (LAN) IP
 addresses are kept. Dictionary names, the names of connected remotes, and
