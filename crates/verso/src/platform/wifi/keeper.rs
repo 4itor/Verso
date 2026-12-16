@@ -44,8 +44,11 @@ use crate::platform::{NetError, Waker};
 /// How long Wi-Fi stays on after the last hold is dropped, so a second
 /// lookup doesn't wait for a reconnect.
 pub const GRACE: Duration = Duration::from_secs(90);
-/// How often the link is read while something waits for a connection.
-const LINK_POLL: Duration = Duration::from_millis(500);
+/// How often the link is read while something waits for a connection. Short,
+/// so a lookup notices the address soon after it comes. A reading stays in
+/// process (the address, and on a Kobo `operstate`); a Kindle asks `wifid`
+/// at most every `ENABLE_EVERY` (mod.rs).
+const LINK_POLL: Duration = Duration::from_millis(100);
 /// How often Wi-Fi is read again after a reading failed, while a switch
 /// waits on knowing it.
 const READ_RETRY: Duration = Duration::from_secs(5);

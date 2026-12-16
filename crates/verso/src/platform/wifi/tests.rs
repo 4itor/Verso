@@ -427,9 +427,9 @@ fn wifid_enable_is_read_at_most_every_ten_seconds_until_forgotten() {
         };
         link_with(&cache, now, read, || false).unwrap()
     };
-    // The keeper polls a connecting link every 500 ms for 25 s.
-    for poll in 0..50 {
-        assert_eq!(link(t + Duration::from_millis(500) * poll), Link::Connecting);
+    // The keeper polls a connecting link every 100 ms for 25 s.
+    for poll in 0..250 {
+        assert_eq!(link(t + Duration::from_millis(100) * poll), Link::Connecting);
     }
     assert_eq!(reads.load(Ordering::Relaxed), 3, "at 0, 10 and 20 s");
     // `set_wifi` and a wake forget it: the next reading asks again.
