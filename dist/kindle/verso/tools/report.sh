@@ -394,7 +394,11 @@ stored_secrets() {
             if (login != "") {
                 readest = object_at(login, "\"readest\"[ \t\r\n]*:[ \t\r\n]*[{]")
                 if (readest != "") {
-                    value_at(readest, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                    # "Readest" is the name of an account without one (sync.rs,
+                    # READEST_FALLBACK_USERNAME): not a secret, and a word the
+                    # log uses for the preset.
+                    if (readest !~ /"username"[ \t\r\n]*:[ \t\r\n]*"Readest"/)
+                        value_at(readest, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                     value_at(readest, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                     value_at(readest, "\"key_id\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
                 }

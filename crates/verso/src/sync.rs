@@ -505,13 +505,14 @@ impl Config {
         self.on && self.send == Direction::Automatic
     }
     /// The server, account and book naming, without the directions and
-    /// options. Readest uses its own username and key.
+    /// options. Readest uses its own username and key, and no address: the
+    /// web app can edit the shared one, which mustn't lift Readest's 401 stop.
     pub fn login(&self) -> Login {
-        let (username, key) = match self.preset {
-            Preset::Readest => (self.readest.username.clone(), self.readest.key.clone()),
-            _ => (self.username.clone(), self.key.clone()),
+        let (address, username, key) = match self.preset {
+            Preset::Readest => (String::new(), self.readest.username.clone(), self.readest.key.clone()),
+            _ => (self.address.clone(), self.username.clone(), self.key.clone()),
         };
-        Login { preset: self.preset, address: self.address.clone(), username, key, matching: self.matching }
+        Login { preset: self.preset, address, username, key, matching: self.matching }
     }
     /// The address (a built-in server has its own) and login are all set, so
     /// a request can be tried.
@@ -585,7 +586,7 @@ impl Login {
     /// The login for the log, which never holds the address or username:
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,
-    /// which also changes with the password. The hashes are salted with
+    /// which also changes with the password (not with Readest's key). The hashes are salted with
     /// this device's id (`salt`, itself never logged), so a shared log
     /// can't be searched offline for a guessed password or username. Two
     /// log lines with the same label talked to the same account. A typed

@@ -631,7 +631,13 @@ mod tests {
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
-        fs::write(data.join("settings.json"), r#"{"library_folders":["/mnt/us/documents"]}"#).unwrap();
+        // Readest's fallback account name is no secret: the log names the
+        // preset with it.
+        fs::write(
+            data.join("settings.json"),
+            r#"{"library_folders":["/mnt/us/documents"],"progress_sync":{"readest":{"username":"Readest","key":"0f0f0f0f","key_id":"1e1e1e1e"}}}"#,
+        )
+        .unwrap();
         fs::write(
             data.join("catalogs.json"),
             r#"{"version":1,"catalogs":[{"id":"tiny","name":"Tiny","url":"http://t/opds","username":"us","password":"a","preset":""}]}"#,
@@ -654,6 +660,7 @@ mod tests {
             // A JSON fragment: structured values blank whole.
             r#"{"username":"us","password":"a"}"#,
             "auth us for /mnt/us/documents/Plain.epub pw a",
+            "Readest 0f0f0f0f 1e1e1e1e",
         ]
         .join("\n");
         fs::write(app.join("verso.log"), format!("{log}\n")).unwrap();
@@ -684,6 +691,10 @@ mod tests {
             "structural values blank whole:\n{text}"
         );
         assert!(text.contains("pw <redacted> end"), "{text}");
+        assert!(
+            text.contains("Re<redacted>dest <redacted> <redacted>"),
+            "only the password \"a\" blanks in it:\n{text}"
+        );
         assert!(!text.contains("user us pw a"), "prose credentials scrubbed:\n{text}");
         // A bare folder keeps its shape ("/mnt/.../documents"), only its
         // "us" blanked in place.

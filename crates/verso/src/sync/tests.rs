@@ -453,7 +453,7 @@ fn readest_fingerprint_follows_the_account_not_the_key() {
             ..Config::default()
         }
     };
-    assert_eq!(moved.login().fingerprint(), account.fingerprint());
+    assert_eq!(moved.login(), account, "nor of its 401 stop");
     // Without an account label the fallback name is not enough to tell
     // accounts apart, so the key is hashed.
     let fallback = login(READEST_FALLBACK_USERNAME, "key-a", Matching::Contents);
