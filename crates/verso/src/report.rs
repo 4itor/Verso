@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -105,11 +107,42 @@ fn report_script(storage_root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 /// Settings → Help or the Top Drawer), so the UI thread never waits on it.
 pub struct Building(Receiver<Result<String>>);
 
+/// True while a report waits for the main loop to log what the platform has
+/// only counted so far (`Platform::before_report`), so the report has it.
+static LOG_ASKED: Mutex<bool> = Mutex::new(false);
+static LOGGED: Condvar = Condvar::new();
+/// How long a report waits for that; the main loop answers within a frame.
+const LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// True from a report's start until `platform_logged`: the main loop
+/// should call `Platform::before_report`, then `platform_logged`.
+pub fn log_requested() -> bool {
+    LOG_ASKED.lock().is_ok_and(|asked| *asked)
+}
+
+/// The platform's lines are in the log: the waiting report can read it.
+pub fn platform_logged() {
+    if let Ok(mut asked) = LOG_ASKED.lock() {
+        *asked = false;
+        LOGGED.notify_all();
+    }
+}
+
+fn wait_for_platform_log() {
+    if let Ok(asked) = LOG_ASKED.lock() {
+        let _ = LOGGED.wait_timeout_while(asked, LOG_WAIT, |asked| *asked);
+    }
+}
+
 impl Building {
     /// Starts `create_report`; `waker` is woken when it ends.
     pub fn start(data: PathBuf, waker: Waker) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(mut asked) = LOG_ASKED.lock() {
+            *asked = true;
+        }
         let spawned = std::thread::Builder::new().name("verso-report".into()).spawn(move || {
+            wait_for_platform_log();
             let _ = tx.send(create_report(&data));
             waker.wake();
         });

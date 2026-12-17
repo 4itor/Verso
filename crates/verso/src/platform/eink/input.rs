@@ -174,6 +174,14 @@ impl TouchInput {
         }
     }
 
+    /// Logs the wake trace so far and keeps it running: a problem report is
+    /// about to read the log.
+    pub fn log_wake_trace(&self) {
+        if let Some(trace) = &self.wake {
+            log::info!("{}", trace.summary("report", &self.touches, Instant::now()));
+        }
+    }
+
     /// Returns the kernel's contact state, for the wake trace.
     fn reset_contacts(&mut self) -> String {
         let mut ids = Vec::new();
@@ -224,7 +232,8 @@ impl TouchInput {
                 let ev = self.buf[i];
                 let before = out.len();
                 if let Some(trace) = &mut self.wake {
-                    trace.note(ev.kind, ev.code, ev.value, now);
+                    let stamp = Duration::new(ev.sec as u64, ev.usec as u32 * 1000);
+                    trace.note(ev.kind, ev.code, ev.value, now, stamp);
                 }
                 if self.touches.handle(ev.kind, ev.code, ev.value, now, out) {
                     self.reset_contacts();

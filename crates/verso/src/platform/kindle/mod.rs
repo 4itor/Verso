@@ -654,6 +654,12 @@ impl Platform for Kindle {
         Ok(())
     }
 
+    fn before_report(&mut self) {
+        if let Some(inputs) = &self.inputs {
+            inputs.touch.log_wake_trace();
+        }
+    }
+
     fn resume(&mut self) -> Result<()> {
         self.finish_startup()?;
         // Touches, button and remote presses made while asleep are dropped.

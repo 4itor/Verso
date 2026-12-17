@@ -673,6 +673,10 @@ fn run() -> Result<i32> {
         if app.take_sleep_request() {
             platform.request_sleep();
         }
+        if report::log_requested() {
+            platform.before_report();
+            report::platform_logged();
+        }
         if quit || app.wants_exit() {
             if app.on_quit() {
                 log::info!("exit requested");

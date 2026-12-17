@@ -587,6 +587,9 @@ pub trait Platform {
     fn request_sleep(&mut self) {
         log::info!("sleep isn't simulated here");
     }
+    /// A problem report is about to read the log: write what is only
+    /// counted so far (the touch trace after a wake).
+    fn before_report(&mut self) {}
     /// Simulator shortcuts run only after the focused screen declines entry.
     fn unhandled_text_input(&mut self, _input: &TextInput, _repeat: bool) {}
     fn frontlight(&mut self) -> Option<Frontlight> {
