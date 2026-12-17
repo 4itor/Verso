@@ -71,7 +71,7 @@ impl Reader {
             Some(offer::page_by_progress(percent, self.pages).0)
         });
         match page {
-            Some(page) if Some(page) != here => {
+            Some(page) if here.is_none_or(|here| crate::sync::elsewhere(Some(&remote), page, here)) => {
                 log::info!("server position waiting in the pill: p. {} of {}", page + 1, self.pages);
                 let jump = found.and(remote.position.clone());
                 self.sync.pill = Some(Pill { remote, page, generation: request.generation, jump, over: None });

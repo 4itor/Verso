@@ -14,6 +14,8 @@ use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use zip::ZipArchive;
 
+pub mod offsets;
+
 pub const XML_LIMIT: u64 = 2 * 1024 * 1024;
 /// The most elements one package or cover XML may have.
 const XML_NODES: usize = 20_000;

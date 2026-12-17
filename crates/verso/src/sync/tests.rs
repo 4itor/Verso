@@ -258,35 +258,43 @@ fn offer_follows_koreaders_rules() {
         Some(p)
     }
     let cases = [
-        ("new, elsewhere", remote(100, "PHONE", at("/a"), Some(0.5)), None, 0, Some(9), Show),
+        ("new, elsewhere", remote(100, "PHONE", at("/a"), Some(0.5)), None, 0, 3, Some(9), Show),
         // 1. Somewhere to go, from another device.
-        ("ours", remote(100, "KINDLE", at("/a"), None), None, 0, Some(9), Nothing),
-        ("empty", remote(100, "PHONE", None, None), None, 0, Some(9), Nothing),
+        ("ours", remote(100, "KINDLE", at("/a"), None), None, 0, 3, Some(9), Nothing),
+        ("empty", remote(100, "PHONE", None, None), None, 0, 3, Some(9), Nothing),
         // 2. Newer than what was offered and what was pushed.
-        ("offered before", remote(100, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 0, Some(9), Nothing),
-        ("older than our push", remote(100, "PHONE", at("/a"), None), None, 100, Some(9), Nothing),
-        ("newer than both", remote(101, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 100, Some(9), Show),
+        ("offered before", remote(100, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 0, 3, Some(9), Nothing),
+        ("older than our push", remote(100, "PHONE", at("/a"), None), None, 100, 3, Some(9), Nothing),
+        ("newer than both", remote(101, "PHONE", at("/a"), None), Some(seen(100, at("/z"))), 100, 3, Some(9), Show),
         // 3. Moved since it was offered; a percentage alone can't say.
-        ("same position", remote(200, "PHONE", at("/a"), None), Some(seen(100, at("/a"))), 0, Some(9), Nothing),
+        ("same position", remote(200, "PHONE", at("/a"), None), Some(seen(100, at("/a"))), 0, 3, Some(9), Nothing),
         (
             "returned after our push",
             remote(200, "PHONE", at("/a"), None),
             Some(seen(100, at("/a"))),
             150,
+            3,
             Some(9),
             Show,
         ),
-        ("percentage only", remote(200, "PHONE", None, Some(0.6)), Some(seen(100, None)), 0, Some(9), Show),
+        ("percentage only", remote(200, "PHONE", None, Some(0.6)), Some(seen(100, None)), 0, 3, Some(9), Show),
         // 4. On another page, else recorded without asking.
-        ("same page", remote(100, "PHONE", at("/a"), None), None, 0, Some(3), Record),
-        ("not in the book", remote(100, "PHONE", at("/a"), None), None, 0, None, Record),
-        ("ours, same page", remote(100, "KINDLE", at("/a"), None), None, 0, Some(3), Nothing),
+        ("same page", remote(100, "PHONE", at("/a"), None), None, 0, 3, Some(3), Record),
+        ("not in the book", remote(100, "PHONE", at("/a"), None), None, 0, 3, None, Record),
+        ("ours, same page", remote(100, "KINDLE", at("/a"), None), None, 0, 3, Some(3), Nothing),
+        // Readest's page a little behind is recorded; further behind, ahead
+        // and other devices keep the page rule.
+        ("Readest 3 behind", remote(100, "readest", at("/a"), None), None, 0, 3, Some(0), Record),
+        ("Readest further behind", remote(100, "readest", at("/a"), None), None, 0, 4, Some(0), Show),
+        ("Readest ahead", remote(100, "readest", at("/a"), None), None, 0, 3, Some(4), Show),
+        ("another device 3 behind", remote(100, "PHONE", at("/a"), None), None, 0, 3, Some(0), Show),
         // Seen under another key (a renamed file, the other matching): not this record.
         (
             "seen under another name",
             named(remote(100, "PHONE", at("/a"), None), "x"),
             Some(named_seen(200, "y")),
             0,
+            3,
             Some(9),
             Show,
         ),
@@ -295,6 +303,7 @@ fn offer_follows_koreaders_rules() {
             named(remote(100, "PHONE", at("/a"), None), "x"),
             Some(named_seen(200, "x")),
             0,
+            3,
             Some(9),
             Nothing,
         ),
@@ -304,6 +313,7 @@ fn offer_follows_koreaders_rules() {
             remote(100, "PHONE", at("/a"), None).read_under(Matching::Filename, &Key("x".into()), "B"),
             Some(named_seen(200, "x")),
             0,
+            3,
             Some(9),
             Show,
         ),
@@ -312,6 +322,7 @@ fn offer_follows_koreaders_rules() {
             named(remote(100, "PHONE", at("/a"), None), "x"),
             Some(Seen { login: None, ..named_seen(200, "x") }),
             0,
+            3,
             Some(9),
             Nothing,
         ),
@@ -320,12 +331,13 @@ fn offer_follows_koreaders_rules() {
             named(remote(100, "PHONE", at("/a"), None), "x"),
             Some(seen(200, None)),
             0,
+            3,
             Some(9),
             Show,
         ),
     ];
-    for (name, remote, seen, pushed, page, want) in cases {
-        assert_eq!(offer(&remote, "KINDLE", seen.as_ref(), pushed, 3, page), want, "{name}");
+    for (name, remote, seen, pushed, here, page, want) in cases {
+        assert_eq!(offer(&remote, "KINDLE", seen.as_ref(), pushed, here, page), want, "{name}");
     }
 }
 

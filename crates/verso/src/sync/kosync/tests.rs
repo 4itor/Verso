@@ -240,11 +240,14 @@ fn clipping() -> Item {
     Item::Upsert {
         id: "verso-0123456789abcdef".into(),
         spine: 2,
+        start: String::new(),
         text: "A quote".into(),
         note: None,
         color: "yellow".into(),
         chapter: "Chapter".into(),
         created_at: 1_700_000_000,
+        start_offset: None,
+        end_offset: None,
     }
 }
 

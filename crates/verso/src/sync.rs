@@ -221,11 +221,38 @@ pub trait Server: Send + Sync {
 pub enum Offer {
     /// Ours, old, or already dealt with.
     Nothing,
-    /// New, but on the page shown or not in the book: recorded as seen
-    /// without asking.
+    /// New, but on the page shown (or Readest just behind it) or not in the
+    /// book: recorded as seen without asking.
     Record,
     /// New and elsewhere: the card or the pill offers it.
     Show,
+}
+
+/// How many pages behind the page shown a Readest record may be and still be
+/// recorded as seen without asking. Readest saves the top of its own, larger
+/// page as soon as a book opens there, so a book opened in Readest and then
+/// read on in Verso comes back from Readest a little behind the page Verso
+/// shows; offering it would say "Readest: p. 10, behind this page" though
+/// nobody moved. Further behind, or ahead by any amount, is still offered.
+const READEST_BEHIND: usize = 3;
+
+/// Whether a remote position on `page` is elsewhere than `here`, the page
+/// shown, and so should be offered rather than recorded silently. `remote`
+/// is the server record, or None for a KOReader sidecar, which keeps the
+/// plain page rule. A Readest record at most [`READEST_BEHIND`] pages behind
+/// `here` counts as on the same page.
+pub fn elsewhere(remote: Option<&Remote>, page: usize, here: usize) -> bool {
+    if page == here {
+        return false;
+    }
+    if let Some(remote) = remote
+        && remote.device_id == "readest"
+        && page < here
+        && here - page <= READEST_BEHIND
+    {
+        return false;
+    }
+    true
 }
 
 /// Decides an offer, as KOReader's check does. `ours` is this device's id,
@@ -238,7 +265,7 @@ pub fn offer(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64, here
     }
     // 4. On another page.
     match page {
-        Some(page) if page != here => Offer::Show,
+        Some(page) if elsewhere(Some(remote), page, here) => Offer::Show,
         _ => Offer::Record,
     }
 }

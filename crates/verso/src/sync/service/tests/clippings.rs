@@ -22,11 +22,14 @@ pub(super) struct FakeClippings {
     /// How long reading one book's records takes.
     slow: Mutex<Duration>,
     reads: Mutex<usize>,
+    /// Every batch sent, as the items were.
+    sent: Mutex<Vec<Vec<Item>>>,
 }
 impl Fake {
     pub(super) fn take_clippings(&self, key: &Key, items: &[Item]) -> Result<usize, SyncError> {
         let removed = items.iter().filter(|item| matches!(item, Item::Removal { .. })).count();
         lock(&self.requests).push(format!("CLIP {} +{} -{removed}", key.0, items.len() - removed));
+        lock(&self.highlights.sent).push(items.to_vec());
         let on_batch = lock(&self.highlights.on_batch).clone();
         if let Some(on_batch) = on_batch {
             on_batch();
@@ -389,6 +392,35 @@ fn a_refused_book_waits_for_a_change_or_sync_now() {
     t.flush(Trigger::Close);
     assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP a.epub +1 -1"]);
     assert!(t.due().is_empty());
+}
+
+/// Readest gets the chapter's code-point offsets with a new highlight; the
+/// file then gone, the same highlight isn't sent again because the digest
+/// doesn't include those offsets.
+#[test]
+fn a_readest_send_carries_offsets_and_a_missing_file_does_not_resend_it() -> anyhow::Result<()> {
+    let t = sending_readest();
+    let opf = r#"<package><manifest><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch"/></spine></package>"#;
+    let chapter = r#"<html><body><p>Intro</p><p>A quote</p></body></html>"#;
+    crate::library::epub::tests::fixture(&t.data.join("a.epub"), opf, &[("OPS/ch.xhtml", chapter.as_bytes())])?;
+    lock(&t.fake.highlights.records)
+        .insert("ann-a".into(), Some(vec![record("/body/DocFragment[1]/body/p[2]/text().0")]));
+    t.annotated("a");
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+    let sent = lock(&t.fake.highlights.sent).last().cloned().expect("a batch was sent");
+    let item = sent.iter().find(|item| matches!(item, Item::Upsert { .. })).expect("an upsert");
+    let json = serde_json::to_value(item)?;
+    assert_eq!(
+        (json["start_offset"].clone(), json["end_offset"].clone()),
+        (serde_json::json!(5), serde_json::json!(12))
+    );
+    std::fs::remove_file(t.data.join("a.epub"))?;
+    t.annotated("a");
+    t.flush(Trigger::Close);
+    assert!(t.new_requests().is_empty(), "the missing file isn't a changed highlight");
+    assert!(t.due().is_empty());
+    Ok(())
 }
 
 #[test]

@@ -457,9 +457,24 @@ impl Worker {
             }
         };
         self.highlights.unread.remove(id);
+        let readest = config.preset == Preset::Readest;
         let state = &mut self.highlights.state;
-        let items = build_items(&records, state.removed.get(id), config.preset == Preset::Readest);
-        let diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
+        let items = build_items(&records, state.removed.get(id), readest);
+        let mut diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
+        if readest && !diff.upserts.is_empty() {
+            let targets: Vec<usize> = diff
+                .upserts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| item.offset_request().map(|_| index))
+                .collect();
+            let requests: Vec<(&str, &str)> =
+                targets.iter().filter_map(|&index| diff.upserts[index].offset_request()).collect();
+            let offsets = crate::library::epub::offsets::offsets(&book.path, &requests);
+            for (index, offset) in targets.into_iter().zip(offsets) {
+                diff.upserts[index].set_offsets(offset);
+            }
+        }
         let (changed, removed) = (diff.upserts.len(), diff.removals.len());
         if changed + removed > 0 {
             state.record_sending(id, &key, &book.annotation_id, &diff);

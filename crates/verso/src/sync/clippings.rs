@@ -11,6 +11,10 @@
 //! the id is fresh. Only highlights with a quotation are built; bookmarks
 //! and empty quotations are skipped, and two records giving the same id
 //! (a KOReader re-import of a changed entry) keep the later one.
+//!
+//! Readest also wants code-point offsets in the chapter's body; they are
+//! attached to a new or changed upsert when the book file can resolve them,
+//! and stay out of the digest so a missing file doesn't make it look changed.
 use super::Key;
 use crate::annotations::{Annotation, Kind, digest as sha256_hex};
 use crate::opds::feed::cap_bytes;
@@ -44,6 +48,10 @@ pub enum Item {
         id: String,
         /// The start XPointer's `DocFragment[N]` as `N - 1`, clamped at 0.
         spine: u32,
+        /// The annotation's start XPointer, off the wire: Readest's offsets
+        /// resolve it from the EPUB.
+        #[serde(skip)]
+        start: String,
         text: String,
         /// Always sent (null when there is none): an omitted note would
         /// keep the server's.
@@ -54,6 +62,12 @@ pub enum Item {
         /// `created` as Unix seconds; 0 is read by the server as "now". The
         /// server refuses the whole batch when it doesn't fit 32 bits.
         created_at: u64,
+        /// Readest's code-point offsets in the section's body, when the book
+        /// file resolved them; only Readest sends these.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_offset: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end_offset: Option<u32>,
     },
     Removal {
         id: String,
@@ -68,6 +82,21 @@ impl Item {
     pub fn id(&self) -> &str {
         match self {
             Self::Upsert { id, .. } | Self::Removal { id, .. } => id,
+        }
+    }
+    /// The start XPointer and sent text of an upsert, for Readest's offsets.
+    pub fn offset_request(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Upsert { start, text, .. } => Some((start, text)),
+            Self::Removal { .. } => None,
+        }
+    }
+    /// Sets an upsert's Readest offsets, or leaves both out with `None`.
+    pub fn set_offsets(&mut self, offsets: Option<(u32, u32)>) {
+        if let Self::Upsert { start_offset, end_offset, .. } = self {
+            let (start, end) = offsets.map_or((None, None), |(start, end)| (Some(start), Some(end)));
+            *start_offset = start;
+            *end_offset = end;
         }
     }
 }
@@ -99,6 +128,7 @@ fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, reade
     Some(Item::Upsert {
         id: clipping_id(&annotation.created, &annotation.range.start.0, removed),
         spine: spine_of(&annotation.range.start.0),
+        start: annotation.range.start.0.clone(),
         text: cap_bytes(&annotation.quotation, if readest { READEST_TEXT_BYTES } else { TEXT_BYTES }).to_owned(),
         note: (annotation.note.as_deref()).filter(|_| !readest).map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
         color: if readest { "yellow".into() } else { annotation.color.name().to_lowercase() },
@@ -107,6 +137,8 @@ fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, reade
             .or_else(|| crate::clock::parse_local(&annotation.created))
             .filter(|&at| at <= u64::from(u32::MAX))
             .unwrap_or(0),
+        start_offset: None,
+        end_offset: None,
     })
 }
 
@@ -155,10 +187,37 @@ fn short_hash(bytes: &[u8]) -> String {
     sha256_hex(bytes).chars().take(16).collect()
 }
 
+/// The fields of an upsert the digest covers: its wire JSON without the
+/// offsets (which depend on the book file and mustn't make it look changed
+/// when the file is unavailable), in the same order as `Item::Upsert`.
+#[derive(Serialize)]
+struct DigestUpsert<'a> {
+    id: &'a str,
+    spine: u32,
+    text: &'a str,
+    note: &'a Option<String>,
+    color: &'a str,
+    chapter: &'a str,
+    created_at: u64,
+}
+
 /// The digest stored in [`Sent`] for an item: the first 16 hex of the
-/// SHA-256 of its JSON.
+/// SHA-256 of its JSON, without the offsets. Items of other presets have no
+/// offsets, so their digests stay byte-identical.
 fn digest(item: &Item) -> String {
-    short_hash(&serde_json::to_vec(item).unwrap_or_default())
+    let bytes = match item {
+        Item::Upsert { id, spine, text, note, color, chapter, created_at, .. } => serde_json::to_vec(&DigestUpsert {
+            id: id.as_str(),
+            spine: *spine,
+            text: text.as_str(),
+            note,
+            color: color.as_str(),
+            chapter: chapter.as_str(),
+            created_at: *created_at,
+        }),
+        Item::Removal { .. } => serde_json::to_vec(item),
+    };
+    short_hash(&bytes.unwrap_or_default())
 }
 
 /// What a book's send still owes the server.

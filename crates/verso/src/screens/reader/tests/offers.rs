@@ -196,6 +196,21 @@ fn positions_without_a_card_are_recorded() {
         assert_eq!(sync_seen(&mut r), Some(crate::sync::Seen::of(&phone)), "{name}");
         remove_store(name);
     }
+    // The pill records a Readest position at most 3 pages behind the page
+    // shown, and still offers one further behind.
+    for (name, found_page, offered) in [("pill-readest-near", 1, false), ("pill-readest-far", 0, true)] {
+        let (mut r, commands) = opened_reader(name, &theme, false);
+        r.shown = Some(test_page(1, 4));
+        let mut readest = remote(Some("/r"), 0.2);
+        readest.device_id = "readest".into();
+        readest.device = "Readest".into();
+        test_cx(&theme, |cx| r.offer_server(readest.clone(), 0, cx));
+        let (request, _) = locate_sent(&commands).expect("the pill's page is looked up");
+        test_cx(&theme, |cx| r.receive(Reply::Located { request, found: Some((found_page, 2000)) }, cx));
+        assert_eq!(r.sync.pill.is_some(), offered, "{name}");
+        assert_eq!(sync_seen(&mut r), (!offered).then(|| crate::sync::Seen::of(&readest)), "{name}");
+        remove_store(name);
+    }
     // Exactly where Verso opened: recorded without asking the book thread.
     let (mut r, commands) = koreader_reader("koreader-record", &theme);
     test_cx(&theme, |cx| {
