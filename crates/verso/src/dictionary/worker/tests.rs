@@ -74,7 +74,11 @@ impl Fixture {
         }
     }
     fn lookup(&self, query: &str) -> Reply {
-        let id = self.worker.lookup(query.into(), false);
+        self.complete(self.worker.lookup(query.into(), false))
+    }
+    /// The finished reply to lookup `id`. A slow search (CI) publishes
+    /// progress replies first, with nothing selected yet.
+    fn complete(&self, id: u64) -> Reply {
         loop {
             let reply = self.reply(id).0;
             if reply.complete {

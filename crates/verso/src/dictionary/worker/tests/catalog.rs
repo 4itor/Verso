@@ -122,7 +122,7 @@ fn source_problems_are_warnings_next_to_working_lookups() {
 
     // An invalid configuration is a warning; the native folder still works.
     fs::write(f.join("dictionary-folders.json"), b"{broken").unwrap();
-    let reply = f.reply(f.worker.lookup("word".into(), true)).0;
+    let reply = f.complete(f.worker.lookup("word".into(), true));
     assert!(matches!(reply.state, Some(State::Definition { .. })));
     assert_eq!(reply.sources.len(), 2, "Verso's folder and Downloads");
     assert!(english(&reply.warnings[0]).contains("only Verso's folder"), "{:?}", reply.warnings);
@@ -149,7 +149,10 @@ fn invalidation_cancels_in_flight_work_and_drops_removed_sources() {
     let stale = f.worker.lookup("word".into(), true);
     f.store.save_dictionary_folders(&[]).unwrap();
     let id = f.worker.lookup("word".into(), false);
-    let (reply, earlier) = f.reply(id);
+    let (mut reply, earlier) = f.reply(id);
+    while !reply.complete {
+        reply = f.reply(id).0;
+    }
     assert!(earlier.iter().all(|&e| e == stale));
     assert_eq!(reply.state, Some(State::NoResult), "removed source no longer answers");
     assert_eq!(names(&reply), ["Native"]);
@@ -333,7 +336,7 @@ fn misses_and_failures_are_skipped_and_diagnostics_remain_separate() {
         assert!(reply.matches.is_empty());
         assert!(reply.dictionaries[0].error.is_some());
         fs::write(f.join("dictionaries/b.idx"), b"broken").unwrap();
-        let reply = f.reply(f.worker.lookup(query.into(), true)).0;
+        let reply = f.complete(f.worker.lookup(query.into(), true));
         assert_eq!(reply.state, Some(State::NoResult));
         assert!(reply.dictionaries.iter().all(|d| d.error.is_some()));
     }
@@ -388,7 +391,7 @@ fn unreadable_definition_keeps_its_index_hit_and_management_diagnostic() {
     assert_eq!(reply.matches.len(), 1, "counts do not require readable definitions");
     assert!(reply.dictionaries[0].error.is_some());
     install(&f.join("dictionaries/b.ifo"), "B", "thunder");
-    let reply = f.reply(f.worker.lookup("thunders".into(), true)).0;
+    let reply = f.complete(f.worker.lookup("thunders".into(), true));
     assert_eq!(reply.selected.as_deref(), Some("b.ifo"));
     assert_eq!(reply.matches.len(), 2);
     assert!(matches!(reply.state, Some(State::Definition { .. })));
