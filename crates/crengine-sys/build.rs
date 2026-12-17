@@ -655,6 +655,17 @@ const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
         "    lUInt32 hash = getHash( (lUInt64)triplet.Char\n                        + (((lUInt64)triplet.prevChar)<<16)\n                        + (((lUInt64)triplet.nextChar)<<32) );\n    return hash;",
         "    // Verso: the original sum lost prevChar (and most of nextChar) in the\n    // low bits that pick a bucket, so triplets chained by (Char, nextChar).\n    lUInt64 h = (lUInt64)triplet.Char | ((lUInt64)triplet.prevChar << 21)\n              | ((lUInt64)triplet.nextChar << 42);\n    h ^= h >> 33;\n    h *= 0xff51afd7ed558ccdULL;\n    h ^= h >> 33;\n    h *= 0xc4ceb9fe1a85ec53ULL;\n    h ^= h >> 33;\n    return (lUInt32)h;",
     ),
+    // The same cache made Japanese and Chinese books slow to lay out when the
+    // reading font has none of their characters (#100): each distinct triplet
+    // shaped for nothing, then loaded the fallback font's glyph again, and
+    // such prose has a huge number of distinct triplets. Find a missing
+    // character's width once, whatever its neighbours; the widths, and so the
+    // layout, don't change.
+    (
+        "crengine/src/lvfntman.cpp",
+        "        if (!posInfo)\n            return false;\n        int segLen = 0;\n        int cluster;\n        hb_buffer_clear_contents(_hb_buffer);\n        if ( triplet.prevChar != 0 ) {",
+        "        if (!posInfo)\n            return false;\n        // Verso: a character this font lacks. HarfBuzz can't place it, so it\n        // always ended in getGlyphInfo() below, whatever its neighbours are.\n        // Keep that answer once per character. The high bit (no character has\n        // it) keeps the key apart from real triplets; def_char is part of it\n        // because it decides the width when the fallback fonts lack it too.\n        if ( FT_Get_Char_Index( _face, triplet.Char ) == 0 ) {\n            struct LVCharTriplet alone;\n            alone.prevChar = 0x80000000 | def_char;\n            alone.Char = triplet.Char;\n            alone.nextChar = 0;\n            if ( _width_cache2.get(alone, *posInfo) )\n                return true;\n            glyph_info_t glyph;\n            if ( !getGlyphInfo(triplet.Char, &glyph, def_char) )\n                return false;\n            posInfo->offset = 0;\n            posInfo->width = glyph.width;\n            _width_cache2.set(alone, *posInfo);\n            return true;\n        }\n        int segLen = 0;\n        int cluster;\n        hb_buffer_clear_contents(_hb_buffer);\n        if ( triplet.prevChar != 0 ) {",
+    ),
     // Verso registers fonts from a list of their faces written on an earlier
     // start, so it doesn't open every font file each time (93 took 0.4–1.3 s
     // on the Kindle). Registering only some fonts instead would change
