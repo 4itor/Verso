@@ -223,7 +223,7 @@ fn link_with(
 
 /// How long a reading of `wifid enable` is kept. Reading it forks
 /// `lipc-get-prop` (about 29 ms of CPU on the PW6), and the keeper reads the
-/// link every 100 ms while it waits for a network; the address it reads in
+/// link up to every 100 ms while it waits for a network; the address it reads in
 /// process each time. Switches go through `set_wifi`, which forgets the value,
 /// as does a wake.
 const ENABLE_EVERY: Duration = Duration::from_secs(10);
