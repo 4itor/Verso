@@ -741,11 +741,12 @@ fn readest_rebuild_keeps_the_code_while_leaving_or_switching_cancels() {
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "sleep cancels");
 
-    // Opening another page / an overlay covers this one.
+    // The Top Drawer (to light the QR code), a notice or a prompt over the
+    // page doesn't.
     start(&t);
     page.set_covered(true);
     t.service.wait_idle();
-    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "covering the page cancels");
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "covering the page keeps the sign-in");
 
     // Choosing another preset cancels too.
     start(&t);

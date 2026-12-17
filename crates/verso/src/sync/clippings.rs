@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 /// The most bytes of an item's `text`. Below the hosted server's 4096:
 /// older self-hosted builds enforce 2048, and one too-long item fails its
 /// whole batch.
-pub const TEXT_BYTES: usize = 2048;
+const TEXT_BYTES: usize = 2048;
 /// The most bytes of an item's `text` for Readest, whose limit is 4096.
-pub const READEST_TEXT_BYTES: usize = 4096;
+const READEST_TEXT_BYTES: usize = 4096;
 /// The most bytes of an item's `note`.
 const NOTE_BYTES: usize = 4096;
 /// The most UTF-16 units of an item's `chapter`: Readest cuts it there, and
@@ -74,12 +74,13 @@ impl Item {
 
 /// The items for a book's annotations, in order, deduplicated by id with
 /// the later record winning. Ids in `removed` (deleted on the server) are
-/// never reused.
-pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>, text_bytes: usize) -> Vec<Item> {
+/// never reused. `readest`: Readest takes longer text and drops notes and
+/// colours, so those stay here and changing them sends nothing.
+pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>, readest: bool) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for annotation in annotations {
-        let Some(item) = build_item(annotation, removed, text_bytes) else { continue };
+        let Some(item) = build_item(annotation, removed, readest) else { continue };
         match positions.get(item.id()) {
             Some(&index) => items[index] = item,
             None => {
@@ -91,16 +92,16 @@ pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>
     items
 }
 
-fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, text_bytes: usize) -> Option<Item> {
+fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, readest: bool) -> Option<Item> {
     if annotation.kind != Kind::Highlight || annotation.quotation.is_empty() {
         return None;
     }
     Some(Item::Upsert {
         id: clipping_id(&annotation.created, &annotation.range.start.0, removed),
         spine: spine_of(&annotation.range.start.0),
-        text: cap_bytes(&annotation.quotation, text_bytes).to_owned(),
-        note: annotation.note.as_deref().map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
-        color: annotation.color.name().to_lowercase(),
+        text: cap_bytes(&annotation.quotation, if readest { READEST_TEXT_BYTES } else { TEXT_BYTES }).to_owned(),
+        note: (annotation.note.as_deref()).filter(|_| !readest).map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
+        color: if readest { "yellow".into() } else { annotation.color.name().to_lowercase() },
         chapter: cap_utf16(&annotation.chapter, CHAPTER_UNITS),
         created_at: crate::clock::parse_utc(&annotation.created)
             .or_else(|| crate::clock::parse_local(&annotation.created))

@@ -669,12 +669,6 @@ impl Page for SyncServerPage {
         Ok(())
     }
 
-    fn set_covered(&mut self, covered: bool) {
-        if covered {
-            self.cancel_sign_in();
-        }
-    }
-
     /// Takes the answer to the test sent, and no one else's. Highlights go
     /// after that answer, so their note can change later.
     fn on_background(&mut self, cx: &mut EventCx) {

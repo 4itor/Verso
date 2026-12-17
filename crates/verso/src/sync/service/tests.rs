@@ -1667,6 +1667,38 @@ fn readest_reads_back_when_the_old_record_is_at_or_after_the_put_answer() {
     }
 }
 
+/// Readest can link our copy to its own after our first push and keep its
+/// position while answering the current time: the record then holds another
+/// position than ours under an older time, and is offered, not overwritten.
+#[test]
+fn a_position_readest_kept_after_an_accepted_push_is_offered_and_stops_the_next_send() {
+    let t = setup(Some(Direction::Automatic));
+    t.use_readest();
+    t.push("/body/p[1]");
+    t.push("/body/p[2]");
+    assert_eq!(t.state().pushed.get("a"), Some(&2000));
+    let theirs = Remote {
+        position: Some(Position("/body/p[9]".into())),
+        device: "Readest".into(),
+        device_id: "readest".into(),
+        timestamp: 1500,
+        ..Default::default()
+    };
+    lock(&t.fake.records).insert("a.epub".into(), theirs);
+
+    t.pull(Trigger::Open);
+    let replies = t.service.take_replies();
+    let [Reply::Pulled { remote: Some(remote), pushed, .. }] = &replies[..] else {
+        panic!("one pull reply");
+    };
+    assert!(crate::sync::fresh(remote, "KINDLE", None, *pushed), "the open offers it");
+
+    let before = t.fake.requests().len();
+    t.push("/body/p[3]");
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub"], "not written over");
+    assert!(t.state().refused.contains_key("a"));
+}
+
 /// Switching logins and back keeps Readest's `pushed`, so our own older
 /// record isn't offered and a pending push isn't refused.
 #[test]

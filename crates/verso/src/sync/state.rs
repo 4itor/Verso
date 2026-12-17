@@ -14,7 +14,7 @@
 //! rebuilt, so a missing or broken file loads empty (a broken one set aside
 //! as `.bad`) with a new device id; load it once and keep it. One that can't
 //! be read isn't replaced: the worker reads it again before each job.
-use super::{Details, Key, Local, Matching, Remote};
+use super::{Details, Key, Local, Matching, Position, Remote};
 use crate::library::Stamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +39,10 @@ pub struct State {
     keys: BTreeMap<String, CachedKey>,
     /// The server's timestamp of our last push, by book id.
     pub pushed: BTreeMap<String, u64>,
+    /// Under Readest, the position of that push (see [`Self::pushed_for`]).
+    /// Cleared with the login, not parked: without it, `pushed` decides.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent: BTreeMap<String, Position>,
     /// Positions not sent yet, by book id: the newest only.
     pub pending: BTreeMap<String, Local>,
     /// The [`Details`] of books in `pending`, by book id, as they were when
@@ -121,6 +125,16 @@ impl State {
     pub fn cached_path(&self, id: &str) -> Option<&Path> {
         self.keys.get(id).and_then(|c| c.path.as_deref())
     }
+    /// The timestamp up to which `remote` counts as ours or older. Zero when
+    /// it holds another position than the one we sent: Readest answers a
+    /// push with the current time even when it kept its own older record (a
+    /// copy linked after our first push), which would pass for ours.
+    pub fn pushed_for(&self, id: &str, remote: Option<&Remote>) -> u64 {
+        match (self.sent.get(id), remote.and_then(|r| r.position.as_ref())) {
+            (Some(sent), Some(theirs)) if sent != theirs => 0,
+            _ => self.pushed.get(id).copied().unwrap_or(0),
+        }
+    }
     /// Remembers the record that stopped a send of book `id`, unless a newer
     /// one is remembered or it is over [`MAX_REFUSED_BYTES`], dropping the
     /// oldest past [`MAX_REFUSED`].
@@ -168,6 +182,7 @@ impl State {
             self.pushed = pushed;
         }
         changed |= !self.refused.is_empty() || self.backfilled;
+        self.sent.clear();
         self.refused.clear();
         self.backfilled = false;
         changed
@@ -198,6 +213,7 @@ impl State {
             Some(cached) if *cached == fresh => return Ok((key, false)),
             Some(cached) if cached.key != key || cached.matching != matching => {
                 self.pushed.remove(id);
+                self.sent.remove(id);
                 self.refused.remove(id);
                 for parked in &mut self.parked_pushed {
                     parked.pushed.remove(id);

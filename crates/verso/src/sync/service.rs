@@ -1576,11 +1576,11 @@ impl Worker {
     ) -> Result<SendOutcome, SyncError> {
         let Some(local) = self.state.pending.get(id).cloned() else { return Ok(SendOutcome::Done) };
         let device_id = self.state.device_id.clone();
-        let pushed = self.state.pushed.get(id).copied().unwrap_or(0);
         self.in_time()?;
         let fingerprint = config.login().fingerprint();
         let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &fingerprint));
         self.answered = true;
+        let pushed = self.state.pushed_for(id, remote.as_ref());
         let pre_timestamp = remote.as_ref().map(|r| r.timestamp);
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
@@ -1639,6 +1639,9 @@ impl Worker {
                                 // is ours only up to this timestamp.
                                 let at = kept.filter(|_| readest).map_or(timestamp, |r| timestamp.max(r.timestamp));
                                 self.state.pushed.insert(id.to_owned(), at);
+                                if readest {
+                                    self.state.sent.insert(id.to_owned(), local.position.clone());
+                                }
                                 self.state.refused.remove(id);
                                 SendOutcome::Done
                             }
@@ -1681,7 +1684,7 @@ impl Worker {
             self.state.refused.remove(&book.id);
             self.save();
         }
-        let pushed = self.state.pushed.get(&book.id).copied().unwrap_or(0);
+        let pushed = self.state.pushed_for(&book.id, remote.as_ref());
         let ours = self.state.device_id.clone();
         self.reply(Reply::Pulled { generation, id: book.id.clone(), remote, pushed, ours });
         Ok(true)
@@ -1700,7 +1703,7 @@ impl Worker {
             self.save();
             return;
         }
-        let pushed = self.state.pushed.get(&book.id).copied().unwrap_or(0);
+        let pushed = self.state.pushed_for(&book.id, Some(&remote));
         let ours = self.state.device_id.clone();
         let stored = (self.hooks.seen)(&book.id);
         if !(fresh(&remote, &ours, book.seen.as_ref(), pushed) && fresh(&remote, &ours, stored.as_ref(), pushed)) {

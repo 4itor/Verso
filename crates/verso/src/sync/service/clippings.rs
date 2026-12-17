@@ -34,7 +34,7 @@
 use super::{Config, Key, Preset, SyncError, Worker, lock, loggable};
 use crate::annotations::{self, Annotation};
 use crate::platform::wifi::Hold;
-use crate::sync::clippings::{ClippingsState, Item, READEST_TEXT_BYTES, TEXT_BYTES, batches, build_items, diff};
+use crate::sync::clippings::{ClippingsState, Item, batches, build_items, diff};
 use crate::sync::syncable;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -458,8 +458,7 @@ impl Worker {
         };
         self.highlights.unread.remove(id);
         let state = &mut self.highlights.state;
-        let text_bytes = if config.preset == Preset::Readest { READEST_TEXT_BYTES } else { TEXT_BYTES };
-        let items = build_items(&records, state.removed.get(id), text_bytes);
+        let items = build_items(&records, state.removed.get(id), config.preset == Preset::Readest);
         let diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
         let (changed, removed) = (diff.upserts.len(), diff.removals.len());
         if changed + removed > 0 {
