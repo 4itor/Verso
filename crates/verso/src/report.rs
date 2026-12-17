@@ -215,7 +215,7 @@ mod tests {
                 "hostname": "my-private-kindle",
                 "translate_provider": "deepl",
                 "deepl_api_key": "12345678-1234-1234-1234-1234567890ab:fx",
-                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "other", "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "other": true}},
+                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "readest", "readest": {"username": "readest-account@example.com", "key": "fedcba9876543210fedcba9876543210", "key_id": "abcdef01-2345-6789-abcd-ef0123456789"}, "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "readest": true, "other": true}},
                 "calibre": {"address": "calibre-host.lan:9090", "password": "calibre}secret", "folder": "/mnt/us/Secret Shelf/Calibre"},
                 "orientation": "portrait",
                 "sleep_show": "pictures"
@@ -375,10 +375,14 @@ mod tests {
                 "Authorization: DeepL-Auth-Key <redacted>",
             ),
             ("debug key 12345678-1234-1234-1234-1234567890ab:fx leaked", "debug key <redacted> leaked"),
-            // So does the progress sync login.
+            // So does the progress sync login, shared and Readest.
             (
                 "sync: shelf}owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
                 "sync: <redacted> at <redacted> key <redacted>",
+            ),
+            (
+                "sync: readest-account@example.com key fedcba9876543210fedcba9876543210 id abcdef01-2345-6789-abcd-ef0123456789",
+                "sync: <redacted> key <redacted> id <redacted>",
             ),
             (
                 "calibre: connecting to calibre-host.lan:9090 with calibre}secret",
@@ -521,11 +525,18 @@ mod tests {
         assert!(text.contains("deepl_api_key: <redacted>"));
         assert!(
             text.contains(
-                r#"progress_sync: {"on": true, "check": "manual", "send": "automatic", "send_every": 15, "wifi": "battery_10", "preset": "other", "matching": "filename", "send_details": true} (address, username and key redacted)"#
+                r#"progress_sync: {"on": true, "check": "manual", "send": "automatic", "send_every": 15, "wifi": "battery_10", "preset": "readest", "matching": "filename", "send_details": true} (address, username and key redacted)"#
             ),
             "{text}"
         );
-        for login in ["sync.example.lan", "shelf}owner", "0123456789abcdef"] {
+        for login in [
+            "sync.example.lan",
+            "shelf}owner",
+            "0123456789abcdef",
+            "readest-account@example.com",
+            "fedcba9876543210",
+            "abcdef01-2345-6789-abcd-ef0123456789",
+        ] {
             assert!(!text.contains(login), "progress sync login leaked into report:\n{text}");
         }
         assert!(text.contains("calibre: {address set, password set, folder set}"), "{text}");

@@ -179,7 +179,8 @@ library_roots() {
 # a book path is still recognised as a path, only its spelling loses the
 # credential characters.
 #
-# The progress-sync login keeps its length floor of 4 (see below).
+# The progress-sync logins (shared and Readest) keep their length floor
+# of 4 (see below).
 #
 # One awk program reads whichever of the two files exists, the contents
 # kept apart by FILENAME (the paths pass through the environment; they
@@ -350,6 +351,26 @@ stored_secrets() {
         }
         return substr(rest, 1, i)
     }
+    # s with the first object after pattern removed, which includes its
+    # matching brace; braces inside strings are skipped. Unterminated, s.
+    function without_object(s, pattern,    start, rest, n, i, c, depth, in_s, esc) {
+        if (!match(s, pattern)) return s
+        start = RSTART
+        rest = substr(s, RSTART + RLENGTH)
+        depth = 1; in_s = 0; esc = 0
+        n = length(rest)
+        for (i = 1; i <= n; i++) {
+            c = substr(rest, i, 1)
+            if (in_s) {
+                if (esc) esc = 0
+                else if (c == "\\") esc = 1
+                else if (c == "\"") in_s = 0
+            } else if (c == "\"") in_s = 1
+            else if (c == "{") depth++
+            else if (c == "}") { depth--; if (depth == 0) break }
+        }
+        return substr(s, 1, start - 1) substr(rest, i + 1)
+    }
     {
         if (FILENAME == catalogs_path) catalogs = catalogs "\n" $0
         else if (FILENAME == settings_path) settings = settings "\n" $0
@@ -366,12 +387,21 @@ stored_secrets() {
             # The progress sync login. Values shorter than 4 characters are
             # left: they would blank out common words in every log line. The
             # address or username may hold a brace, so the object is scanned,
-            # not matched.
+            # not matched. The separate Readest login is the nested object
+            # and gets its own fields, leaving the shared ones scanned from
+            # the rest whatever their order.
             login = object_at(settings, "\"progress_sync\"[ \t\r\n]*:[ \t\r\n]*[{]")
             if (login != "") {
-                value_at(login, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
-                value_at(login, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
-                value_at(login, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                readest = object_at(login, "\"readest\"[ \t\r\n]*:[ \t\r\n]*[{]")
+                if (readest != "") {
+                    value_at(readest, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                    value_at(readest, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                    value_at(readest, "\"key_id\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                }
+                shared = without_object(login, "\"readest\"[ \t\r\n]*:[ \t\r\n]*[{]")
+                value_at(shared, "\"address\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                value_at(shared, "\"username\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
+                value_at(shared, "\"key\"[ \t\r\n]*:[ \t\r\n]*\"", 4)
             }
             # The calibre address and password, by the same rule. The
             # password may hold a brace, so the object is scanned, not
@@ -447,6 +477,7 @@ redact_stream() {
         secret_key["url"] = 1
         secret_key["address"] = 1
         secret_key["key"] = 1
+        secret_key["key_id"] = 1
         secret_key["deepl_api_key"] = 1
     }
     # Runs when the header end mark arrives: roots longest-first (nested
@@ -962,7 +993,7 @@ settings_summary() {
                 continue
             }
             if (key == "progress_sync") {
-                # The switches and preset only: never the address, username or key.
+                # The switches and preset only: never the address, username or keys.
                 shown = ""
                 sync_n = split("on check send send_every wifi preset matching send_details", sync_names, " ")
                 for (sync_f = 1; sync_f <= sync_n; sync_f++) {
@@ -971,7 +1002,7 @@ settings_summary() {
                     }
                 }
                 # Newer settings keep a switch per preset. Report only the active one.
-                if (match(val, /"preset" ?: ?"(book_orbit|koreader|crosspoint|other)"/)) {
+                if (match(val, /"preset" ?: ?"(book_orbit|koreader|crosspoint|readest|other)"/)) {
                     preset = substr(val, RSTART, RLENGTH)
                     sub(/^.*: ?/, "", preset)
                     if (match(val, /"send_details" ?: ?[{][^}]*[}]/)) {

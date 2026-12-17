@@ -201,7 +201,7 @@ impl Page for SyncServerPage {
         match sync.preset {
             Preset::Koreader => preset_row = preset_row.note(l10n.t("sync-koreader-note")),
             Preset::CrossPoint => preset_row = preset_row.note(l10n.t("sync-crosspoint-library-note")),
-            Preset::BookOrbit | Preset::Other => {}
+            Preset::BookOrbit | Preset::Readest | Preset::Other => {}
         }
         let mut rows = vec![preset_row];
         if !sync.preset.fixed_address() {

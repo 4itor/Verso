@@ -314,10 +314,10 @@ fn push_never_overwrites_a_newer_position_from_another_device() {
 #[test]
 fn book_details_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     let mut config = Config::default();
-    let presets = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other];
+    let presets = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other, Preset::Readest];
     for preset in presets {
         config.preset = preset;
-        assert_eq!(config.send_details(), preset == Preset::CrossPoint);
+        assert_eq!(config.send_details(), matches!(preset, Preset::CrossPoint | Preset::Readest));
         config.set_send_details(!config.send_details());
     }
     let mut saved: Config = serde_json::from_str(&serde_json::to_string(&config)?)?;
@@ -331,7 +331,7 @@ fn book_details_follow_the_preset_across_restarts() -> anyhow::Result<()> {
 #[test]
 fn highlights_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     let mut config = Config::default();
-    let presets = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other];
+    let presets = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other, Preset::Readest];
     for preset in presets {
         config.preset = preset;
         assert!(!config.send_highlights(), "{preset:?} starts off");
@@ -340,7 +340,7 @@ fn highlights_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     config.set_send_highlights(true);
     config.preset = Preset::Other;
     config.set_send_highlights(true);
-    for preset in [Preset::BookOrbit, Preset::Koreader] {
+    for preset in [Preset::BookOrbit, Preset::Koreader, Preset::Readest] {
         config.preset = preset;
         config.set_send_highlights(true);
         assert!(!config.send_highlights(), "{preset:?} always answers false");
@@ -360,7 +360,7 @@ fn an_old_settings_file_loads_highlights_off() -> anyhow::Result<()> {
         ["{}", r#"{"preset":"crosspoint"}"#, r#"{"preset":"other","send_details":{"crosspoint":true,"other":true}}"#]
     {
         let config: Config = serde_json::from_str(json)?;
-        for preset in [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other] {
+        for preset in [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other, Preset::Readest] {
             let mut config = config.clone();
             config.preset = preset;
             assert!(!config.send_highlights(), "{json} as {preset:?}");
@@ -387,7 +387,78 @@ fn legacy_book_details_apply_only_to_the_saved_preset() -> anyhow::Result<()> {
     assert!(!config.send_details());
     let config: Config = serde_json::from_str(r#"{"preset":"crosspoint","send_details":false}"#)?;
     assert!(!config.send_details());
+    let config: Config = serde_json::from_str(r#"{"preset":"readest","send_details":false}"#)?;
+    assert!(!config.send_details());
     Ok(())
+}
+
+/// Before Readest existed a settings file has no `readest` object: under the
+/// Readest preset it loads signed out, with book details on by default. A
+/// missing field of the Readest login is signed out too, and the shared
+/// login never signs Readest in.
+#[test]
+fn an_old_settings_file_loads_signed_out_of_readest_with_details_on() -> anyhow::Result<()> {
+    assert_eq!(serde_json::to_value(Preset::Readest)?, "readest");
+    for json in [
+        "{}",
+        r#"{"preset":"readest"}"#,
+        r#"{"preset":"readest","send_details":{"crosspoint":true,"other":true}}"#,
+        r#"{"preset":"readest","readest":{"username":"me","key":"abcd"}}"#,
+        r#"{"preset":"readest","readest":{"username":"me","key":"abcd","key_id":7}}"#,
+        r#"{"preset":"readest","address":"https://sync.example","username":"me","key":"abcd"}"#,
+    ] {
+        let mut config: Config = serde_json::from_str(json)?;
+        config.preset = Preset::Readest;
+        assert!(config.send_details(), "{json}: details on for Readest");
+        assert!(!config.has_login(), "{json}: signed out");
+        assert!(config.login().username.is_empty() && config.login().key.is_empty(), "{json}: no partial login");
+    }
+    let signed: Config = serde_json::from_str(
+        r#"{"preset":"readest","readest":{"username":"me","key":"abcd","key_id":"uuid"},"send_details":{"readest":false}}"#,
+    )?;
+    assert!(signed.has_login());
+    assert!(!signed.send_details(), "the Readest details switch saves");
+    assert_eq!((signed.login().username.as_str(), signed.login().key.as_str()), ("me", "abcd"));
+    Ok(())
+}
+
+/// Readest's fingerprint is the account: a new key for the same account
+/// keeps it, another account or matching changes it, and only the "Readest"
+/// fallback username uses the key. Login still holds the key, so a 401 stop
+/// lifts on a new key.
+#[test]
+fn readest_fingerprint_follows_the_account_not_the_key() {
+    let login = |username: &str, key: &str, matching: Matching| -> Login {
+        Config {
+            preset: Preset::Readest,
+            readest: ReadestLogin { username: username.into(), key: key.into(), key_id: "id".into() },
+            matching,
+            ..Config::default()
+        }
+        .login()
+    };
+    let account = login("reader@example.com", "key-a", Matching::Contents);
+    let new_key = login("reader@example.com", "key-b", Matching::Contents);
+    assert_eq!(account.fingerprint(), new_key.fingerprint(), "same account, new key");
+    assert_eq!(account.account(), new_key.account(), "highlights use the same fingerprint");
+    assert_ne!(account, new_key, "Login holds the key, so the 401 stop lifts");
+    assert_ne!(account.fingerprint(), login("other@example.com", "key-a", Matching::Contents).fingerprint());
+    assert_ne!(account.fingerprint(), login("reader@example.com", "key-a", Matching::Filename).fingerprint());
+    // The shared address is not part of Readest's account.
+    let moved = Config {
+        address: "https://elsewhere.example".into(),
+        ..Config {
+            preset: Preset::Readest,
+            readest: ReadestLogin { username: "reader@example.com".into(), key: "key-a".into(), key_id: "id".into() },
+            ..Config::default()
+        }
+    };
+    assert_eq!(moved.login().fingerprint(), account.fingerprint());
+    // Without an account label the fallback name is not enough to tell
+    // accounts apart, so the key is hashed.
+    let fallback = login(READEST_FALLBACK_USERNAME, "key-a", Matching::Contents);
+    assert_ne!(fallback.fingerprint(), login(READEST_FALLBACK_USERNAME, "key-b", Matching::Contents).fingerprint());
+    assert_ne!(fallback.fingerprint(), login("reader", "key-a", Matching::Contents).fingerprint());
 }
 
 /// A v0.4.0 CrossPoint setup (Other at the hosted address, no
@@ -424,7 +495,8 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     let read = |json: &str| serde_json::from_str::<Config>(json);
     let full = r#"{"on":true,"check":"manual","send":"automatic","check_on_open":false,"check_on_wake":true,
         "send_every":15,"wifi":"battery_30","preset":"other","address":"http://pc:3000","username":"me","key":"k",
-        "matching":"filename","send_details":{"crosspoint":true,"other":true},"send_highlights":{"crosspoint":true,"other":true}}"#;
+        "matching":"filename","send_details":{"crosspoint":true,"other":true,"readest":true},"send_highlights":{"crosspoint":true,"other":true},
+        "readest":{"username":"readest-me","key":"rk","key_id":"kid"}}"#;
     let config = read(full)?;
     assert_eq!(
         (config.on, config.check, config.check_on_open, config.send_every, config.wifi, config.username.as_str()),
@@ -432,6 +504,10 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     );
     assert!(config.send_details());
     assert!(config.send_highlights());
+    assert_eq!(
+        (config.readest.username.as_str(), config.readest.key.as_str(), config.readest.key_id.as_str()),
+        ("readest-me", "rk", "kid")
+    );
     assert_eq!(serde_json::to_value(&config)?, serde_json::from_str::<serde_json::Value>(full)?);
     // A newer build's value resets only itself, as does an interval not
     // offered; anything but an object is the default. The old `mode` is

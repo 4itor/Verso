@@ -181,7 +181,47 @@ fn presets_choose_the_root() {
     assert_eq!(bookorbit.check(), Ok(()));
     assert_eq!(server.paths(), ["/api/v1/koreader/users/auth"]);
     assert_eq!(base(&config(Preset::Koreader, "https://ignored.example")), "https://sync.koreader.rocks");
+    assert_eq!(base(&config(Preset::Readest, "https://ignored.example")), "https://web.readest.com/api/crosspoint");
     assert_eq!(base(&config(Preset::Other, "https://sync.example/kosync/")), "https://sync.example/kosync");
+}
+
+/// The shared login and Readest's separate login stay apart: switching
+/// presets never sends Readest's key elsewhere nor the shared login to
+/// Readest.
+#[test]
+fn the_readest_login_is_used_only_under_readest() {
+    let config = Config {
+        preset: Preset::BookOrbit,
+        address: "https://sync.example".into(),
+        username: "shared-user".into(),
+        key: "shared-key".into(),
+        readest: crate::sync::ReadestLogin {
+            username: "reader@example.com".into(),
+            key: "readest-key".into(),
+            key_id: "key-id".into(),
+        },
+        ..Config::default()
+    };
+    for preset in [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other] {
+        let switched = Config { preset, ..config.clone() };
+        let k = Kosync::new(&switched, "KINDLE");
+        let headers = k.headers();
+        assert_eq!(
+            (headers[1], headers[2]),
+            (("x-auth-user", "shared-user"), ("x-auth-key", "shared-key")),
+            "{preset:?}"
+        );
+    }
+    let readest = Config { preset: Preset::Readest, ..config.clone() };
+    let k = Kosync::new(&readest, "KINDLE");
+    let headers = k.headers();
+    assert_eq!((headers[1], headers[2]), (("x-auth-user", "reader@example.com"), ("x-auth-key", "readest-key")));
+    // Neither login signs the other's preset in.
+    let shared_only = Config { preset: Preset::Readest, readest: Default::default(), ..config.clone() };
+    assert!(!shared_only.has_login());
+    let readest_only = Config { username: String::new(), key: String::new(), ..config };
+    assert!(!Config { preset: Preset::BookOrbit, ..readest_only.clone() }.has_login());
+    assert!(Config { preset: Preset::Readest, ..readest_only }.has_login());
 }
 
 #[test]

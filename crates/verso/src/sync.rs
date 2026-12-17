@@ -313,13 +313,15 @@ pub enum Preset {
     /// CrossPoint Sync's hosted server.
     #[serde(rename = "crosspoint")]
     CrossPoint,
+    /// Readest's CrossPoint Server, kosync under a fixed address.
+    Readest,
     /// Another kosync server, at the address as given.
     Other,
 }
 impl Preset {
     /// The server's address is built in: the typed one isn't used.
     pub fn fixed_address(self) -> bool {
-        matches!(self, Self::Koreader | Self::CrossPoint)
+        matches!(self, Self::Koreader | Self::CrossPoint | Self::Readest)
     }
 }
 
@@ -370,16 +372,17 @@ pub fn parse_address(typed: &str) -> Result<String, AddressError> {
 }
 
 /// Separate preferences keep switching servers from carrying permission to
-/// share titles across presets. CrossPoint hides unnamed books by default.
+/// share titles across presets. CrossPoint and Readest default on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BookDetails {
     pub crosspoint: bool,
+    pub readest: bool,
     pub other: bool,
 }
 
 impl Default for BookDetails {
     fn default() -> Self {
-        Self { crosspoint: true, other: false }
+        Self { crosspoint: true, readest: true, other: false }
     }
 }
 
@@ -391,9 +394,27 @@ pub struct SendHighlights {
     pub other: bool,
 }
 
-/// `settings.json` `progress_sync`. The password is never stored: kosync
-/// takes its MD5 as the key. Problem reports redact the address, username
-/// and key (`report.sh`).
+/// What a Readest login's account is called when the token reply names no
+/// account.
+pub const READEST_FALLBACK_USERNAME: &str = "Readest";
+
+/// The Readest account and session key: `settings.json`
+/// `progress_sync.readest`. The key is stored only as its MD5; the key id is
+/// what sign-out removes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReadestLogin {
+    /// The account label from the token reply: control characters stripped,
+    /// at most 256 bytes, [`READEST_FALLBACK_USERNAME`] when empty.
+    pub username: String,
+    /// The MD5 of the key, in hex.
+    pub key: String,
+    /// The key's id (a UUID), for signing out.
+    pub key_id: String,
+}
+
+/// `settings.json` `progress_sync`. Passwords are never stored: kosync
+/// takes their MD5 as the key, and so does Readest. Problem reports redact the
+/// address, usernames, keys and Readest's key id (`report.sh`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Config {
     pub on: bool,
@@ -416,6 +437,8 @@ pub struct Config {
     pub send_details: BookDetails,
     /// Sends highlights to the server (CrossPoint and Other only).
     pub send_highlights: SendHighlights,
+    /// Readest's separate login, used only while the preset is Readest.
+    pub readest: ReadestLogin,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -434,6 +457,7 @@ impl Default for Config {
             matching: Matching::default(),
             send_details: BookDetails::default(),
             send_highlights: SendHighlights::default(),
+            readest: ReadestLogin::default(),
         }
     }
 }
@@ -442,6 +466,7 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => false,
             Preset::CrossPoint => self.send_details.crosspoint,
+            Preset::Readest => self.send_details.readest,
             Preset::Other => self.send_details.other,
         }
     }
@@ -450,13 +475,14 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => {}
             Preset::CrossPoint => self.send_details.crosspoint = on,
+            Preset::Readest => self.send_details.readest = on,
             Preset::Other => self.send_details.other = on,
         }
     }
 
     pub fn send_highlights(&self) -> bool {
         match self.preset {
-            Preset::BookOrbit | Preset::Koreader => false,
+            Preset::BookOrbit | Preset::Koreader | Preset::Readest => false,
             Preset::CrossPoint => self.send_highlights.crosspoint,
             Preset::Other => self.send_highlights.other,
         }
@@ -464,7 +490,7 @@ impl Config {
 
     pub fn set_send_highlights(&mut self, on: bool) {
         match self.preset {
-            Preset::BookOrbit | Preset::Koreader => {}
+            Preset::BookOrbit | Preset::Koreader | Preset::Readest => {}
             Preset::CrossPoint => self.send_highlights.crosspoint = on,
             Preset::Other => self.send_highlights.other = on,
         }
@@ -479,20 +505,27 @@ impl Config {
         self.on && self.send == Direction::Automatic
     }
     /// The server, account and book naming, without the directions and
-    /// options.
+    /// options. Readest uses its own username and key.
     pub fn login(&self) -> Login {
-        Login {
-            preset: self.preset,
-            address: self.address.clone(),
-            username: self.username.clone(),
-            key: self.key.clone(),
-            matching: self.matching,
-        }
+        let (username, key) = match self.preset {
+            Preset::Readest => (self.readest.username.clone(), self.readest.key.clone()),
+            _ => (self.username.clone(), self.key.clone()),
+        };
+        Login { preset: self.preset, address: self.address.clone(), username, key, matching: self.matching }
     }
-    /// The address (a built-in server has its own), username and password
-    /// are all set, so a request can be tried.
+    /// The address (a built-in server has its own) and login are all set, so
+    /// a request can be tried.
     pub fn has_login(&self) -> bool {
-        (self.preset.fixed_address() || !self.address.is_empty()) && !self.username.is_empty() && !self.key.is_empty()
+        match self.preset {
+            Preset::Readest => {
+                !self.readest.username.is_empty() && !self.readest.key.is_empty() && !self.readest.key_id.is_empty()
+            }
+            _ => {
+                (self.preset.fixed_address() || !self.address.is_empty())
+                    && !self.username.is_empty()
+                    && !self.key.is_empty()
+            }
+        }
     }
 }
 /// The server, account and book naming of a [`Config`]: what a 401 stop,
@@ -509,13 +542,26 @@ pub struct Login {
 }
 impl Login {
     /// A hash of the login, for `sync-state.json`, which keeps no address,
-    /// username or key.
+    /// username or key. Readest's is the account (preset, username and
+    /// matching), not its key, so signing in again or a revoked key keeps our
+    /// records ours; only the `"Readest"` fallback name uses the key too.
     pub fn fingerprint(&self) -> String {
         use md5::{Digest, Md5};
         let mut hash = Md5::new();
-        for part in [format!("{:?}", self.preset).as_str(), &self.address, &self.username, &self.key] {
+        let mut feed = |part: &str| {
             hash.update(part.as_bytes());
             hash.update([0]);
+        };
+        feed(&format!("{:?}", self.preset));
+        if self.preset == Preset::Readest {
+            feed(&self.username);
+            if self.username == READEST_FALLBACK_USERNAME {
+                feed(&self.key);
+            }
+        } else {
+            for part in [self.address.as_str(), &self.username, &self.key] {
+                feed(part);
+            }
         }
         // Only the non-default naming: fingerprints saved before it existed
         // stay valid.
@@ -527,8 +573,12 @@ impl Login {
 
     /// The fingerprint without the password, for `sync-clippings.json`: a
     /// mistyped or changed password is still the same account, whose sent
-    /// and removed highlights must not be forgotten.
+    /// and removed highlights must not be forgotten. Readest's fingerprint
+    /// already follows the account, so it is the same.
     pub fn account(&self) -> String {
+        if self.preset == Preset::Readest {
+            return self.fingerprint();
+        }
         Self { key: String::new(), ..self.clone() }.fingerprint()
     }
 
@@ -636,6 +686,7 @@ impl<'de> Deserialize<'de> for Config {
         let d = Self::default();
         let details = &v["send_details"];
         let highlights = &v["send_highlights"];
+        let readest = &v["readest"];
         let mut config = Self {
             on: field(&v, "on").unwrap_or(d.on),
             check: field(&v, "check").unwrap_or(d.check),
@@ -651,11 +702,22 @@ impl<'de> Deserialize<'de> for Config {
             matching: field(&v, "matching").unwrap_or(d.matching),
             send_details: BookDetails {
                 crosspoint: field(details, "crosspoint").unwrap_or(d.send_details.crosspoint),
+                readest: field(details, "readest").unwrap_or(d.send_details.readest),
                 other: field(details, "other").unwrap_or(d.send_details.other),
             },
             send_highlights: SendHighlights {
                 crosspoint: field(highlights, "crosspoint").unwrap_or(d.send_highlights.crosspoint),
                 other: field(highlights, "other").unwrap_or(d.send_highlights.other),
+            },
+            // Signed in only when every field is there; a missing field is
+            // signed out.
+            readest: match (
+                field::<String>(readest, "username"),
+                field::<String>(readest, "key"),
+                field::<String>(readest, "key_id"),
+            ) {
+                (Some(username), Some(key), Some(key_id)) => ReadestLogin { username, key, key_id },
+                _ => ReadestLogin::default(),
             },
         };
         // The old single switch only tells us the choice for the saved preset.
