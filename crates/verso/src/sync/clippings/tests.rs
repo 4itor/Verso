@@ -62,7 +62,8 @@ fn builder_table() {
     limited.color = Color::Blue;
     limited.chapter = "é".repeat(100);
     limited.note = Some("n".repeat(5000));
-    let limited_readest = limited.clone();
+    let mut limited_readest = limited.clone();
+    limited_readest.chapter = format!("{}😀", "é".repeat(63));
 
     let mut bookmark = marked("/body/DocFragment[5]/p", "Marked page", "2026-11-15 03:08:00 UTC");
     bookmark.kind = Kind::Bookmark;
@@ -111,7 +112,7 @@ fn builder_table() {
             )],
         ),
         (
-            "Readest cuts text at 4096 bytes, at a character boundary",
+            "Readest cuts text at 4096 bytes, and a chapter before a character over its 64 UTF-16 units",
             READEST_TEXT_BYTES,
             vec![limited_readest],
             vec![want(
@@ -120,7 +121,7 @@ fn builder_table() {
                 &format!("a{}", "é".repeat(2047)),
                 Some(&"n".repeat(4096)),
                 "blue",
-                &"é".repeat(64),
+                &"é".repeat(63),
                 zoneless_at,
             )],
         ),

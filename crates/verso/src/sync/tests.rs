@@ -354,6 +354,14 @@ fn push_never_overwrites_a_newer_position_from_another_device() {
     }
 }
 
+/// A title from a book file has no limit of its own.
+#[test]
+fn long_book_details_are_cut_at_a_character_boundary() {
+    let metadata = crate::library::Metadata { title: "字".repeat(5000), authors: "Ann".into(), ..Default::default() };
+    let details = Details::of(Path::new("/books/a.epub"), &metadata);
+    assert_eq!((details.title, details.authors), ("字".repeat(341), "Ann".into()));
+}
+
 #[test]
 fn book_details_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     let mut config = Config::default();

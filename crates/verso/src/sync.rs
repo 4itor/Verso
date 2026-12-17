@@ -38,12 +38,17 @@ pub struct Details {
     pub language: String,
 }
 impl Details {
+    /// The most bytes of each field. A book file can claim a title of any
+    /// length, and these are kept in `sync-state.json` and sent.
+    const FIELD_BYTES: usize = 1024;
+
     pub fn of(path: &Path, metadata: &crate::library::Metadata) -> Self {
+        let cap = |text: &str| crate::opds::feed::cap_bytes(text, Self::FIELD_BYTES).to_owned();
         Self {
             filename: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            title: metadata.title.clone(),
-            authors: metadata.authors.clone(),
-            language: metadata.language.clone(),
+            title: cap(&metadata.title),
+            authors: cap(&metadata.authors),
+            language: cap(&metadata.language),
         }
     }
 }

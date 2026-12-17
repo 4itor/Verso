@@ -862,6 +862,39 @@ fn a_failed_readest_re_sign_in_shows_failed_while_the_old_login_stays() {
     assert!(page.row_ids().contains(&"account") && page.row_ids().contains(&"sign_out"));
 }
 
+/// Signing in again after a refused key drops the old key's test result:
+/// the new key was never tested, and *Sign in again* goes away.
+#[test]
+fn signing_in_to_readest_again_forgets_the_old_keys_test() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json_reply(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        ("POST", "/device/token") => {
+            let body = serde_json::json!({"access_token": "new-key", "id": KEY_ID, "username": "reader@example.com"});
+            json_reply(200, &body.to_string())
+        }
+        _ => NetReply::Status(404),
+    });
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "old-key".into(), key_id: KEY_ID.into() };
+    let (t, store) = readest_setup(&server, Some(login));
+    let (theme, screen, mut page) = server_page(&store);
+    page.page.set_tested(Err(crate::sync::SyncError::Unauthorized));
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    draw(&mut page, &theme, screen);
+    let sign_in = page.control("sign_in");
+    tap(&mut page, &theme, screen, sign_in);
+    t.service.wait_idle();
+    let base = t.clock.lock().unwrap().unwrap();
+    *t.clock.lock().unwrap() = Some(base + Duration::from_secs(6));
+    t.service.tick_sign_in();
+    assert_eq!(t.service.sign_in_step(), SignInStep::SignedIn);
+    copy_config(&store, &t);
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw && !page.row_ids().contains(&"sign_in"), "the new key isn't refused");
+    assert_eq!(note(&page, "test").as_deref(), Some("Checks the sign-in without syncing."));
+}
+
 #[test]
 fn a_401_under_readest_says_readest_signed_this_device_out() {
     let login = ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };

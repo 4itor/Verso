@@ -1405,17 +1405,14 @@ impl Worker {
             .pending
             .keys()
             .filter(|id| {
-                let path = match self.state.cached_path(id) {
-                    Some(path) => Some(path.to_path_buf()),
-                    None => paths.get_or_insert_with(|| (self.hooks.book_paths)()).get(*id).cloned(),
-                };
-                let taken = match path {
-                    Some(path) => config.takes(&path),
-                    None => match self.state.details.get(*id).map(|d| d.filename.as_str()) {
-                        Some(name) if !name.is_empty() => config.takes(Path::new(name)),
-                        // Unknown format: keep it for the flush to name again.
-                        _ => true,
-                    },
+                let name = self.state.details.get(*id).map(|d| Path::new(&d.filename));
+                let taken = match self.state.cached_path(id).or(name.filter(|n| !n.as_os_str().is_empty())) {
+                    Some(path) => config.takes(path),
+                    // Last, as it reads library.json and this runs before
+                    // every job. Unknown format: keep it for the flush to
+                    // name again.
+                    None => (paths.get_or_insert_with(|| (self.hooks.book_paths)()).get(*id))
+                        .is_none_or(|path| config.takes(path)),
                 };
                 !taken
             })

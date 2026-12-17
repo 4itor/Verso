@@ -26,8 +26,9 @@ pub const TEXT_BYTES: usize = 2048;
 pub const READEST_TEXT_BYTES: usize = 4096;
 /// The most bytes of an item's `note`.
 const NOTE_BYTES: usize = 4096;
-/// The most characters of an item's `chapter`.
-const CHAPTER_CHARS: usize = 64;
+/// The most UTF-16 units of an item's `chapter`: Readest cuts it there, and
+/// would split a character past 16 bits into halves its database can't store.
+const CHAPTER_UNITS: usize = 64;
 /// The most items in one batch.
 const MAX_BATCH_ITEMS: usize = 50;
 /// The most JSON bytes in one batch, wrapper included.
@@ -100,12 +101,23 @@ fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, text_
         text: cap_bytes(&annotation.quotation, text_bytes).to_owned(),
         note: annotation.note.as_deref().map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
         color: annotation.color.name().to_lowercase(),
-        chapter: annotation.chapter.chars().take(CHAPTER_CHARS).collect(),
+        chapter: cap_utf16(&annotation.chapter, CHAPTER_UNITS),
         created_at: crate::clock::parse_utc(&annotation.created)
             .or_else(|| crate::clock::parse_local(&annotation.created))
             .filter(|&at| at <= u64::from(u32::MAX))
             .unwrap_or(0),
     })
+}
+
+/// The start of `text` that fits in `units` UTF-16 units.
+fn cap_utf16(text: &str, units: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= units
+        })
+        .collect()
 }
 
 /// `"verso-"` plus the first 16 hex of the SHA-256 of `created`, the start

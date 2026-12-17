@@ -153,14 +153,21 @@ impl SyncServerPage {
         }
     }
 
+    /// Readest's login is about to change: a test's result, shown or still
+    /// on its way, was the old one's.
+    fn forget_test(&mut self) {
+        self.tested = None;
+        if self.asking.id.is_some() {
+            self.stale = true;
+        }
+    }
+
     /// Starts a Readest sign-in and wakes this page for its step changes.
     fn begin_sign_in(&mut self, cx: &mut EventCx) {
         let service = self.env.store.sync();
         service.set_waker(self.env.waker.clone());
         service.sign_in();
-        if self.asking.id.is_some() {
-            self.stale = true;
-        }
+        self.forget_test();
         cx.redraw();
     }
 
@@ -173,9 +180,7 @@ impl SyncServerPage {
         let service = self.env.store.sync();
         service.set_waker(self.env.waker.clone());
         service.sign_out(key_id);
-        if self.asking.id.is_some() {
-            self.stale = true;
-        }
+        self.forget_test();
         cx.redraw();
     }
 
@@ -184,9 +189,7 @@ impl SyncServerPage {
         let service = self.env.store.sync();
         service.set_waker(self.env.waker.clone());
         service.forget_readest();
-        if self.asking.id.is_some() {
-            self.stale = true;
-        }
+        self.forget_test();
         cx.redraw();
     }
 
