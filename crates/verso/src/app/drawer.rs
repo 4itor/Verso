@@ -437,7 +437,10 @@ impl App {
         self.syncing = None;
         let message = match result {
             Ok(()) => self.l10n.t("toast-synced").into_owned(),
-            Err(e) => crate::screens::format::sync_error(&e, self.l10n),
+            Err(e) => {
+                let preset = services.store.settings().progress_sync.preset;
+                crate::screens::format::sync_error_for(&e, preset, self.l10n)
+            }
         };
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.needs_redraw = true;

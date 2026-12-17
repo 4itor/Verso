@@ -3753,7 +3753,7 @@ $("deepl-remove").addEventListener("click", async () => {
 
 // ---- Settings tab: Sync ----
 
-let syncData = { on: false, preset: "book_orbit", address: "", username: "", has_password: false, restart: false };
+let syncData = { on: false, preset: "book_orbit", address: "", username: "", has_password: false, readest_signed_in: false, restart: false };
 
 function addSyncNotice(text, isError) {
   addNoticeTo("sync-notices", text, isError);
@@ -3780,6 +3780,8 @@ function renderSyncAddressHint() {
     hint.textContent = tr("web-sync-koreader-hint");
   } else if (syncData.preset === "crosspoint") {
     hint.textContent = tr("web-sync-crosspoint-hint");
+  } else if (syncData.preset === "readest") {
+    hint.textContent = tr(syncData.readest_signed_in ? "web-sync-readest-signed-in-hint" : "web-sync-readest-hint");
   } else if (isPlainHttp($("sync-address").value)) {
     hint.textContent = tr("web-sync-http-hint");
   } else {

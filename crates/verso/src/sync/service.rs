@@ -108,7 +108,6 @@ use std::time::{Duration, Instant};
 
 mod clippings;
 mod sign_in;
-#[allow(unused_imports)] // The Server page (Phase 4) and error formatting name it.
 pub use crate::sync::readest::Error as SignInError;
 pub use sign_in::SignInStep;
 

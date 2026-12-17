@@ -70,7 +70,8 @@ impl Placed {
 
 /// Places a page's `sections` in `area`: top to bottom, or in two columns
 /// (landscape) of about equal height, the first sections on the left and
-/// none split between them. `custom` measures a custom row at a width.
+/// none split between them; a wide first section spans both, above the
+/// rest. `custom` measures a custom row at a width.
 pub(super) fn page(
     t: &Theme,
     text: &mut TextRenderer,
@@ -85,6 +86,15 @@ pub(super) fn page(
         if out.labels.is_empty() {
             fit_gaps(t, &mut out.rows, area.bottom());
         }
+        return out;
+    }
+    if let Some((first, rest)) = sections.split_first()
+        && first.wide
+    {
+        let top = place_section(t, text, first, (area.x, area.y, area.w), custom, &mut out) + t.mm(SECTION_GAP_MM);
+        let below = page(t, text, rest, Rect { y: top, h: area.bottom() - top, ..area }, true, custom);
+        out.labels.extend(below.labels);
+        out.rows.extend(below.rows);
         return out;
     }
     let w = (area.w - t.mm(COLUMN_GAP_MM)) / 2;
@@ -464,5 +474,12 @@ mod tests {
         let layout = lay(&t, &mut text, &[section(&["a", "b"])], area, true);
         assert_eq!(columns(&layout), [left, left]);
         assert_eq!(layout.rows[0].rect.w, area.right() - right);
+        // A wide first section spans both columns, the rest below it.
+        let sections = [section(&["a"]).wide(), section(&["b"]), section(&["c"])];
+        let layout = lay(&t, &mut text, &sections, area, true);
+        assert_eq!(columns(&layout), [left, left, right]);
+        assert_eq!(layout.rows[0].rect.w, area.w);
+        let below = layout.rows[0].rect.bottom() + t.mm(SECTION_GAP_MM);
+        assert_eq!((layout.rows[1].rect.y, layout.rows[2].rect.y), (below, below));
     }
 }

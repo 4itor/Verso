@@ -1606,6 +1606,9 @@ impl App {
                 return;
             }
         }
+        for screen in self.stack.iter_mut().skip(1) {
+            screen.on_leave();
+        }
         self.stack.truncate(1);
         self.with_screen(|screen, cx| {
             screen.on_return(cx);
@@ -1630,6 +1633,9 @@ impl App {
         let dark = self.dark_mode();
         let opened = self.with_event_cx(dark, |cx, stack| stack[0].open_book(&book, cx));
         if opened {
+            for screen in self.stack.iter_mut().skip(1) {
+                screen.on_leave();
+            }
             self.stack.truncate(1);
             self.with_screen(|screen, cx| {
                 screen.on_return(cx);
@@ -1695,6 +1701,7 @@ impl App {
                 if self.stack.len() == 1 {
                     self.request_exit();
                 } else {
+                    self.stack.last_mut().expect("popped screen").on_leave();
                     self.stack.pop();
                     self.screen_changed = true;
                     self.with_screen(|screen, cx| {

@@ -268,6 +268,10 @@ impl<P: Page> Screen for SettingsPage<P> {
         cx.redraw();
     }
 
+    fn on_leave(&mut self) {
+        self.page.on_leave();
+    }
+
     fn relayout_state(&self, state: &mut RelayoutState) {
         state.settings.push(self.page.relayout_screen());
     }

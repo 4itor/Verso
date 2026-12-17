@@ -130,10 +130,37 @@ fn every_page_fits_every_screen() {
             }
             sync.sync().set_status(Default::default());
             let mut server = progress_sync::SyncServerPage::new(screen, env.clone());
-            server.set_tested(Err(long_net));
+            server.set_tested(Err(long_net.clone()));
             errors.extend(fit(&t, screen, &sync, server));
             errors.extend(fit(&t, screen, &sync, progress_sync::SyncOptionsPage::new(sync.clone())));
             sync.update_settings(|s| s.progress_sync = Default::default()).unwrap();
+            // Readest signed out and signed in (with a long account label and
+            // the longest test error).
+            let readest = store.clone();
+            readest
+                .update_settings(|s| {
+                    s.progress_sync =
+                        crate::sync::Config { on: true, preset: crate::sync::Preset::Readest, ..Default::default() };
+                })
+                .unwrap();
+            errors.extend(fit(
+                &t,
+                screen,
+                &readest,
+                progress_sync::SyncServerPage::new(screen, super::screen::tests::env(&readest)),
+            ));
+            readest
+                .update_settings(|s| {
+                    s.progress_sync.readest = crate::sync::ReadestLogin {
+                        username: "a-very-long-readest-account-name@example.com".into(),
+                        key: "5f4dcc3b5aa765d61d8327deb882cf99".into(),
+                        key_id: "12345678-1234-5678-9abc-def012345678".into(),
+                    };
+                })
+                .unwrap();
+            let mut server = progress_sync::SyncServerPage::new(screen, super::screen::tests::env(&readest));
+            server.set_tested(Err(long_net));
+            errors.extend(fit(&t, screen, &readest, server));
             errors.extend(fit(&t, screen, &store, dark_mode::DarkModePage::new(store.clone())));
             // Selected, with a long RTL name in the Picture row: the longest
             // untrusted string on the page.

@@ -247,6 +247,9 @@ pub trait Screen {
     /// The screen pushed over this one closed; this one is on top again.
     fn on_return(&mut self, _cx: &mut EventCx) {}
 
+    /// The screen is being popped or dropped without a rebuild: leaving it.
+    fn on_leave(&mut self) {}
+
     /// Whether the app shows something over this screen: the Top Drawer, a
     /// prompt or notice, or a screen pushed on top. Set before each
     /// `after_present` and when a screen is pushed, so the reader's timer

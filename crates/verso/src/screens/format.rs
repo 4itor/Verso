@@ -26,7 +26,8 @@ use crate::online::translate::KeyError;
 use crate::page_layout::BarItem;
 use crate::platform::{NetError, ssh};
 use crate::store::AutoRotate;
-use crate::sync::{AddressError, SyncError};
+use crate::sync::service::SignInError;
+use crate::sync::{AddressError, Preset, SyncError};
 use crate::update::download::{DownloadError, MIN_BATTERY};
 use crate::update::{CheckError, CheckFailure, OfferSource, Status};
 
@@ -632,6 +633,30 @@ pub fn sync_error(error: &SyncError, l10n: L10n) -> String {
         SyncError::Off => l10n.t("sync-err-off").into_owned(),
         SyncError::NoLogin => l10n.t("sync-err-no-login").into_owned(),
         SyncError::Storage => l10n.t("sync-err-storage").into_owned(),
+    }
+}
+
+/// Progress sync error explanation for `preset`: Readest's refused key has
+/// its own message, since signing in again is the fix rather than changing a
+/// username or password.
+pub fn sync_error_for(error: &SyncError, preset: Preset, l10n: L10n) -> String {
+    if *error == SyncError::Unauthorized && preset == Preset::Readest {
+        return l10n.fmt("sync-readest-signed-out", &[("device", crate::platform::device_name().into())]);
+    }
+    sync_error(error, l10n)
+}
+
+/// Why a Readest sign-in or sign-out failed. The error's own `Display` is
+/// English for the log.
+pub fn sign_in_error(error: &SignInError, l10n: L10n) -> String {
+    match error {
+        SignInError::Expired => l10n.t("sync-readest-err-expired").into_owned(),
+        SignInError::Refused => l10n.t("sync-readest-err-refused").into_owned(),
+        SignInError::Network(e) => l10n.fmt("sync-readest-err-network", &[("error", e.as_str().into())]),
+        SignInError::Status(code) => l10n.fmt("sync-readest-err-status", &[("code", (*code).into())]),
+        SignInError::Unreadable => l10n.t("sync-readest-err-unreadable").into_owned(),
+        SignInError::Storage => l10n.t("sync-readest-err-storage").into_owned(),
+        SignInError::InvalidKeyId => l10n.t("sync-readest-err-key-id").into_owned(),
     }
 }
 

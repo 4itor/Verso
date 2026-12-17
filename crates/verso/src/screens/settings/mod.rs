@@ -796,6 +796,7 @@ pub(super) fn fit_samples(
     let mut samples = report::fit_samples(t, screen, text, l10n);
     samples.extend(translate::fit_samples(t, screen, text, l10n));
     samples.extend(text_files::fit_samples(t, screen, text, l10n));
+    samples.extend(progress_sync::fit_samples(t, screen, text, l10n));
     samples
 }
 
