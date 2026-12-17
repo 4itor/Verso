@@ -547,6 +547,33 @@ fn sync_now_makes_way_for_other_jobs_and_goes_on() {
     assert!(!keeper.held());
 }
 
+/// Thousands of highlights take minutes: a Readest sign-in polls meanwhile,
+/// or its approval waits and its code can run out.
+#[test]
+fn sync_now_makes_way_for_a_readest_sign_in_poll() {
+    use crate::net::tests::{Reply as NetReply, Server as NetServer};
+    let t = sending();
+    let fake = t.fake.clone();
+    let server = NetServer::answering(move |r| {
+        let (status, body) = if r.path == "/device/code" {
+            (200, r#"{"device_code":"d","user_code":"ABCD-EFGH","expires_in":600,"interval":5}"#)
+        } else {
+            lock(&fake.requests).push("POLL".into());
+            (400, r#"{"error":"authorization_pending"}"#)
+        };
+        NetReply::Answer(status, String::new(), body.into())
+    });
+    *lock(&t.readest_base) = server.base.clone();
+    let start = Instant::now();
+    *lock(&t.clock) = Some(start);
+    t.two_due();
+    t.service.send(Job::SignIn);
+    let clock = t.clock.clone();
+    t.during_a_batch(move || *lock(&clock) = Some(start + Duration::from_secs(5)));
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "POLL", "CLIP b.epub +1 -0"]);
+}
+
 /// What ends *Sync now*'s highlights early: the rest stays due and Wi-Fi is
 /// let go.
 #[test]

@@ -27,7 +27,7 @@ use crate::sync::ReadestLogin;
 use crate::sync::readest::{self, Poll, Readest};
 use std::time::{Duration, Instant};
 
-/// The Readest account and session saved by signing in.
+/// Why signing in or out failed.
 pub use crate::sync::readest::Error as SignInError;
 
 /// What the Server page shows for Readest signing in or out. Kept in the

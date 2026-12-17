@@ -829,10 +829,13 @@ impl Worker {
         (self.hooks.clock)()
     }
 
-    /// Whether a job waits behind the one running (or the handle is gone),
-    /// so *Sync now*'s highlights make way. Pings don't count: they wait for
-    /// those highlights.
+    /// Whether a job waits behind the one running (or the handle is gone), or
+    /// a Readest sign-in's poll or expiry is due, so *Sync now*'s highlights
+    /// make way. Pings don't count: they wait for those highlights.
     fn job_waiting(&mut self) -> bool {
+        if self.sign_in_deadline().is_some_and(|at| at <= self.now()) {
+            return true;
+        }
         while self.next.is_none() {
             match self.rx.try_recv() {
                 Ok(Message::Ping(done)) => self.pings.push(done),

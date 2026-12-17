@@ -12,10 +12,10 @@
 //!   from there. Only a book whose position the server has (`State::pushed`)
 //!   is sent, under that key. Quitting stops them after the request under way, so the jobs behind
 //!   are saved in the time exit gives.
-//! - *Sync now* has no such limit but makes way: when a job waits, it stops
-//!   after the request under way and leaves its books, and the Wi-Fi hold, in
-//!   `Worker::rest` ([`Rest`]). The thread goes on with them whenever no job
-//!   waits. Each book gets one try per *Sync now*. Sleep, quitting, another
+//! - *Sync now* has no such limit but makes way: when a job waits or a Readest
+//!   sign-in's poll is due, it stops after the request under way and leaves
+//!   its books, and the Wi-Fi hold, in `Worker::rest` ([`Rest`]). The thread
+//!   goes on with them whenever no job waits. Each book gets one try per *Sync now*. Sleep, quitting, another
 //!   *Sync now*, a login or switch change, and a back-off or 401 stop that
 //!   comes up meanwhile end it; what is left stays due.
 //! - What is about to be sent is saved before the first request
