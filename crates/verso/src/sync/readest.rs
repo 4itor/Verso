@@ -5,7 +5,9 @@
 //! origin and the code, never from the answer's link; `interval` is clamped
 //! to 5–60 s and `expires_in` to at most 30 minutes; the key id (`id`) must
 //! be a UUID; and the username has control characters stripped, at most 256
-//! bytes, and [`READEST_FALLBACK_USERNAME`] when empty. The device code and
+//! bytes, and [`READEST_FALLBACK_USERNAME`] when empty. A poll gives up after
+//! 10 s in all (start and revoke after 20 s); 408 keeps polling as pending,
+//! and 429 or `slow_down` tell the caller to slow down. The device code and
 //! key are secrets and are never logged; the saved login holds only the key's
 //! MD5 ([ReadestLogin]).
 use super::kosync::{READEST_SERVER, is_plain_http};
@@ -19,6 +21,7 @@ use std::time::Duration;
 const MAX_REPLY: u64 = 64 * 1024;
 const CONNECT: Duration = Duration::from_secs(10);
 const TOTAL: Duration = Duration::from_secs(20);
+const POLL_TOTAL: Duration = Duration::from_secs(10);
 /// Readest's stated interval and expiry bounds.
 const MIN_INTERVAL: f64 = 5.0;
 const MAX_INTERVAL: f64 = 60.0;
@@ -85,6 +88,8 @@ impl fmt::Debug for Started {
 pub enum Poll {
     /// Readest says the code hasn't been approved yet.
     Pending,
+    /// Readest asked the client to poll less often (429 or `slow_down`).
+    SlowDown,
     /// Approved, with the account and the key's MD5 saved as the login.
     Approved(ReadestLogin),
 }
@@ -93,13 +98,16 @@ pub enum Poll {
 pub struct Readest {
     base: String,
     client: Client,
+    poll_client: Client,
 }
 impl Readest {
     /// A root at `base`: HTTPS unless it's plain HTTP (tests).
     pub fn at(base: &str) -> Self {
         let base = base.trim().trim_end_matches('/').to_owned();
-        let client = Client::new(CONNECT.min(TOTAL), TOTAL, !is_plain_http(&base));
-        Self { base, client }
+        let https_only = !is_plain_http(&base);
+        let client = Client::new(CONNECT.min(TOTAL), TOTAL, https_only);
+        let poll_client = Client::new(CONNECT.min(POLL_TOTAL), POLL_TOTAL, https_only);
+        Self { base, client, poll_client }
     }
 
     /// `POST /device/code`.
@@ -116,12 +124,13 @@ impl Readest {
     pub fn poll(&self, device_code: &str) -> Result<Poll, Error> {
         let body = serde_json::json!({ "device_code": device_code }).to_string();
         let url = format!("{}/device/token", self.base);
-        let answer = self.client.post_json(&url, &[], body.as_bytes(), MAX_REPLY).map_err(fetch_error)?;
-        if answer.status == 400 {
-            return poll_error(&answer.body);
-        }
-        if !(200..300).contains(&answer.status) {
-            return Err(Error::Status(answer.status));
+        let answer = self.poll_client.post_json(&url, &[], body.as_bytes(), MAX_REPLY).map_err(fetch_error)?;
+        match answer.status {
+            400 => return poll_error(&answer.body),
+            408 => return Ok(Poll::Pending),
+            429 => return Ok(Poll::SlowDown),
+            200..=299 => {}
+            code => return Err(Error::Status(code)),
         }
         parse_token(&answer.body).map(Poll::Approved)
     }
@@ -229,6 +238,7 @@ pub(crate) fn poll_error(body: &[u8]) -> Result<Poll, Error> {
     let object = value.as_object().ok_or(Error::Unreadable)?;
     match object.get("error").and_then(Value::as_str) {
         Some("authorization_pending") => Ok(Poll::Pending),
+        Some("slow_down") => Ok(Poll::SlowDown),
         Some("expired_token") => Err(Error::Expired),
         Some(_) => Err(Error::Refused),
         None => Err(Error::Unreadable),

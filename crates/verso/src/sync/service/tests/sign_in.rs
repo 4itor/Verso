@@ -36,7 +36,7 @@ fn token_body(token: &str, username: &str, key_id: &str) -> String {
 }
 
 fn start_sign_in(t: &Setup) {
-    t.service.send(Job::SignIn);
+    t.service.sign_in();
     t.service.wait_idle();
 }
 
@@ -66,6 +66,38 @@ fn wifi_reach() -> (Arc<Keeper>, Box<Reach>) {
         crate::sync::service::reach(&wifi, &|| link.link(), Duration::from_secs(5), trigger, battery, rule)
     });
     (keeper, reach)
+}
+
+/// A reach hook that blocks the worker on its first call until the gate
+/// opens, then lets every later call through.
+fn gated_reach() -> (Arc<Gate>, Arc<Mutex<bool>>, Box<Reach>) {
+    let gate = Gate::new();
+    let entered = Arc::new(Mutex::new(false));
+    let (g, e) = (gate.clone(), entered.clone());
+    let reach = Box::new(move |_, _, _| {
+        let first = {
+            let mut entered = lock(&e);
+            if *entered {
+                false
+            } else {
+                *entered = true;
+                true
+            }
+        };
+        if first {
+            g.wait();
+        }
+        Ok(None)
+    });
+    (gate, entered, reach)
+}
+
+fn wait_entered(entered: &Arc<Mutex<bool>>) {
+    let started = Instant::now();
+    while !*lock(entered) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the worker never reached the gate");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -98,13 +130,13 @@ fn sign_in_and_out_jobs_run_with_sync_off_and_no_login() {
     assert_eq!(start.header("content-type"), Some("application/json"));
     assert_eq!(start.body, "{}");
 
-    t.service.send(Job::CancelSignIn);
+    t.service.cancel_sign_in();
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
     tick(&t, Duration::from_secs(5));
     assert_eq!(server.paths(), ["/device/code"], "a cancelled sign-in does not poll");
 
-    t.service.send(Job::SignOut { key_id: KEY_ID.into() });
+    t.service.sign_out(KEY_ID.into());
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
     assert_eq!(server.paths(), ["/device/code".to_string(), format!("/keys/{KEY_ID}")]);
@@ -188,14 +220,15 @@ fn polling_keeps_its_interval_and_other_jobs_run_between_polls() {
 }
 
 #[test]
-fn pending_network_errors_and_5xx_keep_polling_until_expired_token_ends_it() {
+fn pending_timeouts_network_errors_and_5xx_keep_polling_until_expired_token_ends_it() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let server = Server::answering(move |r| match (r.method.as_str(), r.path.as_str()) {
         ("POST", "/device/code") => json(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
         ("POST", "/device/token") => match counter.fetch_add(1, Ordering::SeqCst) {
             0 => json(400, r#"{"error":"authorization_pending"}"#),
-            1 => NetReply::Status(500),
+            1 => NetReply::Status(408),
+            2 => NetReply::Status(500),
             _ => json(400, r#"{"error":"expired_token"}"#),
         },
         _ => NetReply::Status(404),
@@ -209,19 +242,49 @@ fn pending_network_errors_and_5xx_keep_polling_until_expired_token_ends_it() {
 
     tick(&t, Duration::from_secs(5));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "408 keeps polling at the same interval");
+
+    tick(&t, Duration::from_secs(5));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "500 keeps the code");
 
     *lock(&t.readest_base) = "http://127.0.0.1:1".into();
     tick(&t, Duration::from_secs(5));
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "network failure never reached the server");
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "network failure never reached the server");
     assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "network errors keep polling");
 
     *lock(&t.readest_base) = server.base.clone();
     tick(&t, Duration::from_secs(5));
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     assert_eq!(t.service.sign_in_step(), SignInStep::Failed(ReadestError::Expired));
     tick(&t, Duration::from_secs(5));
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "an ended sign-in doesn't poll");
+    assert_eq!(calls.load(Ordering::SeqCst), 4, "an ended sign-in doesn't poll");
+}
+
+#[test]
+fn rate_limits_and_slow_down_wait_five_seconds_longer_each_time_up_to_a_minute() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let server = Server::answering(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json(200, &start_body("device-secret", "ABCD-EFGH", 1800, 5)),
+        ("POST", "/device/token") => {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            if n == 0 { NetReply::Status(429) } else { json(400, r#"{"error":"slow_down"}"#) }
+        }
+        _ => NetReply::Status(404),
+    });
+    let (t, _) = setup_at(&server);
+    start_sign_in(&t);
+    let mut interval = Duration::from_secs(5);
+    for n in 0..13 {
+        tick(&t, interval - Duration::from_secs(1));
+        assert_eq!(calls.load(Ordering::SeqCst), n, "no poll {n} before {interval:?}");
+        tick(&t, Duration::from_secs(1));
+        assert_eq!(calls.load(Ordering::SeqCst), n + 1, "poll {n} at {interval:?}");
+        assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "keeps the code after poll {n}");
+        interval = (interval + Duration::from_secs(5)).min(Duration::from_secs(60));
+    }
+    assert_eq!(interval, Duration::from_secs(60));
 }
 
 #[test]
@@ -277,7 +340,7 @@ fn cancel_and_sleep_end_the_sign_in_and_release_the_hold() {
     start_sign_in(&t);
     assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
     assert!(keeper.held(), "the replacement holds Wi-Fi too");
-    t.service.send(Job::CancelSignIn);
+    t.service.cancel_sign_in();
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
     assert!(!keeper.held(), "cancel releases the replacement's hold");
@@ -295,7 +358,7 @@ fn cancel_and_sleep_end_the_sign_in_and_release_the_hold() {
 
     // A sleep queued behind the sign-in job still cancels it, even when the
     // job started after the sleep count rose.
-    t.service.send(Job::SignIn);
+    t.service.sign_in();
     t.service.sleeping();
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
@@ -332,7 +395,7 @@ fn an_approval_that_races_cancel_sleep_or_expiry_is_kept() {
         }
         match race {
             "cancel" => {
-                t.service.send(Job::CancelSignIn);
+                t.service.cancel_sign_in();
             }
             "sleep" => t.service.sleeping(),
             _ => advance(&t, Duration::from_secs(600)),
@@ -541,6 +604,7 @@ fn malformed_answers_are_checked_before_use() {
 
     for (body, want) in [
         (r#"{"error":"authorization_pending"}"#, Ok(ReadestPoll::Pending)),
+        (r#"{"error":"slow_down"}"#, Ok(ReadestPoll::SlowDown)),
         (r#"{"error":"expired_token"}"#, Err(ReadestError::Expired)),
         (r#"{"error":"invalid_request"}"#, Err(ReadestError::Refused)),
         (r#"{"error":"access_denied"}"#, Err(ReadestError::Refused)),
@@ -565,7 +629,7 @@ fn sign_out_clears_the_login_only_after_delete_succeeds() {
             config.readest =
                 ReadestLogin { username: "reader@example.com".into(), key: "old-key".into(), key_id: KEY_ID.into() };
         }
-        t.service.send(Job::SignOut { key_id: KEY_ID.into() });
+        t.service.sign_out(KEY_ID.into());
         t.service.wait_idle();
         let login = lock(&t.config).readest.clone();
         if clears {
@@ -605,7 +669,8 @@ fn sign_out_holds_wifi_while_the_delete_runs() {
         config.readest =
             ReadestLogin { username: "reader@example.com".into(), key: "old-key".into(), key_id: KEY_ID.into() };
     }
-    t.service.send(Job::SignOut { key_id: KEY_ID.into() });
+    t.service.sign_out(KEY_ID.into());
+    assert_eq!(t.service.sign_in_step(), SignInStep::SigningOut, "sign-out shows SigningOut as it is sent");
     let started = Instant::now();
     while !*lock(&reached) {
         assert!(started.elapsed() < Duration::from_secs(5), "the DELETE never started");
@@ -637,12 +702,12 @@ fn sign_in_and_out_jobs_leave_status_last_and_the_backoff_alone() {
     *lock(&t.readest_base) = server.base.clone();
     *lock(&t.clock) = Some(Instant::now());
 
-    t.service.send(Job::SignIn);
+    t.service.sign_in();
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::Failed(ReadestError::Status(500)));
     assert_eq!(t.service.status().last, last);
 
-    t.service.send(Job::SignOut { key_id: KEY_ID.into() });
+    t.service.sign_out(KEY_ID.into());
     t.service.wait_idle();
     assert_eq!(t.service.sign_in_step(), SignInStep::SignOutFailed(ReadestError::Status(500)));
     assert_eq!(t.service.status().last, last);
@@ -728,6 +793,213 @@ fn a_due_wake_check_goes_on_after_signing_in_with_a_new_key() {
 
     assert_eq!(t.fake.requests()[1..], ["GET a.epub"], "the due check ran after the new login");
     assert!(matches!(&t.service.take_replies()[..], [Reply::Pulled { generation: 1, remote: None, .. }]));
+}
+
+#[test]
+fn forget_readest_clears_the_login_locally() {
+    for (saved, want_step) in [(true, SignInStep::Idle), (false, SignInStep::SignOutFailed(ReadestError::Storage))] {
+        let server = Server::answering(|_| NetReply::Status(404));
+        let t = setup(None);
+        *lock(&t.readest_base) = server.base.clone();
+        let login =
+            ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+        {
+            let mut config = lock(&t.config);
+            config.on = false;
+            config.preset = Preset::Readest;
+            config.address.clear();
+            config.username.clear();
+            config.key.clear();
+            config.readest = login.clone();
+        }
+        let reached = Arc::new(AtomicUsize::new(0));
+        let count = reached.clone();
+        let reach = Box::new(move |_, _, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        });
+        let saved_config = t.config.clone();
+        let mut hooks = super::hooks(&t.fake, &t.config, &t.stored, &t.opened, reach, &t.readest_base, &t.clock);
+        hooks.save_readest = Box::new(move |login| {
+            if saved {
+                lock(&saved_config).readest = login;
+            }
+            saved
+        });
+        let service = Service::with(State::path(&t.data), hooks);
+        service.wait_idle();
+        assert_eq!(service.sign_in_step(), SignInStep::SignedIn);
+        assert!(service.forget_readest());
+        service.wait_idle();
+        assert_eq!(service.sign_in_step(), want_step, "saved {saved}");
+        if saved {
+            assert_eq!(lock(&t.config).readest, ReadestLogin::default());
+        } else {
+            assert_eq!(lock(&t.config).readest, login, "a failed save keeps the login");
+        }
+        assert!(server.paths().is_empty(), "forget_readest makes no request");
+        assert_eq!(reached.load(Ordering::SeqCst), 0, "forget_readest asks for no Wi-Fi");
+    }
+}
+
+#[test]
+fn service_methods_show_steps_and_older_queued_jobs_leave_the_last_call_alone() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json(200, &start_body("device-secret", "WXYZ-ABCD", 600, 5)),
+        ("POST", "/device/token") => json(400, r#"{"error":"authorization_pending"}"#),
+        _ => NetReply::Status(404),
+    });
+    let (gate, entered, reach) = gated_reach();
+    let t = setup_with(Some(Direction::Automatic), reach);
+    *lock(&t.readest_base) = server.base.clone();
+    *lock(&t.clock) = Some(Instant::now());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorder = seen.clone();
+    let service_for_waker = t.service.clone();
+    t.service.set_waker(crate::platform::Waker::new(move || {
+        lock(&recorder).push(service_for_waker.sign_in_step());
+    }));
+    let _ = t.service.ask(Asker::Settings, Ask::Check);
+    wait_entered(&entered);
+    assert!(t.service.sign_in());
+    assert_eq!(t.service.sign_in_step(), SignInStep::Waiting, "sign-in shows Waiting as it is sent");
+    assert!(t.service.cancel_sign_in());
+    assert!(t.service.sign_in());
+    assert_eq!(t.service.sign_in_step(), SignInStep::Waiting, "the last call is still Waiting");
+    gate.open();
+    t.service.wait_idle();
+    match t.service.sign_in_step() {
+        SignInStep::Code { code, .. } => assert_eq!(code, "WXYZ-ABCD"),
+        other => panic!("expected the last call's code, got {other:?}"),
+    }
+    assert_eq!(server.paths(), ["/device/code"], "only the last call starts");
+    let seen = lock(&seen);
+    assert!(!seen.contains(&SignInStep::Idle), "older queued jobs never flash back to Idle: {seen:?}");
+    assert!(matches!(seen.last(), Some(SignInStep::Code { code, .. }) if code == "WXYZ-ABCD"));
+}
+
+#[test]
+fn a_closed_sync_handle_does_not_leave_a_waiting_step() {
+    let t = setup(None);
+    t.service.wait_idle();
+    lock(&t.service.jobs).take();
+    assert!(!t.service.sign_in());
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
+    assert!(!t.service.cancel_sign_in());
+    assert!(!t.service.sign_out(KEY_ID.into()));
+    assert!(!t.service.forget_readest());
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
+}
+
+#[test]
+fn a_login_that_cannot_be_saved_revokes_the_new_key_and_keeps_the_hold_until_then() {
+    for status in [204u16, 500] {
+        let gate = Gate::new();
+        let reached = Arc::new(Mutex::new(false));
+        let (gate_handler, reached_handler) = (gate.clone(), reached.clone());
+        let server = Server::answering(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("POST", "/device/code") => json(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+            ("POST", "/device/token") => json(200, &token_body("new-token", "me@example.com", KEY_ID)),
+            ("DELETE", p) if p.starts_with("/keys/") => {
+                *lock(&reached_handler) = true;
+                gate_handler.wait();
+                NetReply::Answer(status, String::new(), Vec::new())
+            }
+            _ => NetReply::Status(404),
+        });
+        let t = setup(None);
+        *lock(&t.readest_base) = server.base.clone();
+        *lock(&t.clock) = Some(Instant::now());
+        let (keeper, reach) = wifi_reach();
+        let mut hooks = super::hooks(&t.fake, &t.config, &t.stored, &t.opened, reach, &t.readest_base, &t.clock);
+        hooks.save_readest = Box::new(|_| false);
+        let service = Service::with(State::path(&t.data), hooks);
+        service.wait_idle();
+        assert!(service.sign_in());
+        service.wait_idle();
+        assert!(matches!(service.sign_in_step(), SignInStep::Code { .. }));
+        advance(&t, Duration::from_secs(5));
+        service.nudge_sign_in();
+        let started = Instant::now();
+        while !*lock(&reached) {
+            assert!(started.elapsed() < Duration::from_secs(5), "the DELETE never started ({status})");
+            std::thread::yield_now();
+        }
+        assert!(keeper.held(), "the hold stays until the revoke returns ({status})");
+        gate.open();
+        service.wait_idle();
+        assert!(!keeper.held(), "the hold ends after the revoke ({status})");
+        assert_eq!(service.sign_in_step(), SignInStep::Failed(ReadestError::Storage), "{status}");
+        assert_eq!(lock(&t.config).readest, ReadestLogin::default(), "{status}");
+        assert_eq!(
+            server.paths(),
+            ["/device/code".to_string(), "/device/token".to_string(), format!("/keys/{KEY_ID}")],
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn a_sleep_before_a_queued_sign_in_or_sign_out_stops_it() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        ("DELETE", _) => NetReply::Answer(204, String::new(), Vec::new()),
+        _ => NetReply::Status(404),
+    });
+    let (gate, entered, reach) = gated_reach();
+    let t = setup_with(Some(Direction::Automatic), reach);
+    *lock(&t.readest_base) = server.base.clone();
+    *lock(&t.clock) = Some(Instant::now());
+    let _ = t.service.ask(Asker::Settings, Ask::Check);
+    wait_entered(&entered);
+    assert!(t.service.sign_in());
+    assert_eq!(t.service.sign_in_step(), SignInStep::Waiting);
+    t.service.sleeping();
+    gate.open();
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "a slept sign-in ends matching no saved login");
+    assert!(server.paths().is_empty(), "the slept sign-in never starts");
+
+    let (gate, entered, reach) = gated_reach();
+    let t = setup_with(Some(Direction::Automatic), reach);
+    *lock(&t.readest_base) = server.base.clone();
+    {
+        let mut config = lock(&t.config);
+        config.preset = Preset::Readest;
+        config.readest =
+            ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+    }
+    let _ = t.service.ask(Asker::Settings, Ask::Check);
+    wait_entered(&entered);
+    assert!(t.service.sign_out(KEY_ID.into()));
+    assert_eq!(t.service.sign_in_step(), SignInStep::SigningOut);
+    t.service.sleeping();
+    gate.open();
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::SignedIn, "a slept sign-out ends matching the saved login");
+    assert_eq!(lock(&t.config).readest.key, "saved-key", "the login stays");
+    assert!(server.paths().is_empty(), "the slept sign-out never revokes the key");
+}
+
+#[test]
+fn quitting_stops_a_sign_in_before_its_next_poll() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        ("POST", "/device/token") => json(400, r#"{"error":"authorization_pending"}"#),
+        _ => NetReply::Status(404),
+    });
+    let (keeper, reach) = wifi_reach();
+    let t = setup_with(None, reach);
+    *lock(&t.readest_base) = server.base.clone();
+    *lock(&t.clock) = Some(Instant::now());
+    start_sign_in(&t);
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
+    assert!(keeper.held());
+    assert!(t.service.quit(Duration::from_secs(1)));
+    assert!(!keeper.held(), "quitting releases the hold");
+    tick(&t, Duration::from_secs(5));
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
+    assert_eq!(server.paths(), ["/device/code"], "no poll starts once quitting");
 }
 
 #[test]

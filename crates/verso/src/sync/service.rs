@@ -78,10 +78,17 @@
 //!   answered whatever the settings (Off answers an error). At most [`MAX_REPLIES`]
 //!   wait to be taken: older ones nobody took are dropped.
 //! - Readest sign-in and sign-out (`sign_in`) run before the Off, login and
-//!   state gates. Signing in holds Wi-Fi as *Sync now* does and polls on a
-//!   deadline in the wait loop; the resulting account is saved through
-//!   `Hooks::save_readest` and its step is read from `Shared` by the Server
-//!   page (`Service::sign_in_step`). Their failures never reach
+//!   state gates. The Server page sends them through [`Service::sign_in`],
+//!   [`Service::cancel_sign_in`], [`Service::sign_out`] and
+//!   [`Service::forget_readest`], which set the step as they send the job so
+//!   older queued jobs don't overwrite it; a sign-in or sign-out queued
+//!   before a sleep doesn't start after it. Signing in holds Wi-Fi as *Sync
+//!   now* does and polls on a deadline in the wait loop, 5 s slower after a
+//!   429 or `slow_down` (at most 60 s) and never once quitting; an approved
+//!   login is saved through `Hooks::save_readest` (its key revoked, best
+//!   effort, if saving fails) and its step is read from `Shared` by the
+//!   Server page (`Service::sign_in_step`). *Sign out anyway* clears the
+//!   login locally with no network or Wi-Fi hold. Their failures never reach
 //!   `outcome()` and change no sync back-off, `Status.last` or 401 stop;
 //!   codes, keys, key ids, usernames and device codes are never logged.
 //!
@@ -178,15 +185,20 @@ pub enum Job {
     Check { id: u64 },
     /// Starts a Readest sign-in: fetches a code to scan or type and polls
     /// until it is approved, expired, cancelled or slept. Runs with sync Off
-    /// and no login; a second one replaces the first.
-    SignIn,
+    /// and no login; a second one replaces the first. `sleeps`:
+    /// `Shared::sleeps` when it was asked; a sleep since then stops it
+    /// before it starts and leaves the step matching the saved login.
+    SignIn { sleeps: u64 },
     /// Cancels a Readest sign-in under way and lets go of Wi-Fi. Leaves an
     /// approval that already saved its login signed in.
     CancelSignIn,
     /// Signs out of Readest: revokes `key_id` on Readest, then clears the
     /// saved login. A 404 counts as already revoked. Runs with sync Off and
-    /// no login.
-    SignOut { key_id: String },
+    /// no login. `sleeps` as for [`Job::SignIn`].
+    SignOut { key_id: String, sleeps: u64 },
+    /// *Sign out anyway*: clears the saved Readest login locally, with no
+    /// network and no Wi-Fi hold. Runs with sync Off and no login.
+    ForgetReadest,
     /// The highlights of the book with this id changed and are saved. Marks
     /// it to send, with no network; taken with sync Off too, so they go
     /// once it is on.
@@ -303,6 +315,13 @@ pub(crate) struct Hooks {
 
 enum Message {
     Job(Box<Job>),
+    /// A sign-in action from `Service`: `call` is the newest action's
+    /// number and `sleeps` the count when it was asked.
+    SignIn {
+        call: u64,
+        sleeps: u64,
+        job: Box<Job>,
+    },
     /// Answers once every job before it has run.
     Ping(mpsc::Sender<()>),
     /// The device is going to sleep: cancels a Readest sign-in and lets go
@@ -334,10 +353,13 @@ struct Shared {
     /// Verso is quitting: sending highlights stops for the jobs behind it.
     quitting: bool,
     /// How many times the device went to sleep: each ends *Sync now*'s
-    /// highlights.
+    /// highlights, and stops a queued Readest sign-in or sign-out.
     sleeps: u64,
     /// What the Server page shows for Readest signing in or out.
     sign_in: SignInStep,
+    /// The newest Readest sign-in action asked for; older queued jobs don't
+    /// change `sign_in`.
+    sign_in_call: u64,
 }
 
 /// The handle in `Store`. Dropping it ends the thread after its job.
@@ -418,6 +440,59 @@ impl Service {
     /// Sends `job`; false when the thread isn't running.
     pub fn send(&self, job: Job) -> bool {
         lock(&self.jobs).as_ref().is_some_and(|tx| tx.send(Message::Job(Box::new(job))).is_ok())
+    }
+
+    /// Sends a sign-in action while recording `call` and showing `step`
+    /// (if any) before the worker can publish anything for it. False when
+    /// the thread isn't running, leaving the step as it was.
+    fn send_sign_in_action(&self, step: Option<SignInStep>, job: impl FnOnce(u64) -> Job) -> bool {
+        let mut shared = lock(&self.shared);
+        let call = shared.sign_in_call + 1;
+        let sleeps = shared.sleeps;
+        let job = job(sleeps);
+        let sent = lock(&self.jobs)
+            .as_ref()
+            .is_some_and(|tx| tx.send(Message::SignIn { call, sleeps, job: Box::new(job) }).is_ok());
+        if !sent {
+            return false;
+        }
+        shared.sign_in_call = call;
+        let waker = match step {
+            Some(step) if shared.sign_in != step => {
+                shared.sign_in = step;
+                shared.waker.clone()
+            }
+            _ => None,
+        };
+        drop(shared);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        true
+    }
+
+    /// Asks Readest for a sign-in code and polls until it ends. Shows
+    /// `Waiting` as it sends the job; false when the thread isn't running.
+    pub fn sign_in(&self) -> bool {
+        self.send_sign_in_action(Some(SignInStep::Waiting), |sleeps| Job::SignIn { sleeps })
+    }
+
+    /// Cancels a Readest sign-in under way; false when the thread isn't
+    /// running.
+    pub fn cancel_sign_in(&self) -> bool {
+        self.send_sign_in_action(None, |_| Job::CancelSignIn)
+    }
+
+    /// Signs out of Readest by revoking `key_id`. Shows `SigningOut` as it
+    /// sends the job; false when the thread isn't running.
+    pub fn sign_out(&self, key_id: String) -> bool {
+        self.send_sign_in_action(Some(SignInStep::SigningOut), |sleeps| Job::SignOut { key_id, sleeps })
+    }
+
+    /// *Sign out anyway*: clears the saved Readest login locally; false when
+    /// the thread isn't running.
+    pub fn forget_readest(&self) -> bool {
+        self.send_sign_in_action(None, |_| Job::ForgetReadest)
     }
 
     /// Called when a reply is ready to take.
@@ -857,6 +932,9 @@ impl Worker {
             if self.cancel_sign_in_if_slept() {
                 continue;
             }
+            if self.cancel_sign_in_if_quitting() {
+                continue;
+            }
             let now = self.now();
             // A back-off with positions or highlights still to send or a
             // check due retries by itself. A check still due after the back-off
@@ -901,7 +979,9 @@ impl Worker {
             };
             match message {
                 Message::Job(job) => self.job(*job),
+                Message::SignIn { call, sleeps, job } => self.sign_in_action(*job, call, sleeps),
                 Message::Ping(done) => {
+                    self.cancel_sign_in_if_quitting();
                     let _ = done.send(());
                 }
                 Message::Sleep => self.sign_in_sleep(),
@@ -939,49 +1019,34 @@ impl Worker {
             Job::Annotated { ref book } => return self.annotated(book),
             Job::HighlightsOn => return self.highlights_on(),
             // Before the Off, login and state gates.
-            Job::SignIn => return self.sign_in_job(),
-            Job::CancelSignIn => return self.cancel_sign_in_job(),
-            Job::SignOut { ref key_id } => return self.sign_out_job(key_id.clone()),
+            Job::SignIn { sleeps } => {
+                let call = self.raw_sign_in_call();
+                return self.sign_in_job(sleeps, call);
+            }
+            Job::CancelSignIn => {
+                let call = self.raw_sign_in_call();
+                return self.cancel_sign_in_job(call);
+            }
+            Job::SignOut { ref key_id, sleeps } => {
+                let call = self.raw_sign_in_call();
+                return self.sign_out_job(key_id, sleeps, call);
+            }
+            Job::ForgetReadest => {
+                let sleeps = lock(&self.shared).sleeps;
+                let call = self.raw_sign_in_call();
+                return self.forget_readest_job(sleeps, call);
+            }
             _ => {}
         }
         self.answered = false;
         let config = (self.hooks.config)();
-        // Another login's job scopes the state to it.
-        self.rest.take_if(|rest| !rest.allowed(&config));
-        if !config.on {
+        if let Err(error) = self.scope_login(&config) {
             // Settings and the Top Drawer wait for these.
             if let Job::SyncNow { id, .. } | Job::Check { id } = job {
-                self.reply(Reply::Answered { id, result: Err(SyncError::Off) });
+                self.reply(Reply::Answered { id, result: Err(error) });
             }
             return;
         }
-        if !config.has_login() {
-            if let Job::SyncNow { id, .. } | Job::Check { id } = job {
-                self.reply(Reply::Answered { id, result: Err(SyncError::NoLogin) });
-            }
-            return;
-        }
-        if !self.loaded() {
-            // Positions stay in `books/<id>.json`: the next open or close
-            // queues them again.
-            if let Job::SyncNow { id, .. } | Job::Check { id } = job {
-                self.reply(Reply::Answered { id, result: Err(SyncError::Storage) });
-            }
-            return;
-        }
-        let login = config.login();
-        let fingerprint = login.fingerprint();
-        if self.state.login != fingerprint || self.last_login.as_ref().is_some_and(|old| *old != login) {
-            // A corrected or new login leaves the old login's back-off
-            // behind: the failure was never this login's.
-            self.backoff.succeed();
-        }
-        self.last_login = Some(login.clone());
-        if self.state.for_login(&fingerprint) {
-            self.save();
-        }
-        self.highlights_login(&login.account());
-        self.drop_untaken(&config);
         match job {
             Job::Pull { book, generation, trigger, battery } => {
                 // An open that has been replaced: its reply would be dropped
@@ -1143,8 +1208,55 @@ impl Worker {
                 }
             }
             // Taken before the gates.
-            Job::Annotated { .. } | Job::HighlightsOn | Job::SignIn | Job::CancelSignIn | Job::SignOut { .. } => {}
+            Job::Annotated { .. }
+            | Job::HighlightsOn
+            | Job::SignIn { .. }
+            | Job::CancelSignIn
+            | Job::SignOut { .. }
+            | Job::ForgetReadest => {}
         }
+    }
+
+    /// A raw sign-in job sent through `Service::send` gets the next call
+    /// number, as the `Service` methods do.
+    fn raw_sign_in_call(&self) -> u64 {
+        let mut shared = lock(&self.shared);
+        shared.sign_in_call += 1;
+        shared.sign_in_call
+    }
+
+    /// Scopes the state to `config`'s login as a sync job does: drops
+    /// *Sync now*'s highlights for another login, lifts the old login's
+    /// back-off, saves the login-scoped state and drops books the server
+    /// doesn't take. Returns the login, or why a job can't go on.
+    fn scope_login(&mut self, config: &Config) -> Result<Login, SyncError> {
+        // Another login's job scopes the state to it.
+        self.rest.take_if(|rest| !rest.allowed(config));
+        if !config.on {
+            return Err(SyncError::Off);
+        }
+        if !config.has_login() {
+            return Err(SyncError::NoLogin);
+        }
+        if !self.loaded() {
+            // Positions stay in `books/<id>.json`: the next open or close
+            // queues them again.
+            return Err(SyncError::Storage);
+        }
+        let login = config.login();
+        let fingerprint = login.fingerprint();
+        if self.state.login != fingerprint || self.last_login.as_ref().is_some_and(|old| *old != login) {
+            // A corrected or new login leaves the old login's back-off
+            // behind: the failure was never this login's.
+            self.backoff.succeed();
+        }
+        self.last_login = Some(login.clone());
+        if self.state.for_login(&fingerprint) {
+            self.save();
+        }
+        self.highlights_login(&login.account());
+        self.drop_untaken(config);
+        Ok(login)
     }
 
     /// Whether `state` is the saved one, reading the file again if it

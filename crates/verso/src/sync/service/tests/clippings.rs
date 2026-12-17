@@ -567,7 +567,7 @@ fn sync_now_makes_way_for_a_readest_sign_in_poll() {
     let start = Instant::now();
     *lock(&t.clock) = Some(start);
     t.two_due();
-    t.service.send(Job::SignIn);
+    t.service.sign_in();
     let clock = t.clock.clone();
     t.during_a_batch(move || *lock(&clock) = Some(start + Duration::from_secs(5)));
     assert_eq!(t.sync_now(), Ok(()));
