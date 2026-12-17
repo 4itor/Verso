@@ -429,6 +429,32 @@ impl Client {
         answer(request.header("Content-Type", "application/json").send(json), limit)
     }
 
+    /// POSTs `json` to `url`, otherwise like `get_answer` (no redirects).
+    pub fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        json: &[u8],
+        limit: u64,
+    ) -> Result<Answer, FetchError> {
+        let mut request = self.configure(self.agent.post(url), false);
+        request = request.config().max_redirects(0).build();
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        answer(request.header("Content-Type", "application/json").send(json), limit)
+    }
+
+    /// DELETEs `url`, otherwise like `get_answer` (no redirects).
+    pub fn delete(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
+        let mut request = self.configure(self.agent.delete(url), false);
+        request = request.config().max_redirects(0).build();
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        answer(request.call(), limit)
+    }
+
     /// Like [`Client::get_answer`] (no redirects, whatever its status):
     /// callers that must hold a credential to one origin follow redirects
     /// themselves (see `get_answer`).
@@ -951,6 +977,44 @@ pub(crate) mod tests {
         let server = Server::start(vec![("/a", Reply::Redirect("/b".into())), ("/b", Reply::Redirect("/a".into()))]);
         assert!(matches!(client(2000).get(&server.url("/a"), 100), Err(FetchError::Other(_))));
         assert_eq!(server.paths().len(), MAX_REDIRECTS as usize + 1);
+    }
+
+    #[test]
+    fn json_posts_and_deletes_answer_without_following_redirects_or_exceeding_the_limit() {
+        let server = Server::answering(|r| match r.method.as_str() {
+            "POST" => Reply::Answer(400, "Content-Type: application/json\r\n".into(), b"{\"error\":\"x\"}".to_vec()),
+            "DELETE" => Reply::Answer(204, String::new(), Vec::new()),
+            _ => Reply::Status(404),
+        });
+        let post = client(2000)
+            .post_json(&server.url("/device/token"), &[("Accept", "application/json")], br#"{"device_code":"d"}"#, 100)
+            .unwrap();
+        assert_eq!(
+            (post.status, post.content_type.as_deref(), post.body.as_slice()),
+            (400, Some("application/json"), br#"{"error":"x"}"#.as_slice())
+        );
+        let sent = server.request(0);
+        assert_eq!((sent.method.as_str(), sent.path.as_str()), ("POST", "/device/token"));
+        assert_eq!(sent.header("content-type"), Some("application/json"));
+        assert_eq!(sent.header("accept"), Some("application/json"));
+        assert_eq!(sent.body, r#"{"device_code":"d"}"#);
+        let deleted = client(2000).delete(&server.url("/keys/k"), &[], 100).unwrap();
+        assert_eq!((deleted.status, deleted.body.len()), (204, 0));
+        let sent = server.request(1);
+        assert_eq!((sent.method.as_str(), sent.path.as_str()), ("DELETE", "/keys/k"));
+
+        let redirects = Server::start(vec![
+            ("/post", Reply::Answer(307, "Location: /elsewhere\r\n".into(), Vec::new())),
+            ("/delete", Reply::Answer(302, "Location: /elsewhere\r\n".into(), Vec::new())),
+            ("/elsewhere", Reply::Ok(b"ok".to_vec())),
+        ]);
+        assert_eq!(client(2000).post_json(&redirects.url("/post"), &[], b"{}", 100).unwrap().status, 307);
+        assert_eq!(client(2000).delete(&redirects.url("/delete"), &[], 100).unwrap().status, 302);
+        assert_eq!(redirects.paths(), ["/post", "/delete"], "redirects aren't followed");
+
+        let big = Server::start(vec![("/big", Reply::Ok(vec![b'x'; 101]))]);
+        assert_eq!(client(2000).post_json(&big.url("/big"), &[], b"{}", 100), Err(FetchError::TooLarge(100)));
+        assert_eq!(client(2000).delete(&big.url("/big"), &[], 100), Err(FetchError::TooLarge(100)));
     }
 
     #[test]

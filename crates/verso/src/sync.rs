@@ -16,6 +16,7 @@ use std::path::Path;
 
 pub mod clippings;
 pub mod kosync;
+pub mod readest;
 pub mod service;
 pub mod state;
 #[cfg(test)]
@@ -525,13 +526,15 @@ impl Config {
         };
         Login { preset: self.preset, address, username, key, matching: self.matching }
     }
+    /// The Readest login has a username, key hash and key id.
+    pub fn readest_signed_in(&self) -> bool {
+        !self.readest.username.is_empty() && !self.readest.key.is_empty() && !self.readest.key_id.is_empty()
+    }
     /// The address (a built-in server has its own) and login are all set, so
     /// a request can be tried.
     pub fn has_login(&self) -> bool {
         match self.preset {
-            Preset::Readest => {
-                !self.readest.username.is_empty() && !self.readest.key.is_empty() && !self.readest.key_id.is_empty()
-            }
+            Preset::Readest => self.readest_signed_in(),
             _ => {
                 (self.preset.fixed_address() || !self.address.is_empty())
                     && !self.username.is_empty()

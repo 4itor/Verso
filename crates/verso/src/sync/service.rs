@@ -77,10 +77,20 @@
 //!   Settings and the Top Drawer each take only their own answer; they are
 //!   answered whatever the settings (Off answers an error). At most [`MAX_REPLIES`]
 //!   wait to be taken: older ones nobody took are dropped.
+//! - Readest sign-in and sign-out (`sign_in`) run before the Off, login and
+//!   state gates. Signing in holds Wi-Fi as *Sync now* does and polls on a
+//!   deadline in the wait loop; the resulting account is saved through
+//!   `Hooks::save_readest` and its step is read from `Shared` by the Server
+//!   page (`Service::sign_in_step`). Their failures never reach
+//!   `outcome()` and change no sync back-off, `Status.last` or 401 stop;
+//!   codes, keys, key ids, usernames and device codes are never logged.
 //!
 //! The address, username and key never go into the log.
 use super::state::State;
-use super::{Config, Details, Key, Local, Login, Preset, Remote, Seen, Server, SyncError, WifiRule, fresh, may_push};
+use super::{
+    Config, Details, Key, Local, Login, Preset, ReadestLogin, Remote, Seen, Server, SyncError, WifiRule, fresh,
+    may_push,
+};
 use crate::lock::MutexExt;
 use crate::platform::wifi::{self, Hold, Keeper, Link};
 use crate::platform::{Battery, Waker};
@@ -90,6 +100,10 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 mod clippings;
+mod sign_in;
+#[allow(unused_imports)] // The Server page (Phase 4) and error formatting name it.
+pub use crate::sync::readest::Error as SignInError;
+pub use sign_in::SignInStep;
 
 /// Network errors wait this long before the next try, step by step.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(5 * 60), Duration::from_secs(15 * 60)];
@@ -162,6 +176,17 @@ pub enum Job {
     /// *Test connection*: checks the address and login (Manual too). A
     /// server that didn't take highlights is tried again after it.
     Check { id: u64 },
+    /// Starts a Readest sign-in: fetches a code to scan or type and polls
+    /// until it is approved, expired, cancelled or slept. Runs with sync Off
+    /// and no login; a second one replaces the first.
+    SignIn,
+    /// Cancels a Readest sign-in under way and lets go of Wi-Fi. Leaves an
+    /// approval that already saved its login signed in.
+    CancelSignIn,
+    /// Signs out of Readest: revokes `key_id` on Readest, then clears the
+    /// saved login. A 404 counts as already revoked. Runs with sync Off and
+    /// no login.
+    SignOut { key_id: String },
     /// The highlights of the book with this id changed and are saved. Marks
     /// it to send, with no network; taken with sync Off too, so they go
     /// once it is on.
@@ -264,6 +289,15 @@ pub(crate) struct Hooks {
     /// Each available library book's file by id, to name again a pending
     /// book whose key no longer holds.
     pub book_paths: Box<dyn Fn() -> HashMap<String, PathBuf> + Send>,
+    /// Saves Readest's login in settings.json, or clears it when the login
+    /// is empty: through `Store::update_settings` in the app, serialized
+    /// with other writers and off the UI thread. False when it couldn't be
+    /// saved.
+    pub save_readest: Box<dyn Fn(ReadestLogin) -> bool + Send>,
+    /// Readest's API root; tests point it at a local server.
+    pub readest_base: Box<dyn Fn() -> String + Send>,
+    /// Now, for sign-in polling and expiry deadlines; tests use a fake clock.
+    pub clock: Box<dyn Fn() -> Instant + Send + Sync>,
     pub highlights: clippings::Hooks,
 }
 
@@ -271,6 +305,13 @@ enum Message {
     Job(Box<Job>),
     /// Answers once every job before it has run.
     Ping(mpsc::Sender<()>),
+    /// The device is going to sleep: cancels a Readest sign-in and lets go
+    /// of its Wi-Fi hold.
+    Sleep,
+    /// The sign-in polling or expiry deadline is due (tests wake the loop
+    /// after moving their fake clock).
+    #[cfg(test)]
+    SignInTick,
     /// The back-off ends now.
     #[cfg(test)]
     Retry,
@@ -295,6 +336,8 @@ struct Shared {
     /// How many times the device went to sleep: each ends *Sync now*'s
     /// highlights.
     sleeps: u64,
+    /// What the Server page shows for Readest signing in or out.
+    sign_in: SignInStep,
 }
 
 /// The handle in `Store`. Dropping it ends the thread after its job.
@@ -307,6 +350,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock_unpoisoned()
 }
 
+/// Saves Readest's login through `Store::update_settings`, serialized with
+/// the UI's settings writes, so a stale copy never overwrites other edits and
+/// the cached settings the UI reads change with it. Call on `verso-sync`, not
+/// the UI thread, and with no sync lock held across the write.
+fn save_readest_login(store: &crate::store::Store, login: ReadestLogin) -> bool {
+    match store.update_settings(|settings| settings.progress_sync.readest = login) {
+        Ok(_) => true,
+        Err(e) => {
+            log::error!("saving the Readest login: {e:#}");
+            false
+        }
+    }
+}
+
 impl Service {
     /// The service for the device. `store` is a clone without the service
     /// handles, so the thread holds no cycle back to it.
@@ -315,6 +372,7 @@ impl Service {
         let books = store.clone();
         let library = store.clone();
         let paths = store.clone();
+        let login_store = store.clone();
         let highlights = clippings::Hooks::new(&store);
         let hooks = Hooks {
             config: Box::new(move || store.settings().progress_sync),
@@ -330,6 +388,9 @@ impl Service {
             seen: Box::new(move |id| books.book(id).sync_seen),
             opened_books: Box::new(move || opened_books(&library)),
             book_paths: Box::new(move || book_paths(&paths)),
+            save_readest: Box::new(move |login| save_readest_login(&login_store, login)),
+            readest_base: Box::new(|| super::kosync::READEST_SERVER.to_owned()),
+            clock: Box::new(Instant::now),
             highlights,
         };
         Arc::new(Self::with(path, hooks))
@@ -451,9 +512,32 @@ impl Service {
         lock(&self.shared).status.clone()
     }
 
+    /// What the Server page shows for Readest signing in or out. Changes
+    /// wake the page like replies do.
+    pub fn sign_in_step(&self) -> SignInStep {
+        lock(&self.shared).sign_in.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_status(&self, status: Status) {
         lock(&self.shared).status = status;
+    }
+
+    /// Sends the sign-in deadline tick without waiting (tests that hold a
+    /// poll request open).
+    #[cfg(test)]
+    pub(crate) fn nudge_sign_in(&self) {
+        if let Some(jobs) = lock(&self.jobs).as_ref() {
+            let _ = jobs.send(Message::SignInTick);
+        }
+    }
+
+    /// Lets the wait loop act on its sign-in deadlines after a test moved
+    /// the fake clock.
+    #[cfg(test)]
+    pub(crate) fn tick_sign_in(&self) {
+        self.nudge_sign_in();
+        self.wait_idle();
     }
 
     /// Ends the back-off as its timer would.
@@ -465,9 +549,13 @@ impl Service {
     }
 
     /// The device is going to sleep: *Sync now*'s highlights end after the
-    /// request under way and let go of Wi-Fi (what is left stays due).
+    /// request under way and let go of Wi-Fi (what is left stays due), and
+    /// a Readest sign-in is cancelled.
     pub fn sleeping(&self) {
         lock(&self.shared).sleeps += 1;
+        if let Some(jobs) = lock(&self.jobs).as_ref() {
+            let _ = jobs.send(Message::Sleep);
+        }
     }
 
     #[cfg(test)]
@@ -694,6 +782,13 @@ struct Worker {
     highlights: clippings::Highlights,
     /// *Sync now*'s highlights, set aside for the jobs that came meanwhile.
     rest: Option<clippings::Rest>,
+    /// A Readest device-code sign-in waiting for approval. Its device code
+    /// is a secret and stays only here in memory.
+    sign_in: Option<sign_in::ActiveSignIn>,
+    /// The login the last sync job ran under, so a changed one (including a
+    /// new Readest key, which the account fingerprint leaves out) lifts the
+    /// old login's back-off.
+    last_login: Option<Login>,
     shared: Arc<Mutex<Shared>>,
     rx: mpsc::Receiver<Message>,
     /// A message `job_waiting` took from `rx`: the next to run.
@@ -705,7 +800,7 @@ struct Worker {
 impl Worker {
     fn new(path: PathBuf, hooks: Hooks, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Message>) -> Self {
         let state = load_state(&path);
-        Self {
+        let mut worker = Self {
             highlights: clippings::Highlights::new(&path),
             path,
             loaded: state.is_some(),
@@ -718,11 +813,20 @@ impl Worker {
             stopped: None,
             answered: false,
             rest: None,
+            sign_in: None,
+            last_login: None,
             shared,
             rx,
             next: None,
             pings: Vec::new(),
-        }
+        };
+        worker.init_sign_in_step();
+        worker
+    }
+
+    /// The current time's source (a fake clock in tests).
+    fn now(&self) -> Instant {
+        (self.hooks.clock)()
     }
 
     /// Whether a job waits behind the one running (or the handle is gone),
@@ -747,6 +851,10 @@ impl Worker {
                     let _ = done.send(());
                 }
             }
+            if self.cancel_sign_in_if_slept() {
+                continue;
+            }
+            let now = self.now();
             // A back-off with positions or highlights still to send or a
             // check due retries by itself. A check still due after the back-off
             // ended early (a successful Test connection) runs now.
@@ -757,24 +865,35 @@ impl Worker {
                         || self.highlights_due(&(self.hooks.config)());
                     due.then_some(until)
                 }
-                None => self.check_due.map(|_| Instant::now()),
+                None => self.check_due.map(|_| now),
             };
-            let retry_now = retry.is_some_and(|until| until <= Instant::now());
-            if !retry_now && self.rest.is_some() && !self.job_waiting() {
+            let retry_now = retry.is_some_and(|until| until <= now);
+            // A Readest sign-in polls on its interval and ends at its
+            // expiry, between other jobs.
+            let sign_in_at = self.sign_in_deadline();
+            let sign_in_now = sign_in_at.is_some_and(|at| at <= now);
+            if !retry_now && !sign_in_now && self.rest.is_some() && !self.job_waiting() {
                 self.resume_highlights();
                 continue;
             }
             let message = match retry {
                 _ if retry_now => Message::Job(Box::new(self.retry())),
+                _ if sign_in_now => {
+                    self.sign_in_due();
+                    continue;
+                }
                 _ if self.next.is_some() => self.next.take().expect("just checked"),
-                Some(until) => match self.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                    Ok(message) => message,
-                    Err(mpsc::RecvTimeoutError::Timeout) => Message::Job(Box::new(self.retry())),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-                None => match self.rx.recv() {
-                    Ok(message) => message,
-                    Err(_) => break,
+                _ => match retry.into_iter().chain(sign_in_at).min() {
+                    Some(until) => match self.rx.recv_timeout(until.saturating_duration_since(now)) {
+                        Ok(message) => message,
+                        // Recompute which deadline is due.
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match self.rx.recv() {
+                        Ok(message) => message,
+                        Err(_) => break,
+                    },
                 },
             };
             match message {
@@ -782,6 +901,9 @@ impl Worker {
                 Message::Ping(done) => {
                     let _ = done.send(());
                 }
+                Message::Sleep => self.sign_in_sleep(),
+                #[cfg(test)]
+                Message::SignInTick => self.sign_in_due(),
                 #[cfg(test)]
                 Message::Retry => {
                     let job = self.retry();
@@ -813,6 +935,10 @@ impl Worker {
         match job {
             Job::Annotated { ref book } => return self.annotated(book),
             Job::HighlightsOn => return self.highlights_on(),
+            // Before the Off, login and state gates.
+            Job::SignIn => return self.sign_in_job(),
+            Job::CancelSignIn => return self.cancel_sign_in_job(),
+            Job::SignOut { ref key_id } => return self.sign_out_job(key_id.clone()),
             _ => {}
         }
         self.answered = false;
@@ -840,16 +966,18 @@ impl Worker {
             }
             return;
         }
-        let fingerprint = config.login().fingerprint();
-        if self.state.login != fingerprint {
-            // A corrected login leaves the old address's back-off behind:
-            // the failure was never this server's.
+        let login = config.login();
+        let fingerprint = login.fingerprint();
+        if self.state.login != fingerprint || self.last_login.as_ref().is_some_and(|old| *old != login) {
+            // A corrected or new login leaves the old login's back-off
+            // behind: the failure was never this login's.
             self.backoff.succeed();
         }
+        self.last_login = Some(login.clone());
         if self.state.for_login(&fingerprint) {
             self.save();
         }
-        self.highlights_login(&config.login().account());
+        self.highlights_login(&login.account());
         self.drop_untaken(&config);
         match job {
             Job::Pull { book, generation, trigger, battery } => {
@@ -1012,7 +1140,7 @@ impl Worker {
                 }
             }
             // Taken before the gates.
-            Job::Annotated { .. } | Job::HighlightsOn => {}
+            Job::Annotated { .. } | Job::HighlightsOn | Job::SignIn | Job::CancelSignIn | Job::SignOut { .. } => {}
         }
     }
 

@@ -324,7 +324,15 @@ fn a_server_without_the_api_is_remembered_until_test_connection() {
 
 impl Setup {
     fn hooks(&self) -> Hooks {
-        super::hooks(&self.fake, &self.config, &self.stored, &self.opened, Box::new(|_, _, _| Ok(None)))
+        super::hooks(
+            &self.fake,
+            &self.config,
+            &self.stored,
+            &self.opened,
+            Box::new(|_, _, _| Ok(None)),
+            &self.readest_base,
+            &self.clock,
+        )
     }
 }
 

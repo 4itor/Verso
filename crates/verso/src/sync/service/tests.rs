@@ -4,6 +4,7 @@ use crate::sync::{Direction, Matching, Preset};
 use std::path::Path;
 
 mod clippings;
+mod sign_in;
 
 /// A server in memory: one record per key, and every request it saw.
 #[derive(Default)]
@@ -110,6 +111,10 @@ pub(crate) struct Setup {
     pub stored: Arc<Mutex<Option<Seen>>>,
     /// What `opened_books` returns during backfill.
     pub opened: Arc<Mutex<Option<Vec<OpenedBook>>>>,
+    /// The Readest API root the hooks use.
+    pub readest_base: Arc<Mutex<String>>,
+    /// A fake clock for sign-in deadlines, when set.
+    pub clock: Arc<Mutex<Option<Instant>>>,
     pub service: Arc<Service>,
 }
 
@@ -148,22 +153,29 @@ fn setup_then(direction: Option<Direction>, reach: Box<Reach>, before: impl FnOn
     }));
     let stored = Arc::new(Mutex::new(None));
     let opened = Arc::new(Mutex::new(None));
+    let readest_base = Arc::new(Mutex::new(crate::sync::kosync::READEST_SERVER.to_owned()));
+    let clock = Arc::new(Mutex::new(None));
     before(&data);
-    let hooks = hooks(&fake, &config, &stored, &opened, reach);
+    let hooks = hooks(&fake, &config, &stored, &opened, reach, &readest_base, &clock);
     let service = Arc::new(Service::with(State::path(&data), hooks));
-    Setup { _dir: dir, data, book, fake, config, stored, opened, service }
+    Setup { _dir: dir, data, book, fake, config, stored, opened, readest_base, clock, service }
 }
 
 /// The service's view of the test's world.
-fn hooks(
+pub(super) fn hooks(
     fake: &Arc<Fake>,
     config: &Arc<Mutex<Config>>,
     stored: &Arc<Mutex<Option<Seen>>>,
     opened: &Arc<Mutex<Option<Vec<OpenedBook>>>>,
     reach: Box<Reach>,
+    readest_base: &Arc<Mutex<String>>,
+    clock: &Arc<Mutex<Option<Instant>>>,
 ) -> Hooks {
-    let (server, settings, read, library) = (fake.clone(), config.clone(), stored.clone(), opened.clone());
+    let (server, settings, saved, read, library) =
+        (fake.clone(), config.clone(), config.clone(), stored.clone(), opened.clone());
     let paths = opened.clone();
+    let readest = readest_base.clone();
+    let clock = clock.clone();
     Hooks {
         config: Box::new(move || lock(&settings).clone()),
         server: Box::new(move |config, device_id, bound| {
@@ -177,6 +189,12 @@ fn hooks(
             let books = lock(&paths).clone().unwrap_or_default();
             books.into_iter().map(|b| (b.id, b.path)).collect()
         }),
+        save_readest: Box::new(move |login| {
+            lock(&saved).readest = login;
+            true
+        }),
+        readest_base: Box::new(move || lock(&readest).clone()),
+        clock: Box::new(move || lock(&clock).unwrap_or_else(Instant::now)),
         highlights: clippings::hooks(fake),
     }
 }
