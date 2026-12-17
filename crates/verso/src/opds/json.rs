@@ -125,10 +125,13 @@ pub fn is_json_content_type(content_type: &str) -> bool {
 
 /// The feed a body holds: OPDS 2 when its type says so, else OPDS 1 —
 /// and when the type says neither, by the body's first non-whitespace
-/// byte (`{` is JSON, `<` is XML). Callers refuse an HTML document
-/// first (see [`super::atom::looks_like_html`]), so a login page never
-/// reaches either parser.
+/// byte (`{` is JSON, `<` is XML). A body that opens an HTML document
+/// (a login page, a captive portal) is [`NotCatalog`] before either
+/// parser sees it. An HTML *type* is not: some servers label real
+/// feeds `text/html` (chitanka.info), and the parsers refuse any body
+/// that isn't a feed.
 pub fn parse_any(bytes: &[u8], final_url: &str, content_type: &str) -> Result<Feed> {
+    ensure!(!super::atom::opens_html_document(bytes), NotCatalog);
     if is_json_content_type(content_type) {
         return parse(bytes, final_url, charset_of(content_type));
     }

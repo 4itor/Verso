@@ -2229,7 +2229,6 @@ web-new-name-label = Новое имя
 web-no-folders-here = Здесь нет папок.
 web-ok = ОК
 web-provider-google = Google Переводчик
-web-readonly = Только чтение
 web-rename = Переименовать
 web-rename-confirm-title = Переименовать «{ $name }»?
 web-rename-dialog-title = Переименовать «{ $name }»

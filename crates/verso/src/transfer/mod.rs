@@ -664,6 +664,7 @@ fn run(device: &Device, shared: &Shared, waker: &Waker, label: &str) {
         drop(hold);
         return fail(Failure::Wifi);
     }
+    log::info!("Wi-Fi transfer: Wi-Fi on after {:.1?}", started.elapsed());
     shared.lock().wifi = Some(hold);
     if stopping() {
         return;
@@ -762,10 +763,11 @@ fn run(device: &Device, shared: &Shared, waker: &Waker, label: &str) {
             let named = before.2.is_none() && state.hostname.is_some();
             if state.phase != before.0 || state.address != before.1 || named {
                 log::info!(
-                    "Wi-Fi transfer: {:?}, address: {}, name advertised: {}",
+                    "Wi-Fi transfer: {:?}, address: {}, name advertised: {}, {:.1?} after start",
                     state.phase,
                     state.address.map_or_else(|| "none".to_owned(), |a| a.to_string()),
-                    state.hostname.is_some()
+                    state.hostname.is_some(),
+                    started.elapsed()
                 );
             }
             state.revision += 1;

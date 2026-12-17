@@ -1,7 +1,7 @@
 //! Shared helpers for the top drawer tests: drawers, taps, network states
 //! and `FakeNet`, which `app/drawer.rs` also uses. The tests are in `tests/`.
 
-use super::layout::MIN_ROW_TILE_MM;
+use super::layout::{MIN_ROW_TILE_MM, row_parts};
 use super::*;
 use crate::geom::Point;
 use crate::gfx::Canvas;

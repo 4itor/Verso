@@ -26,6 +26,13 @@ fn html_body_is_not_a_catalogue() {
 }
 
 #[test]
+fn content_after_the_feed_is_ignored() {
+    // Cloudflare appends its challenge script after `</feed>` (chitanka.info).
+    let body = feed_with("") + "<script>if(a&&b){x()}</script>";
+    assert_eq!(parse_str(&body).title, "Catalogue");
+}
+
+#[test]
 fn text_html_and_xhtml_summaries_become_html() {
     let feed = parse_str(&feed_with(
         r#"<entry><id>1</id><title>Text book</title><summary type="text">A &amp; B &lt;tag&gt;</summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="a.epub"/></entry><entry><id>2</id><title>Html book</title><summary type="html">&lt;p&gt;Hi&lt;/p&gt;</summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="b.epub"/></entry><entry><id>3</id><title>Xhtml book</title><summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>One &amp; two</p><br/></div></summary><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="c.epub"/></entry><entry><id>4</id><title>Content book</title><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>From content</p></div></content><link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="d.epub"/></entry>"#,

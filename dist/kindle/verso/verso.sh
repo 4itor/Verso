@@ -271,22 +271,34 @@ restore_page_keys() {
 
 # Amazon's auto brightness (powerd's flAuto, on Kindles with a light sensor)
 # keeps moving the light while the Kindle UI is paused, against the level
-# Verso sets, its own Auto on or off. Off while Verso runs, after noting it
-# was on (once: a marker left by a killed launch already says so). Without a
-# sensor flAuto reads 0 or nothing, and nothing changes.
+# Verso sets. Off at launch; Verso turns it on while its own Auto is on
+# (crates/verso/src/platform/ambient.rs). The launch state, 0 or 1, is noted
+# once: a marker left by a killed launch already has it. Without a sensor
+# flAuto reads 0 or nothing, and nothing changes.
 pause_auto_light() {
-    if [ ! -f "${AUTO_LIGHT_MARKER}" ]; then
-        [ "$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)" = 1 ] || return 0
-        : >"${AUTO_LIGHT_MARKER}"
-    fi
+    launch="$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)"
+    case "${launch}" in
+        0 | 1) ;;
+        *) return 0 ;;
+    esac
+    [ -f "${AUTO_LIGHT_MARKER}" ] || echo "${launch}" >"${AUTO_LIGHT_MARKER}"
+    [ "${launch}" = 1 ] || return 0
     lipc-set-prop com.lab126.powerd flAuto 0 2>>"${LOG}" || true
     log "paused Amazon's auto brightness"
 }
 
-# Turns Amazon's auto brightness back on if pause_auto_light turned it off.
+# Puts Amazon's auto brightness back to its launch state. An empty marker, as
+# launchers up to 0.6.1 left, means it was on.
 restore_auto_light() {
     [ -f "${AUTO_LIGHT_MARKER}" ] || return 0
+    launch="$(cat "${AUTO_LIGHT_MARKER}" 2>/dev/null)"
     rm -f "${AUTO_LIGHT_MARKER}"
+    if [ "${launch}" = 0 ]; then
+        [ "$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)" = 1 ] || return 0
+        lipc-set-prop com.lab126.powerd flAuto 0 2>>"${LOG}" || true
+        log "turned Amazon's auto brightness back off"
+        return 0
+    fi
     lipc-set-prop com.lab126.powerd flAuto 1 2>>"${LOG}" || true
     log "turned Amazon's auto brightness back on"
 }

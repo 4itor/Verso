@@ -56,12 +56,12 @@ instead.
   permission or database error, run each one as
   `/var/local/kmc/bin/su -c "<command>"` instead.
 - **KPM without Wi-Fi:** this needs kTerm already installed, or SSH. Download
-  the `.kpkg` file from the release, such as `verso-0.6.0.kpkg`. Copy it over
+  the `.kpkg` file from the release, such as `verso-0.6.2.kpkg`. Copy it over
   USB to the top folder of the Kindle drive, next to the `documents` folder,
   not inside it. Keep its name exactly as it is; some browsers add `.gz` or
   `.tar` to it, so remove anything added. Eject the Kindle, open kTerm and run
   the command with the real file name, for example
-  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.0.kpkg`.
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.2.kpkg`.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
@@ -239,7 +239,9 @@ only such files is hidden.
 - **Covers** (**Settings → Library → Covers**):
   - **Folder previews**: **Stack** (default, three covers with the book you read
     last in front), **Latest** (the cover of the book you read last under a
-    folder tab), or **Icon** (a folder icon with the number of books).
+    folder tab), or **Icon** (a folder icon with the number of books). A book
+    without a cover shows its title and author on a plain card, as it does on
+    its own.
   - **Stretch covers to fill** (off by default): stretches book covers to fill
     their 2:3 frame without margins, instead of keeping their original aspect
     ratio.
@@ -583,19 +585,16 @@ date and time, such as `2026-12-08 14-03-21.png`, in the
 **Auto** sets the brightness from the light around you. It is experimental and
 off by default. Only Kindles with a light sensor have the button, such as the
 Paperwhite Signature Edition, the Colorsoft, the Oasis, the Voyage and the
-Scribe. When Auto is on, Verso checks the light every few seconds while the
-Kindle is awake. When you turn Auto on, the brightness changes at once. After
-that, when the room gets darker or brighter, the brightness follows within
-about ten seconds, in one change. A dark room gets a dim light, and a brighter
-room gets a brighter one, so the screen doesn't glare at night. In direct
-sunlight the light turns off, because the screen reads well without it. Warmth
-stays where you set it. Moving the Light slider or tapping **Light** turns Auto off,
-but changing Warmth doesn't. When you turn Auto off, the brightness stays where
-Auto left it.
+Scribe. Auto uses the Kindle's own automatic brightness, so the light behaves
+as it does in Amazon's reader. The brightness changes when the light around you
+changes. It may stay the same when you turn Auto on, if it already suits the
+room. The Light slider follows within a few seconds. Warmth stays where you set
+it. Moving the Light slider or tapping **Light** turns Auto off, but changing
+Warmth doesn't. When you turn Auto off, the brightness stays where Auto left it.
 
-While Verso is open, it pauses the Kindle's own automatic brightness, so the
-two don't both move the light. The Kindle's setting comes back when you leave
-Verso.
+Verso's Auto is separate from the automatic brightness in the Kindle's
+settings. While Verso is open, only Verso's Auto counts. The Kindle's setting
+comes back when you leave Verso.
 
 **Orientation** (also in **Settings → Display**) shows four arrows: tap the one
 on the side that should be the top. Oasis Kindles and the Kindle Scribe 2
@@ -1136,7 +1135,10 @@ when you exit to connect over USB, or after 10 minutes without activity.
   *Everything*. You can upload, download, rename, move and delete files.
   System folders are hidden. Verso's own app and live data, and common
   jailbreak tools (KUAL, MRInstaller, usbnet and others), are read-only
-  unless developer mode is on. Deleting a library folder or a KOReader folder
+  unless developer mode is on, and show a lock. Folders that Verso or the
+  Kindle needs in place, such as `documents` and `extensions`, show an
+  info icon: you can add files to them, but you can't rename, move or delete
+  them. Point at or tap a lock or an info icon to see why. Deleting a library folder or a KOReader folder
   asks you to confirm twice. `settings.json` and `catalogs.json` in
   `/mnt/us/verso/data/` hold your passwords and keys, so they can't be
   downloaded.
@@ -1600,7 +1602,9 @@ shows no firmware version there yet.
 
 - **Device:** the model, the firmware version, the Verso version with its
   build, and the uptime since the Kindle last restarted (on older Kindles
-  that is time awake, as their clock stops while asleep).
+  that is time awake, as their clock stops while asleep). **IP address** is
+  the Kindle's address on your Wi-Fi network, or **Not connected** when Wi-Fi
+  is off or hasn't joined a network.
 - **Resources:** **RAM free / total** is the memory still available to
   apps, then all the memory the Kindle has. **Verso RAM used** is how much
   of it Verso itself holds. **Storage free / total** is the space left for
@@ -1699,7 +1703,7 @@ To save a problem report, use **Settings → Help → Create problem report**, o
 unexpectedly, it saves a `crash-*.txt` there too, keeping the newest five.
 
 A report includes a summary of recent sessions, the version, the update state,
-settings that don't identify you, up to 1,000 lines of log and hardware
+settings that don't identify you, up to 10,000 lines of log and hardware
 diagnostics. Book paths, library folders, API keys and the device's name are
 left out or replaced with `<book N>` or `<redacted>`. Local network (LAN) IP
 addresses are kept. Dictionary names, the names of connected remotes, and

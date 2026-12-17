@@ -13,7 +13,7 @@
 #            and what the sleep picture folder holds (counts, no names)
 #         2. Update state (installed, previous, trial, last rollback)
 #         3. Crash report list + newest crash report
-#         4. Tail of verso.log and verso.log.old (up to 1,000 lines, redacted)
+#         4. Tail of verso.log and verso.log.old (up to 10,000 lines, redacted)
 #         5. Hardware diagnostics (collect-diagnostics.sh)
 #         6. /tmp space and the mDNS responder's log (names redacted, addresses kept)
 #
@@ -555,7 +555,15 @@ redact_stream() {
     function structural_redact(line,    out, i, n, j, k, kend, vend, key) {
         out = ""; i = 1; n = length(line)
         while (i <= n) {
-            if (substr(line, i, 1) != "\"") { out = out substr(line, i, 1); i++; continue }
+            # Plain text up to the next quote in one step: copying it a
+            # character at a time made 10,000 log lines take seconds.
+            if (substr(line, i, 1) != "\"") {
+                j = index(substr(line, i), "\"")
+                if (j == 0) { out = out substr(line, i); break }
+                out = out substr(line, i, j - 1)
+                i += j - 1
+                continue
+            }
             kend = string_end(line, i)
             if (kend == 0) { out = out substr(line, i); break }
             # A key is a string followed by optional space, ":", optional
@@ -1224,8 +1232,8 @@ do_report() {
             fi
         fi
 
-        printf '\n== 4. Logs (up to 1000 lines, book names redacted) ==\n'
-        combined_log_tail 1000 | redact_stream
+        printf '\n== 4. Logs (up to 10000 lines, book names redacted) ==\n'
+        combined_log_tail 10000 | redact_stream
 
         printf '\n== 5. Hardware diagnostics ==\n'
         if [ -r "${COLLECTOR}" ]; then

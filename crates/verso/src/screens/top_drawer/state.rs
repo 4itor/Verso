@@ -323,21 +323,9 @@ impl TopDrawer {
         self.auto_rect =
             if has_auto { rows.first().and_then(|row| row_parts_auto(t, *row, wide, true).auto) } else { None };
         self.auto_hit = self.auto_rect.map_or(Rect::default(), |r| r.at_least(t.target, t.target));
-        for (i, (slider, row)) in [&mut self.light, &mut self.warmth].into_iter().zip(rows.clone()).enumerate() {
+        for (i, (slider, row)) in [&mut self.light, &mut self.warmth].into_iter().zip(&rows).enumerate() {
             if let Some(s) = slider {
-                let parts = if i == 0 && has_auto {
-                    row_parts_auto(t, row, wide, true)
-                } else if i == 1 && has_auto && row.x == rows[0].x {
-                    // Stacked rows: Warmth's slider ends where Light's does
-                    // (the value keeps its place at the row's right end).
-                    // Side by side (wide) it keeps its own row's slider.
-                    let mut parts = row_parts(t, row, wide);
-                    let light = row_parts_auto(t, rows[0], wide, true);
-                    parts.slider.w = light.slider.right() - parts.slider.x;
-                    parts
-                } else {
-                    row_parts(t, row, wide)
-                };
+                let parts = slider_parts(t, &rows, i, wide, has_auto);
                 s.place(parts.slider, t);
                 // The icon and label switch the row off and on.
                 let switch = Rect::new(parts.icon.x, row.y, parts.label.right() - parts.icon.x, row.h);

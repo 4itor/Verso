@@ -317,9 +317,10 @@ fn folder_previews_decode_one_page_per_mode_and_icon_decodes_nothing() -> anyhow
     assert_eq!(books.thumbnails.images.len(), 48);
     assert!(books.thumbnails.failed.is_empty());
     std::fs::rename(&moved, &covers)?;
-    // The thirteenth folder has no art: its tile is the icon, with no hint.
+    // The thirteenth folder has no art: its tile shows the books' title
+    // cards, decoding nothing.
     with_cx(&t, screen, |cx| books.go_to_page(1, cx));
-    assert_eq!(draw(&mut books), 0);
+    assert_eq!(draw(&mut books), 1);
     assert_eq!(books.thumbnails.images.len(), 48, "the previous page stays decoded");
     with_cx(&t, screen, |cx| books.go_to_page(0, cx));
     let set_mode = |books: &mut Books, mode| {

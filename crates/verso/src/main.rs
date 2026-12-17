@@ -551,6 +551,11 @@ fn run() -> Result<i32> {
     let mut input_seen = Instant::now();
 
     'main: loop {
+        // Before the light: a drag that turns auto brightness off sends both,
+        // and the level is dropped while it's on.
+        if let Some(on) = app.auto_brightness_request() {
+            platform.set_auto_brightness(on);
+        }
         if let Some(light) = app.light_request()
             && let Err(e) = platform.set_frontlight(light)
         {
@@ -565,9 +570,6 @@ fn run() -> Result<i32> {
             if on {
                 app.seed_held(platform.held_orientation());
             }
-        }
-        if let Some(on) = app.auto_brightness_request() {
-            platform.set_auto_brightness(on);
         }
         let frame_started = Instant::now();
         let updates = app.frame();
@@ -825,7 +827,8 @@ fn run() -> Result<i32> {
                     }
                 }
                 Some(Event::Frontlight(reading)) => app.set_initial_frontlight(reading),
-                Some(Event::Ambient(lux)) => app.on_ambient(lux),
+                Some(Event::AutoLight(sample)) => app.on_auto_light(sample),
+                Some(Event::AutoBrightnessRefused) => app.on_auto_brightness_refused(),
                 Some(Event::LightLevel(level)) => app.on_light_level(level),
                 Some(Event::SleepRefused(why)) => app.on_sleep_refused(why),
                 Some(Event::Turned(orientation)) => app.on_turned(orientation),

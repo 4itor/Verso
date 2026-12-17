@@ -188,6 +188,7 @@ impl AboutPage {
             uptime_secs: Some(950_400),
             firmware: Some("5.16.2.1.1 (379151 038)".into()),
             load: Some([12.34, 10.56, 9.78]),
+            address: Some(std::net::Ipv4Addr::new(255, 255, 255, 255)),
         };
         self.storage = Some(Arc::new(Mutex::new(Storage::Ready { free: 34_000_000_000, total: 34_359_738_368 })));
         self.cpu = Some((100.0, 100.0));
@@ -214,11 +215,13 @@ impl AboutPage {
             format!("{current} ({})", short_commit())
         };
         let uptime = self.snap.uptime_secs.map_or(NONE.into(), |s| format_uptime(s, l10n));
+        let address = self.snap.address.map_or_else(|| l10n.t("about-not-connected").into_owned(), |a| a.to_string());
         vec![
             (l10n.t("about-model"), self.env.store.model_name().unwrap_or_else(|| NONE.into())),
             (l10n.t("about-firmware"), self.snap.firmware.clone().unwrap_or_else(|| NONE.into())),
             ("Verso".into(), version),
             (l10n.t("about-uptime"), uptime),
+            (l10n.t("about-ip-address"), address),
         ]
     }
 

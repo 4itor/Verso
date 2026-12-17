@@ -35,7 +35,7 @@ mod state;
 mod tiles;
 mod worker;
 
-use layout::{row_parts, row_parts_auto};
+use layout::{row_parts_auto, slider_parts};
 pub use tiles::shown_tiles;
 
 use crate::lock::MutexExt;
@@ -222,8 +222,8 @@ struct RowParts {
     slider: Rect,
     value: Rect,
     /// The Light row's Auto button; `None` on the Warmth row, and on Light
-    /// without an ambient light sensor. The Warmth slider still ends where
-    /// Light's does, so the rows line up.
+    /// without an ambient light sensor. A Warmth row under Light's leaves
+    /// its place empty, so the rows line up.
     auto: Option<Rect>,
 }
 

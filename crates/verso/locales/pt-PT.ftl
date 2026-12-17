@@ -2308,7 +2308,6 @@ web-new-name-label = Novo nome
 web-no-folders-here = Não há pastas aqui.
 web-ok = OK
 web-provider-google = Google Tradutor
-web-readonly = Só de leitura
 web-rename = Mudar o nome
 web-rename-confirm-title = Mudar o nome de «{ $name }»?
 web-rename-dialog-title = Mudar o nome de «{ $name }»

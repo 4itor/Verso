@@ -6,6 +6,14 @@ use super::*;
 /// A row of tiles narrower than this wraps into one more balanced row.
 pub(super) const MIN_ROW_TILE_MM: f32 = 17.0;
 
+/// Between the Light row's value and its Auto button: wider than the gap
+/// before the value, so the number reads as the slider's, not the button's.
+const AUTO_GAP_MM: f32 = 2.4;
+
+fn auto_width(t: &Theme) -> i32 {
+    t.target.max(t.mm(13.0))
+}
+
 impl DrawerLayout {
     /// `sliders`: 0 (no frontlight reading), 1 (light) or 2 (light and
     /// warmth). `tiles`: 1 to `MAX_DRAWER_TILES` (balanced, 4 + 3 say, when
@@ -54,7 +62,7 @@ impl DrawerLayout {
                 // half): the split moves by half the button-plus-gap, not
                 // the whole button, and the halves keep their gap.
                 let gap = t.mm(4.7);
-                let extra = if sensor { t.target.max(t.mm(13.0)) + t.mm(1.0) } else { 0 };
+                let extra = if sensor { auto_width(t) + t.mm(AUTO_GAP_MM) } else { 0 };
                 let light_w = (content_w - gap + extra) / 2;
                 let warmth_w = content_w - gap - light_w;
                 rows.push(Rect::new(status.x, y, light_w, row_h));
@@ -183,23 +191,35 @@ pub(super) fn row_parts(t: &Theme, row: Rect, wide: bool) -> RowParts {
 
 /// `auto` (the Light row, with a sensor): an Auto button at the row's right
 /// end (the row's height; `place` expands its tap rect to at least a target,
-/// like the slider's), and the slider shrinks to make room for it. The Warmth
-/// row keeps its full width (no button), and its slider's right end lines up
-/// with Light's (the drawer aligns it).
+/// like the slider's), and the value and the slider move left to make room for
+/// it. [`slider_parts`] lines the Warmth row up with it.
 pub(super) fn row_parts_auto(t: &Theme, row: Rect, wide: bool, auto: bool) -> RowParts {
     let gap = t.mm(if wide { 1.0 } else { 1.2 });
     let icon = Rect::new(row.x, row.y, t.mm(3.7), row.h);
     let label = Rect::new(icon.right() + gap, row.y, t.mm(if wide { 11.5 } else { 12.4 }), row.h);
     let value_w = t.mm(if wide { 4.7 } else { 5.2 });
     let auto = auto.then(|| {
-        let w = t.target.max(t.mm(13.0));
+        let w = auto_width(t);
         Rect::new(row.right() - w, row.y, w, row.h)
     });
     // The value sits left of the button where there is one.
-    let value_right = auto.map_or(row.right(), |a| a.x - gap);
+    let value_right = auto.map_or(row.right(), |a| a.x - t.mm(AUTO_GAP_MM));
     let value = Rect::new(value_right - value_w, row.y, value_w, row.h);
     let x = label.right() + gap;
     let h = t.mm(6.0);
     let slider = Rect::new(x, row.center().y - h / 2, value.x - gap - x, h);
     RowParts { icon, label, slider, value, auto }
+}
+
+/// The parts of slider row `i` (0 Light, 1 Warmth), for placing and drawing.
+/// `has_auto`: the Light row has the Auto button. A Warmth row under it
+/// leaves the button's place empty, so the sliders and the values line up;
+/// side by side (wide) Warmth fills its own row.
+pub(super) fn slider_parts(t: &Theme, rows: &[Rect], i: usize, wide: bool, has_auto: bool) -> RowParts {
+    let row = rows[i];
+    if !has_auto || row.x != rows[0].x {
+        return row_parts(t, row, wide);
+    }
+    let parts = row_parts_auto(t, row, wide, true);
+    RowParts { auto: parts.auto.filter(|_| i == 0), ..parts }
 }

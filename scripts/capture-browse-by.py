@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Browse by captures, portrait: the Authors top level in Tiles and List, one
-author with a series sub-folder, Search opened inside that author, the Genres
+author with a series sub-folder, the Series top level in each folder preview
+(the books have no covers, so their title cards), Search opened inside that author, the Genres
 and Status top levels and the Browse by menu; on a 6" screen, where the header
 is narrowest, the All books view and the menu opened from it.
 
@@ -43,9 +44,9 @@ def library(root):
         sim.epub(root / f'{title}.epub', title, author, series, index, subjects)
 
 
-def capture(name, navigation, steps=(), view='tiles', size=SIZE, dpi=DPI):
+def capture(name, navigation, steps=(), view='tiles', size=SIZE, dpi=DPI, settings=None):
     root = OUT / 'Library'
-    case = sim.state(OUT / 'state' / name, root, {'library_view': view},
+    case = sim.state(OUT / 'state' / name, root, {'library_view': view, **(settings or {})},
                      {'library-navigation.json': navigation})
     sim.run(OUT / f'{name}.png', [*sim.tap(library_card_center(size, dpi)), *steps], case, size=(size, dpi),
             quiet=False)
@@ -71,6 +72,9 @@ if __name__ == '__main__':
     capture('author-search', {'browse': 'authors', 'group': 'mara ellison'},
             sim.tap(sim.search_button_center(SIZE, DPI)))
     capture('genres', {'browse': 'genres'})
+    # The books have no covers: series tiles show their title cards.
+    for mode in ('stack', 'latest'):
+        capture(f'series-{mode}', {'browse': 'series'}, settings={'folder_preview': mode})
     capture('status', {'browse': 'status'})
     capture('browse-menu', {'browse': 'authors'}, sim.tap(browse_center(SIZE, DPI)))
     small, small_dpi = sim.DEVICES['basic-167'][:2], sim.DEVICES['basic-167'][2]

@@ -446,16 +446,21 @@ fn the_auto_button_shows_only_with_a_sensor_and_a_frontlight_and_fits() {
         }
         assert_eq!(auto.right(), light_row.right(), "{auto:?} at the row's right end");
         assert!(light_row.contains_rect(&auto), "{auto:?} drawn inside the row {light_row:?}");
-        assert!(parts.value.right() <= auto.x, "clear of the value");
-        assert!(parts.slider.right() <= parts.value.x, "clear of the slider");
-        // Stacked, Warmth's slider ends where Light's does (its value keeps
-        // the row's end); side by side (wide) it keeps its own row's slider,
-        // and Light's half grows by the button so the tracks stay equal.
+        let (before, after) = (parts.value.x - parts.slider.right(), auto.x - parts.value.right());
+        assert!(
+            0 <= before && before < after,
+            "{screen:?}: the value is nearer the slider ({before}) than Auto ({after})"
+        );
+        // Stacked, Warmth's slider and value sit under Light's; side by side
+        // (wide) they fill their own row, and Light's half grows by the
+        // button so the tracks stay equal.
         let warmth_row = d.layout().sliders[1];
-        let wparts = row_parts(&t, warmth_row, wide);
+        let wparts = slider_parts(&t, &d.layout().sliders, 1, wide, true);
+        assert!(wparts.auto.is_none(), "{screen:?}: no button on Warmth");
         let placed = d.warmth.as_ref().unwrap().rect();
+        assert_eq!(placed, wparts.slider, "{screen:?}");
         if wide {
-            assert_eq!(placed, wparts.slider, "{screen:?}: warmth keeps its row");
+            assert_eq!(wparts.value.right(), warmth_row.right(), "{screen:?}: warmth fills its row");
             let light = d.light.as_ref().unwrap().rect();
             assert!(
                 (light.w - placed.w).abs() <= t.mm(1.0),
@@ -464,9 +469,8 @@ fn the_auto_button_shows_only_with_a_sensor_and_a_frontlight_and_fits() {
             assert!(light_row.right() < warmth_row.x, "{screen:?}: halves don't overlap");
         } else {
             assert_eq!(placed.right(), parts.slider.right(), "warmth aligns: {placed:?} vs {:?}", parts.slider);
-            assert_eq!(placed.x, wparts.slider.x);
+            assert_eq!(wparts.value.x, parts.value.x, "{screen:?}: the values line up");
         }
-        assert_eq!(wparts.value.right(), warmth_row.right(), "warmth value at the end");
         // A tap toggles and reports.
         assert_eq!(tap(&mut d, auto.center()), Some(DrawerEvent::AutoBrightness(true)));
         assert_eq!(d.auto_brightness_on(), Some(true));

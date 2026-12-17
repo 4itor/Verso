@@ -111,7 +111,9 @@ impl Candidate<'_> {
 /// books read before, most recent first; then the rest by title, books
 /// directly in the folder before those in subfolders. Books without cover art
 /// come after every book with art, so they only fill slots that art can't;
-/// a pending cover counts as art. Empty when no book in the folder has art.
+/// a pending cover counts as art. A folder without any art still previews
+/// its books, as the title cards they show alone. Empty only for a folder
+/// without books.
 /// Walks only the folder's own subtree, once.
 pub fn pick(
     index: &LibraryIndex,
@@ -165,9 +167,6 @@ impl<'a> Best<'a> {
         best.truncate(SLOTS);
     }
     fn picks(self) -> Vec<usize> {
-        if self.0.first().is_none_or(|c| c.no_art) {
-            return Vec::new();
-        }
         self.0.into_iter().map(|c| c.index).collect()
     }
 }
@@ -407,7 +406,8 @@ mod tests {
         // The modes take prefixes of one pick, so Latest book is the mosaic's first.
         index.books[1].cover = Cover::Unavailable("k".into());
         index.books[3].cover = Cover::Unavailable("k".into());
-        assert!(pick(&index, &tree, folder, &ranks).is_empty(), "no art: the Icon tile");
+        // No art at all: title cards, in the same order.
+        assert_eq!(ids(&index, &pick(&index, &tree, folder, &ranks)), ["0", "1", "2", "3"]);
     }
 
     #[test]

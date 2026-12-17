@@ -368,6 +368,8 @@ fn lists_with_permissions_shortcuts_and_hidden_files() {
     let entry = |name: &str| root["entries"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap().clone();
     assert_eq!(entry("documents")["writable"], false, "it holds documents/Verso.sh");
     assert_eq!(entry("documents")["readonly"], false, "but books go in");
+    assert_eq!(entry("documents")["protected"], true);
+    assert_eq!(entry("verso")["protected"], false, "read-only instead");
     assert_eq!(entry("documents")["twice"], true, "the library folder asks twice");
     assert_eq!(entry("koreader")["twice"], true);
     assert_eq!(entry("verso")["writable"], false);
@@ -391,6 +393,7 @@ fn lists_with_permissions_shortcuts_and_hidden_files() {
     let (_, dicts) = env.list("verso/data/dictionaries");
     assert_eq!(dicts["writable"], true);
     assert_eq!(env.entry("verso/data/dictionaries", "Ozhegov")["writable"], true);
+    assert_eq!(env.entry("verso/data/dictionaries", "Ozhegov")["protected"], false);
     assert_eq!(env.list("verso/cache").0, 404);
     assert_eq!(env.list("verso/data/covers").0, 404);
     assert_eq!(env.list("libkh").0, 404);
@@ -677,6 +680,7 @@ fn jailbreak_tools_are_read_only_outside_developer_mode() {
         fs::write(env.root.join("documents/KUAL-KDK-2.0.azw2"), "kual").unwrap();
         let expected = if developer { 201 } else { 403 };
         assert_eq!(env.entry("extensions", "kual")["readonly"], !developer);
+        assert_eq!(env.list("extensions").1["developer"], developer);
         assert_eq!(env.put("extensions/kual/menu.json", true, b"x").0, expected);
         assert_eq!(env.put("usbnet/bin/new", false, b"x").0, expected);
         assert_eq!(env.put("documents/kual-kdk-2.0.azw2", true, b"x").0, expected);

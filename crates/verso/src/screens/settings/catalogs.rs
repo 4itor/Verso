@@ -297,12 +297,10 @@ impl TestService {
         let client = CatalogueClient::new(url, auth);
         let answer = client.get_feed(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
         let content_type = answer.content_type.as_deref().unwrap_or("");
-        if crate::opds::atom::looks_like_html(content_type, &answer.body) {
+        crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type).map_err(|_| {
             log::info!("catalogue test at {}: not a catalogue", crate::opds::client::log_host(url));
-            return Err(TestError::NotCatalog);
-        }
-        crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
-            .map_err(|_| TestError::NotCatalog)?;
+            TestError::NotCatalog
+        })?;
         Ok(())
     }
 

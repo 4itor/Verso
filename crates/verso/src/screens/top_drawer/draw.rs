@@ -198,28 +198,32 @@ impl TopDrawer {
         let wide = self.screen.w > self.screen.h;
         let has_auto = self.auto_button.is_some() && self.light.is_some();
         let rows = [
-            (Icon::Sun, cx.l10n.t("drawer-light"), &self.light, has_auto),
-            (Icon::Flame, cx.l10n.t("drawer-warmth"), &self.warmth, false),
+            (Icon::Sun, cx.l10n.t("drawer-light"), &self.light),
+            (Icon::Flame, cx.l10n.t("drawer-warmth"), &self.warmth),
         ];
-        let light_parts = self.layout.sliders.first().map(|row| row_parts_auto(t, *row, wide, has_auto));
-        for ((icon, label, slider, auto), row) in rows.into_iter().zip(&self.layout.sliders) {
+        // With the Auto button the numbers start right after the sliders;
+        // without it they end at the margin, like the rest of the drawer.
+        let value_align = if has_auto { HAlign::Left } else { HAlign::Right };
+        for (i, (icon, label, slider)) in rows.into_iter().enumerate().take(self.layout.sliders.len()) {
             let Some(slider) = slider else { continue };
-            // The slider draws in the rect `place` gave it (Warmth's aligned
-            // with Light's there); only the icon, label and value come from here.
-            let parts = if auto { light_parts.unwrap() } else { row_parts(t, *row, wide) };
+            let parts = slider_parts(t, &self.layout.sliders, i, wide, has_auto);
             cx.icon(icon, parts.icon, t.mm(3.7), INK);
             cx.line(&label, t.body, parts.label, HAlign::Left);
             slider.draw(cx);
             let value = format!("{}", slider.value.round() as i32);
-            cx.line(&value, t.small.weight(Weight::SemiBold).gray(INK2), parts.value, HAlign::Right);
-            if auto && let (Some(rect), Some((on, press))) = (self.auto_rect, &self.auto_button) {
+            cx.line(&value, t.small.weight(Weight::SemiBold).gray(INK2), parts.value, value_align);
+            if i == 0
+                && let (Some(rect), Some((on, press))) = (self.auto_rect, &self.auto_button)
+            {
                 self.draw_auto_button(cx, rect, *on, press.is_down());
             }
         }
     }
 
     /// The Light row's Auto button: filled when on, outlined when off, like
-    /// the drawer's other two-state controls; a press inverts it.
+    /// the drawer's other two-state controls, with a check mark before the
+    /// label when on, so its state doesn't rest on the fill alone; a press
+    /// inverts it.
     fn draw_auto_button(&self, cx: &mut DrawCx, rect: Rect, on: bool, pressed: bool) {
         let t = cx.theme;
         let dark = on != pressed;
@@ -228,7 +232,17 @@ impl TopDrawer {
             cx.canvas.fill_rounded_rect(rect, t.radius, fill);
         }
         cx.canvas.stroke_rounded_rect(rect, t.radius, t.border as f32, INK);
-        cx.line(&cx.l10n.t("drawer-auto-brightness"), t.button.gray(ink), rect, HAlign::Center);
+        let label = cx.l10n.t("drawer-auto-brightness");
+        let style = t.button.gray(ink);
+        if on {
+            let (mark, gap) = (t.mm(3.0), t.mm(1.0));
+            let text_w = (cx.text.width(&label, style).ceil() as i32).min(rect.w - mark - gap);
+            let x = rect.x + (rect.w - mark - gap - text_w) / 2;
+            cx.icon(Icon::Check, Rect::new(x, rect.y, mark, rect.h), mark, ink);
+            cx.line(&label, style, Rect::new(x + mark + gap, rect.y, text_w, rect.h), HAlign::Left);
+        } else {
+            cx.line(&label, style, rect, HAlign::Center);
+        }
         if pressed {
             cx.hint(rect, RefreshMode::Fast);
         }

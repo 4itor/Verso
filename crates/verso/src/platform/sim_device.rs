@@ -8,6 +8,8 @@
 
 use anyhow::{Context, Result, bail};
 
+use super::ambient::Sample;
+use super::ambient::follower::{Follower, Reading, Start};
 use super::{DeviceModel, Frontlight};
 use crate::gfx::ColorMode;
 
@@ -216,10 +218,10 @@ fn yes_no(v: bool) -> &'static str {
 pub const ROOM_LUX: [(u32, &str); 5] =
     [(3, "dark"), (50, "dim"), (150, "neutral"), (1000, "bright"), (40000, "dazzling")];
 
-/// The simulated ambient reader shared by the window and headless backends:
-/// while auto brightness is on and the simulator is awake it sends the
-/// current room lux every 5 s (at once when it starts). Without the preset's
-/// sensor it never starts.
+/// The simulated auto brightness shared by the window and headless backends,
+/// powerd and the `verso-ambient` reader in one: while on and awake it picks
+/// a level for the current room every 5 s (at once when it starts). Without
+/// the preset's sensor it never starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AmbientReader {
     pub sensor: bool,
@@ -231,6 +233,7 @@ pub struct AmbientReader {
     pub due: Option<std::time::Instant>,
     /// The headless backend already sent its one fixed reading this run.
     pub fixed_sent: bool,
+    follower: Follower,
 }
 
 impl AmbientReader {
@@ -242,8 +245,9 @@ impl AmbientReader {
         self.sensor && self.on && !self.asleep
     }
 
-    /// The lux to send now, when one is due; starts the 5 s cadence.
-    pub fn take(&mut self) -> Option<u32> {
+    /// Moves `light` as the room asks, when a sample is due, and returns the
+    /// sample; starts the 5 s cadence.
+    pub fn take(&mut self, light: &mut Option<Frontlight>) -> Option<Sample> {
         if !self.wants() {
             self.due = None;
             return None;
@@ -253,7 +257,17 @@ impl AmbientReader {
             return None;
         }
         self.due = Some(now + std::time::Duration::from_secs(5));
-        Some(ROOM_LUX[self.room].0)
+        self.sample(light)
+    }
+
+    fn sample(&mut self, light: &mut Option<Frontlight>) -> Option<Sample> {
+        let light = light.as_mut()?;
+        let lux = ROOM_LUX[self.room].0;
+        let range = super::LightRange::default();
+        if let Reading::Change(level) = self.follower.reading(lux, light.brightness, range, std::time::Instant::now()) {
+            light.brightness = level;
+        }
+        Some(Sample { level: light.brightness, lux: Some(lux), auto: Some(true) })
     }
 
     /// The next reading's time, for the window's event wait.
@@ -261,15 +275,15 @@ impl AmbientReader {
         self.wants().then_some(self.due).flatten()
     }
 
-    /// For the headless backend: one fixed reading per run, never a timer, so
-    /// a capture's level doesn't depend on run time. True once while auto
+    /// For the headless backend: one fixed sample per run, never a timer, so
+    /// a capture's level doesn't depend on run time. Once while auto
     /// brightness is on and awake (and again after a wake, like the start).
-    pub fn take_fixed(&mut self) -> bool {
+    pub fn take_fixed(&mut self, light: &mut Option<Frontlight>) -> Option<Sample> {
         if !self.wants() || self.fixed_sent {
-            return false;
+            return None;
         }
         self.fixed_sent = true;
-        true
+        self.sample(light)
     }
 
     /// L: the next room, wrapping. A start (or a new room) sends at once.
@@ -281,6 +295,7 @@ impl AmbientReader {
 
     pub fn set_on(&mut self, on: bool) {
         self.on = on;
+        self.follower.reset(Start::On);
         if !on {
             self.due = None;
             self.fixed_sent = false;
@@ -292,6 +307,7 @@ impl AmbientReader {
         if asleep {
             self.due = None;
         } else {
+            self.follower.reset(Start::Wake);
             self.fixed_sent = false;
         }
     }
@@ -493,32 +509,35 @@ mod tests {
     }
 
     #[test]
-    fn the_simulated_reader_sends_the_room_while_on_and_awake() {
+    fn the_simulated_auto_brightness_follows_the_room_while_on_and_awake() {
+        let mut light = Some(Frontlight { brightness: 12, warmth: Some(4) });
+        let sample = |level, lux| Some(Sample { level, lux: Some(lux), auto: Some(true) });
         // No sensor: never sends, whatever the toggle says.
         let mut no_sensor = AmbientReader::new(false);
         no_sensor.set_on(true);
-        assert_eq!(no_sensor.take(), None);
+        assert_eq!(no_sensor.take(&mut light), None);
 
         let mut reader = AmbientReader::new(true);
-        assert_eq!(reader.take(), None, "off: nothing");
-        assert!(!reader.take_fixed(), "off: no fixed reading either");
+        assert_eq!(reader.take(&mut light), None, "off: nothing");
+        assert_eq!(reader.take_fixed(&mut light), None, "off: no fixed sample either");
         reader.set_on(true);
-        assert!(reader.take_fixed(), "headless: one fixed reading at once");
-        assert!(!reader.take_fixed(), "and no second one (no timer)");
-        assert_eq!(reader.take(), Some(3), "dark at once when it starts");
-        assert_eq!(reader.take(), None, "then every 5 s");
+        assert_eq!(reader.take_fixed(&mut light), sample(4, 3), "headless: one fixed sample at once");
+        assert_eq!(light, Some(Frontlight { brightness: 4, warmth: Some(4) }), "which moved the light");
+        assert_eq!(reader.take_fixed(&mut light), None, "and no second one (no timer)");
+        assert_eq!(reader.take(&mut light), sample(4, 3), "dark at once when it starts");
+        assert_eq!(reader.take(&mut light), None, "then every 5 s");
         assert!(reader.due().is_some_and(|d| d > std::time::Instant::now()));
-        // L cycles the room and sends at once.
+        // L cycles the room and sends at once; a second sample confirms it.
         assert_eq!(reader.cycle_room(), (50, "dim"));
-        assert_eq!(reader.take(), Some(50));
-        // Asleep: nothing; waking sends again.
+        assert_eq!(reader.take(&mut light), sample(4, 50));
+        // Asleep: nothing; waking starts again, so its first sample applies.
         reader.set_asleep(true);
-        assert_eq!(reader.take(), None);
+        assert_eq!(reader.take(&mut light), None);
         reader.set_asleep(false);
-        assert_eq!(reader.take(), Some(50));
+        assert_eq!(reader.take(&mut light), sample(8, 50));
         // Off stops it.
         reader.set_on(false);
-        assert_eq!(reader.take(), None);
+        assert_eq!(reader.take(&mut light), None);
         assert_eq!(reader.due(), None);
     }
 

@@ -109,6 +109,33 @@ def main():
                       ' && location.hash === "#/highlights/all?q=lighthouse&color=blue"')
             page.shot(OUT / f'highlights-all-search-{width}.png')
             page.click('#hl-mode-books')
+
+            # A lock and an info icon say why in a tip beside them: hovered
+            # at desktop width, tapped on the phone.
+            page.click('#tab-files')
+            page.wait('filesData && document.querySelector("#files-list ul, #files-list .empty")')
+            page.js('filesData = { ...filesData, writable: true, entries: ['
+                    '{ name: "documents", path: "documents", dir: true, protected: true, modified: 1.79e9 },'
+                    '{ name: "fonts", path: "fonts", dir: true, writable: true, modified: 1.79e9 },'
+                    '{ name: "verso", path: "verso", dir: true, readonly: true, modified: 1.79e9 }] };'
+                    ' renderFiles()')
+            for row, name in ((1, 'info'), (3, 'lock')):
+                x, y = page.js(f'(() => {{ const r = document.querySelector("#files-list li:nth-child({row}) .why")'
+                               '.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()')
+                if width == 390:
+                    page.send('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': x, 'y': y}])
+                    page.send('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+                else:
+                    page.send('Input.dispatchMouseEvent', type='mouseMoved', x=x, y=y)
+                page.wait('!document.getElementById("files-why").hidden')
+                assert page.js('document.getElementById("files-notices").children.length') == 0
+                page.shot(OUT / f'files-{name}-{width}.png')
+            if width == 390:
+                page.send('Input.dispatchTouchEvent', type='touchStart', touchPoints=[{'x': 195, 'y': 5}])
+                page.send('Input.dispatchTouchEvent', type='touchEnd', touchPoints=[])
+            else:
+                page.send('Input.dispatchMouseEvent', type='mouseMoved', x=5, y=5)
+            page.wait('document.getElementById("files-why").hidden')
     print(OUT)
 
 

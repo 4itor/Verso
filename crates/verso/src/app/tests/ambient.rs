@@ -1,10 +1,15 @@
-//! Auto brightness in the app: a reading becomes a light request with
-//! warmth unchanged and moves an open drawer's slider; readings while
-//! asleep, off, or without a frontlight do nothing; after an auto change a
-//! warmth drag leaves auto on and a brightness drag turns it off.
+//! Auto brightness in the app: the level the Kindle picked moves the app's
+//! light and an open drawer's slider, and is never written back; samples
+//! while asleep, off, or without a frontlight do nothing; a warmth drag
+//! leaves auto on and a brightness drag turns it off.
 
 use super::*;
+use crate::platform::ambient::Sample;
 use crate::platform::{Frontlight, StartupLight};
+
+fn at(level: u8) -> Sample {
+    Sample { level, lux: Some(50), auto: Some(true) }
+}
 
 fn ambient_app() -> crate::app::drawer::tests::DrawerApp {
     let mut d = drawer_app(true, true);
@@ -17,25 +22,21 @@ fn ambient_app() -> crate::app::drawer::tests::DrawerApp {
 }
 
 #[test]
-fn a_reading_becomes_a_light_request_with_warmth_unchanged() {
+fn the_kindles_level_is_taken_in_with_warmth_unchanged_and_never_written_back() {
     let mut d = ambient_app();
-    // First reading applies at once: dim's 8 on the default 0..=24 range.
-    d.app.on_ambient(50);
+    d.app.on_auto_light(at(8));
     assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 8, warmth: Some(4) }));
-    assert_eq!(d.app.light_request(), Some(Frontlight { brightness: 8, warmth: Some(4) }));
-    // The next reading in the same bucket holds the level.
-    d.app.on_ambient(60);
-    assert_eq!(d.app.light_request(), None);
+    assert_eq!(d.app.light_request(), None, "a write would compete with powerd");
 }
 
 #[test]
-fn a_reading_moves_an_open_drawers_slider_and_refreshes_only_its_row() {
+fn a_level_moves_an_open_drawers_slider_and_refreshes_only_its_row() {
     let mut d = ambient_app();
     tap(&mut d.app, Point::new(300, 600));
     let row = d.app.drawer.as_ref().unwrap().layout().sliders[0];
     assert_eq!(d.app.drawer.as_ref().unwrap().light_value(), Some(12.0));
     d.app.frame();
-    d.app.on_ambient(50);
+    d.app.on_auto_light(at(8));
     assert!(d.app.needs_redraw);
     assert_eq!(d.app.drawer.as_ref().unwrap().light_value(), Some(8.0));
     let updates = d.app.frame();
@@ -51,33 +52,25 @@ fn a_reading_moves_an_open_drawers_slider_and_refreshes_only_its_row() {
 }
 
 #[test]
-fn readings_asleep_off_or_without_a_frontlight_do_nothing() {
-    // Off: the follower never runs.
-    let mut d = drawer_app(true, true);
-    d.app.set_initial_frontlight(StartupLight {
-        light: Some(Frontlight { brightness: 12, warmth: Some(4) }),
-        sensor: true,
-    });
-    d.app.on_ambient(50);
-    assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 12, warmth: Some(4) }));
-    assert_eq!(d.app.light_request(), None);
+fn levels_asleep_off_or_without_a_frontlight_do_nothing() {
+    let twelve = Some(Frontlight { brightness: 12, warmth: Some(4) });
+    let mut d = ambient_app();
+    d.app.set_auto_brightness(false);
+    d.app.on_auto_light(at(8));
+    assert_eq!(d.app.frontlight, twelve, "off");
 
     let mut d = ambient_app();
-    // Asleep: a queued reading is dropped (and the writer was reset at sleep).
     d.app.on_sleep();
-    d.app.on_ambient(50);
-    assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 12, warmth: Some(4) }));
+    d.app.on_auto_light(at(8));
+    assert_eq!(d.app.frontlight, twelve, "asleep: a queued sample is dropped");
     d.app.on_wake();
-    // Waking resets the follower: the first real reading applies at once.
-    d.app.on_ambient(50);
+    d.app.on_auto_light(at(8));
     assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 8, warmth: Some(4) }));
 
-    // No frontlight reading yet: nothing to set.
     let mut d = drawer_app(true, true);
     d.app.set_auto_brightness(true);
-    d.app.on_ambient(50);
-    assert_eq!(d.app.frontlight, None);
-    assert_eq!(d.app.light_request(), None);
+    d.app.on_auto_light(at(8));
+    assert_eq!(d.app.frontlight, None, "no frontlight reading yet");
 }
 
 #[test]
@@ -86,10 +79,9 @@ fn after_an_auto_change_a_warmth_drag_leaves_auto_on_and_a_brightness_drag_turns
     let store = d.store.clone();
     store.update_settings(|s| s.auto_brightness = true).unwrap();
     tap(&mut d.app, Point::new(300, 600));
-    d.app.on_ambient(50);
+    d.app.on_auto_light(at(8));
     assert_eq!(d.app.frontlight, Some(Frontlight { brightness: 8, warmth: Some(4) }));
     assert!(d.app.auto_brightness());
-    d.app.light_request();
 
     // Warmth drag: carries the new brightness, so auto stays on. (Inside the
     // Warmth slider's own rect, right of its knob.)
@@ -118,7 +110,7 @@ fn after_an_auto_change_a_warmth_drag_leaves_auto_on_and_a_brightness_drag_turns
 }
 
 #[test]
-fn a_reading_while_the_light_slider_is_held_does_nothing() {
+fn a_level_while_the_light_slider_is_held_does_nothing() {
     let mut d = ambient_app();
     tap(&mut d.app, Point::new(300, 600));
     // Press on the slider (held, even without moving: the press alone is a
@@ -131,24 +123,17 @@ fn a_reading_while_the_light_slider_is_held_does_nothing() {
     d.app.light_request(); // the press's own request, drained
     let before = d.app.frontlight;
     let slider_before = d.app.drawer.as_ref().unwrap().light_value();
-    d.app.on_ambient(3);
-    assert_eq!(d.app.frontlight, before, "the light doesn't move under the thumb");
+    d.app.on_auto_light(at(3));
+    assert_eq!(d.app.frontlight, before, "the level doesn't move under the thumb");
     assert_eq!(d.app.drawer.as_ref().unwrap().light_value(), slider_before);
-    assert_eq!(d.app.light_request(), None);
     d.app.on_gesture(Gesture::Tap(p));
-    // Released: the next reading applies (the follower is still fresh, the
-    // held one didn't consume the start) and the slider follows it.
-    d.app.on_ambient(3);
-    assert_ne!(d.app.frontlight, before, "after release a reading applies");
-    assert_eq!(
-        d.app.drawer.as_ref().unwrap().light_value(),
-        d.app.frontlight.map(|l| f32::from(l.brightness)),
-        "and the slider follows"
-    );
+    d.app.on_auto_light(at(3));
+    assert_eq!(d.app.frontlight.map(|l| l.brightness), Some(3), "after release it does");
+    assert_eq!(d.app.drawer.as_ref().unwrap().light_value(), Some(3.0), "and the slider follows");
 }
 
 #[test]
-fn the_auto_button_tap_saves_resets_and_requests_the_platform() {
+fn the_auto_button_tap_saves_and_requests_the_platform() {
     let mut d = ambient_app();
     let store = d.store.clone();
     // Start off: the button shows off.
@@ -157,17 +142,13 @@ fn the_auto_button_tap_saves_resets_and_requests_the_platform() {
     tap(&mut d.app, Point::new(300, 600));
     let button = d.app.drawer.as_ref().unwrap().auto_button_rect().expect("sensor: button shows");
     assert_eq!(d.app.drawer.as_ref().unwrap().auto_brightness_on(), Some(false));
-    // A reading while off does nothing (so the follower is primed only by the tap).
-    d.app.on_ambient(50);
-    assert_eq!(d.app.frontlight.map(|l| l.brightness), Some(12));
-    // Tap on: saved, platform told, follower reset (first reading applies at once).
+    // Tap on: saved and the platform told.
     tap(&mut d.app, button.center());
     assert!(d.app.auto_brightness());
     assert!(store.settings().auto_brightness, "saved on");
     assert_eq!(d.app.auto_brightness_request(), Some(true), "the platform is told");
     assert_eq!(d.app.drawer.as_ref().unwrap().auto_brightness_on(), Some(true));
-    d.app.on_ambient(50);
-    assert_eq!(d.app.frontlight.map(|l| l.brightness), Some(8), "first reading jumps (dim)");
+    d.app.on_auto_light(at(8));
     // Tap off: saved off, platform told, drawer stays open.
     tap(&mut d.app, button.center());
     assert!(!d.app.auto_brightness());
@@ -175,6 +156,12 @@ fn the_auto_button_tap_saves_resets_and_requests_the_platform() {
     assert_eq!(d.app.auto_brightness_request(), Some(false));
     assert_eq!(d.app.drawer.as_ref().unwrap().auto_brightness_on(), Some(false));
     assert!(d.app.drawer.is_some(), "the drawer stays open");
+    // The light moved after the last sample: its last level still lands, once.
+    d.app.on_light_level(10);
+    assert_eq!(d.app.frontlight.map(|l| l.brightness), Some(10));
+    assert_eq!(d.app.drawer.as_ref().unwrap().light_value(), Some(10.0));
+    d.app.on_light_level(11);
+    assert_eq!(d.app.frontlight.map(|l| l.brightness), Some(10));
     // A brightness drag turns the button off in the open drawer.
     tap(&mut d.app, button.center());
     assert!(d.app.auto_brightness());
@@ -185,6 +172,22 @@ fn the_auto_button_tap_saves_resets_and_requests_the_platform() {
     assert!(!d.app.auto_brightness(), "the drag turned auto off");
     assert_eq!(d.app.drawer.as_ref().unwrap().auto_brightness_on(), Some(false), "and the button turned off in place");
     d.app.on_gesture(Gesture::Tap(p));
+    // The level before the drag arrives late: the drag's own stays.
+    let dragged = d.app.frontlight;
+    d.app.on_light_level(8);
+    assert_eq!(d.app.frontlight, dragged);
+}
+
+#[test]
+fn a_kindle_that_refuses_auto_brightness_turns_the_button_off_with_a_message() {
+    let mut d = ambient_app();
+    d.store.update_settings(|s| s.auto_brightness = true).unwrap();
+    tap(&mut d.app, Point::new(300, 600));
+    d.app.on_auto_brightness_refused();
+    assert_eq!(d.app.drawer.as_ref().unwrap().auto_brightness_on(), Some(false));
+    assert!(!d.store.settings().auto_brightness, "saved off");
+    assert_eq!(d.app.auto_brightness_request(), Some(false));
+    assert!(d.app.toast.is_some());
 }
 
 #[test]

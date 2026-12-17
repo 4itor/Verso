@@ -77,6 +77,8 @@ struct Shared {
     on_idle: Option<Box<dyn Fn() + Send + Sync>>,
     timeouts: Timeouts,
     stats: Mutex<Stats>,
+    /// When the server started listening, for the first connection's log line.
+    started: Instant,
 }
 
 /// What the server saw, for the log line on stop.
@@ -157,6 +159,7 @@ impl Server {
             on_idle,
             timeouts,
             stats: Mutex::default(),
+            started: Instant::now(),
         });
         let accept = {
             let (shared, listener) = (shared.clone(), listener.clone());
@@ -251,7 +254,7 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, handler: &Arc<dyn H
             stats.connections += 1;
             if !stats.clients.contains(&client) {
                 stats.clients.push(client);
-                log::info!("web app: first connection from {client}");
+                log::info!("web app: first connection from {client}, {:.1?} after serving", shared.started.elapsed());
             }
         }
         let ready = stream

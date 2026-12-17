@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub firmware: Option<String>,
     /// The three load averages, as `/proc/loadavg` gives them.
     pub load: Option<[f32; 3]>,
+    /// Wi-Fi's address on the network, when it has joined one.
+    pub address: Option<std::net::Ipv4Addr>,
 }
 
 /// What [`sim`] supplies in place of real readings, for deterministic
@@ -56,7 +58,12 @@ impl Snapshot {
     /// or malformed file leaves its field `None`.
     pub fn read(root: &Path) -> Self {
         let firmware = std::fs::read_to_string(root.join("etc/prettyversion.txt")).ok();
-        Self { firmware: firmware.as_deref().and_then(parse_firmware), ..Self::read_live(root) }
+        // A `getifaddrs` call, not a file; none on the desktop.
+        #[cfg(any(feature = "kindle", feature = "kobo"))]
+        let address = crate::platform::wifi::address();
+        #[cfg(not(any(feature = "kindle", feature = "kobo")))]
+        let address = None;
+        Self { firmware: firmware.as_deref().and_then(parse_firmware), address, ..Self::read_live(root) }
     }
 
     /// Replaces only the figures that change, leaving the firmware as it
@@ -79,6 +86,7 @@ impl Snapshot {
             uptime_secs: text("proc/uptime").as_deref().and_then(parse_uptime_secs),
             firmware: None,
             load: text("proc/loadavg").as_deref().and_then(parse_loadavg),
+            address: None,
         }
     }
 }
@@ -247,6 +255,7 @@ pub fn parse_sim(spec: &str) -> SimReadings {
             "cpu_system" => cpu_system = value.parse::<f32>().ok(),
             "cpu_verso" => cpu_verso = value.parse::<f32>().ok(),
             "load" => snap.load = parse_loadavg(value),
+            "address" => snap.address = value.parse().ok(),
             _ => {}
         }
     }
