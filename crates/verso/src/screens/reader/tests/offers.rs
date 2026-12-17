@@ -435,6 +435,16 @@ fn the_pills_jump_and_its_dismissal_record_sync_seen() {
     assert!(r.sync.pill.is_none() && r.sync.pulled.is_none());
     assert_eq!(sync_seen(&mut r), Some(crate::sync::Seen::of(&phone)));
     remove_store("pill-turn");
+    // So does its ×, without a jump or a turn.
+    let (mut r, commands, phone) = reader_with_pill("pill-close", &theme);
+    commands.try_iter().for_each(drop);
+    let pill = r.sync.rect;
+    tap_at(&mut r, &theme, Point::new(pill.right() - theme.target / 2, pill.center().y));
+    assert!(!commands.try_iter().any(|c| matches!(c, Command::Position { .. })));
+    assert_eq!((r.shown.as_ref().unwrap().number, r.target), (1, 1));
+    assert!(r.sync.pill.is_none() && r.sync.pulled.is_none() && r.back.is_none());
+    assert_eq!(sync_seen(&mut r), Some(crate::sync::Seen::of(&phone)));
+    remove_store("pill-close");
 }
 
 #[test]

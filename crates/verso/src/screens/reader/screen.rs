@@ -142,7 +142,7 @@ impl Screen for Reader {
         if self.back_visible() {
             // Over the bottom margin, where the search bar sits.
             let pill = Toast { text: self.back_label(), icon: Some(Icon::ArrowLeft), until: Instant::now() };
-            self.back_rect = pill.draw_above(cx, self.screen.bottom() - t.mm(1.5));
+            self.back_rect = pill.draw_closable(cx, self.screen.bottom() - t.mm(1.5));
         }
         // The server's position, above the back pill when both show.
         let bottom =

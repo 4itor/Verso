@@ -513,7 +513,8 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
 - **Back pill:** after you jump somewhere (from Contents, Notes, the chapter
   arrows, the slider or a link), a `← Back to p. N` pill takes you back in one
   tap. It follows **Settings → Reading → Pages** and goes away once you
-  turn pages again.
+  turn pages again. To stay where you are and uncover the text under it, tap
+  the `×` at its right end.
 
 ### Top Drawer
 
@@ -1352,8 +1353,8 @@ The **Sync options** page sets when the Automatic directions run:
 When another device has a newer position, Verso shows a card like
 *"Phone: p. 214 · 62% · 2 hours ago"*, with **Stay here**
 and **Go there**. An answer that arrives after you've turned the page, or after
-the Kindle wakes, shows as a small pill over the page instead, which goes away
-on the next turn. Verso never jumps on its own: **Go there** is the only thing
+the Kindle wakes, shows as a small pill over the page instead. It goes away on
+the next turn, or when you tap its `×`. Verso never jumps on its own: **Go there** is the only thing
 that moves you, and it leaves a way back.
 
 A newer position can be earlier in the book. If another device has a new

@@ -100,11 +100,17 @@ impl Reader {
             // Touches on the back pill never turn pages or select text.
             if g.ends_touch() {
                 self.back_touch = false;
-                if matches!(g, Gesture::Tap(_)) {
-                    if self.pending_turn {
-                        self.commit_turn(cx);
+                if let Gesture::Tap(p) = g {
+                    if Toast::close_part(self.back_rect, cx.theme).contains(p) {
+                        // Its ×: stay here, as the next page turn would.
+                        self.back = None;
+                        cx.redraw();
+                    } else {
+                        if self.pending_turn {
+                            self.commit_turn(cx);
+                        }
+                        self.go_back(cx);
                     }
-                    self.go_back(cx);
                 }
             }
             return Action::None;

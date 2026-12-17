@@ -4,8 +4,8 @@
 //! its page in the current layout, "Phone: p. 214 · Go there" shows over the
 //! bottom margin like the back pill (above it when both show), drawn over
 //! the page on screen so `FrameDiff` gives it, and its removal, a `Ui`
-//! update. Its state lives in `server_sync::State`. A tap jumps there with the way back; the next page shown after it
-//! was drawn dismisses it. Both record `sync_seen` through the position
+//! update. Its state lives in `server_sync::State`. A tap jumps there with the way back; its ×, or the next page shown
+//! after it was drawn, dismisses it. All record `sync_seen` through the position
 //! writer. A relayout finds the page again; a position on the page shown is
 //! recorded silently, like the card's. The reader's side: `pill_locate`,
 //! `pill_located`, `pill_shown`, `pill_visible`, `pill_label`,
@@ -128,14 +128,14 @@ impl Reader {
             return;
         }
         let pill = Toast { text: self.pill_label(), icon: None, until: Instant::now() };
-        self.sync.rect = pill.draw_above(cx, bottom);
+        self.sync.rect = pill.draw_closable(cx, bottom);
         let here = self.shown.as_ref().map(|p| (p.generation, p.number));
         if let Some(pill) = &mut self.sync.pill {
             pill.over = pill.over.or(here);
         }
     }
     /// Touches that start on the pill are its own (true); a tap jumps to
-    /// its page with the way back.
+    /// its page with the way back, or dismisses it on the ×.
     pub(super) fn pill_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> bool {
         if let Gesture::Down(p) = *g {
             self.sync.touch = self.pill_visible() && self.sync.rect.contains(p);
@@ -145,9 +145,14 @@ impl Reader {
         }
         if g.ends_touch() {
             self.sync.touch = false;
-            if matches!(g, Gesture::Tap(_))
+            if let Gesture::Tap(p) = *g
                 && let Some(pill) = self.sync.pill.take()
             {
+                if Toast::close_part(self.sync.rect, cx.theme).contains(p) {
+                    self.record_sync_seen(&pill.remote);
+                    cx.redraw();
+                    return true;
+                }
                 if self.pending_turn {
                     self.commit_turn(cx);
                 }

@@ -187,7 +187,7 @@ pub struct Reader {
     bars: BarState,
     /// Where the reader was before the last jump (Contents, highlights,
     /// chapter buttons, the progress slider), offered back until the next
-    /// page turn. Jumps made while it is offered keep the first place.
+    /// page turn or the pill's ×. Jumps made while it is offered keep the first place.
     back: Option<Origin>,
     /// Where the back pill was drawn last; empty when it wasn't.
     back_rect: Rect,
