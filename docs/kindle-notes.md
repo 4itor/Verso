@@ -109,7 +109,10 @@ behaviour on other models is **(to verify)**.
 - **Voyage page-press buttons (report, #42):** they send keys only while
   `com.lab126.deviced`'s `fsrkeypadEnable`, `fsrkeypadPrevEnable` and
   `fsrkeypadNextEnable` are 1; outside Amazon's reader the back ones are off.
-  The launcher turns them on and restores them at exit, as KOReader does.
+  The launcher turns them on and restores them at exit, as KOReader does. On
+  one Voyage (5.13.6) they didn't read as 0 or 1 (cause unknown): it then
+  turns them on when `/proc/bus/input/devices` lists `fsr_keypad` and
+  leaves them on.
 - **Motion sensor (Oasis 3 report):** `bma2x2` is silent (sysfs `enable` 0; wrong
   evdev range), but its sysfs `value` reads live x y z (1 g ≈ 1024).
   `bma_interrupt` sends `ABS_PRESSURE` 15–22 (15 + orientation, bit 2 face down),
