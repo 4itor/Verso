@@ -60,6 +60,7 @@ mod stats;
 mod store;
 #[allow(dead_code)] // the offer card and the Settings page (Sync now, Test connection) are still to come
 mod sync;
+mod touch_timeline;
 mod transfer;
 mod ui;
 mod update;
@@ -546,6 +547,7 @@ fn run() -> Result<i32> {
     // When the last finger lifted: a page turn is timed from there.
     let mut last_release: Option<Instant> = None;
     let mut watch = frame_watch::FrameWatch::new(platform::SHARED_SCREEN);
+    let mut timeline = touch_timeline::TouchTimeline::default();
     let mut shown_screen = "";
     // When the loop last came back from waiting for input.
     let mut input_seen = Instant::now();
@@ -595,9 +597,9 @@ fn run() -> Result<i32> {
             }
             log::debug!("after_present: {:?}", save_started.elapsed());
             log::debug!("presented {} update(s) in {:?}: {updates:?}", updates.len(), t.elapsed());
-            if app.take_page_turn()
-                && let Some(released) = last_release.take()
-            {
+            let turned = app.take_page_turn();
+            timeline.presented(turned, Instant::now());
+            if turned && let Some(released) = last_release.take() {
                 perf.page_turn(released.elapsed());
             }
             if first_frame {
@@ -674,6 +676,9 @@ fn run() -> Result<i32> {
             platform.request_sleep();
         }
         if report::log_requested() {
+            if let Some(line) = timeline.summary("report", Instant::now()) {
+                log::info!("{line}");
+            }
             platform.before_report();
             report::platform_logged();
         }
@@ -755,6 +760,7 @@ fn run() -> Result<i32> {
                     }
                     if let Some(g) = gestures.on_touch(&t) {
                         log::debug!("{g:?}");
+                        timeline.gesture(&g, Instant::now());
                         app.on_gesture(g);
                         // A release after a missed timer classifies as a
                         // long press; deliver its release in this same batch.
@@ -767,6 +773,9 @@ fn run() -> Result<i32> {
                 }
                 Some(Event::Sleep) => {
                     log::info!("sleep");
+                    if let Some(line) = timeline.end("sleep", Instant::now()) {
+                        log::info!("{line}");
+                    }
                     let sleeping = std::time::Instant::now();
                     perf.sleep();
                     watch.sleep();
@@ -793,6 +802,7 @@ fn run() -> Result<i32> {
                     app.set_battery(platform.battery_snapshot("wake"));
                     app.on_wake();
                     watch.wake();
+                    timeline.wake(Instant::now());
                     if let Some(connected) = platform.usb_connected() {
                         app.on_usb(connected);
                     }
@@ -857,6 +867,7 @@ fn run() -> Result<i32> {
         let now = Instant::now();
         if let Some(g) = gestures.on_tick(now) {
             log::debug!("{g:?}");
+            timeline.gesture(&g, now);
             app.on_gesture(g);
         }
         app.finish_batch();
@@ -874,6 +885,9 @@ fn run() -> Result<i32> {
         }
     }
 
+    if let Some(line) = timeline.end("exit", Instant::now()) {
+        log::info!("{line}");
+    }
     platform.wait_for_complete()?;
     if !first_frame {
         // Closed cleanly before the started delay ran out: it works.
