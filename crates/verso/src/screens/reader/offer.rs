@@ -5,8 +5,9 @@
 //! come up on the next open. The book thread finds the page without moving
 //! the reader; a position that isn't in the book falls back to its
 //! percentage. A position on another page gets a card over the page the book
-//! opened at, while the reader is still there; one on the same page is
-//! recorded silently. Anything other than *Go there* counts as *Stay here*.
+//! opened at, while the reader is still there; one on the same page
+//! (or just behind it, from Readest: `sync::elsewhere`) is recorded
+//! silently. Anything other than *Go there* counts as *Stay here*.
 //! The reader's side: `koreader_checked`, `offer_server`, `offer_locate`,
 //! `offer_located`, `card_visible`, `offer_answer`.
 use super::*;

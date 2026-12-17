@@ -7,8 +7,10 @@
 //! the cached book keys and what is still to send; the last remote position
 //! offered for a book is `BookState::sync_seen`. `service` is the
 //! `verso-sync` thread that applies them. `kosync` is the one adapter: the
-//! KOReader sync protocol, which BookOrbit speaks too. `clippings` carries
-//! highlights to a CrossPoint Sync server (upload only).
+//! KOReader sync protocol, which BookOrbit and Readest speak too.
+//! `clippings` carries highlights to CrossPoint Sync or Readest (upload
+//! only). `readest` is Readest's sign-in with a code; its login
+//! ([`ReadestLogin`]) is kept apart from the other servers'.
 use crate::document::Position;
 use serde::{Deserialize, Serialize};
 use std::io;

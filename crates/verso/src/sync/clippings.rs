@@ -1,6 +1,6 @@
-//! Highlights as CrossPoint Sync clippings: what a highlight becomes on the
-//! wire, how a book's items differ from what was sent, batching, and
-//! `sync-clippings.json` ([`ClippingsState`]), the file beside
+//! Highlights as CrossPoint Sync clippings, which Readest takes too: what a
+//! highlight becomes on the wire, how a book's items differ from what was
+//! sent, batching, and `sync-clippings.json` ([`ClippingsState`]), the file beside
 //! `sync-state.json` that the sync thread alone owns.
 //!
 //! An item's id hashes the highlight's `created` time and start position,
@@ -12,9 +12,10 @@
 //! and empty quotations are skipped, and two records giving the same id
 //! (a KOReader re-import of a changed entry) keep the later one.
 //!
-//! Readest also wants code-point offsets in the chapter's body; they are
-//! attached to a new or changed upsert when the book file can resolve them,
-//! and stay out of the digest so a missing file doesn't make it look changed.
+//! Readest gets no note or colour, as it drops them. It finds the text by
+//! code-point offsets in the chapter's body (`library::epub::offsets`);
+//! they are attached to a new or changed upsert when the book file can
+//! resolve them, and stay out of the digest so a missing file doesn't make it look changed.
 use super::Key;
 use crate::annotations::{Annotation, Kind, digest as sha256_hex};
 use crate::opds::feed::cap_bytes;

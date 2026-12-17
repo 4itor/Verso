@@ -19,7 +19,9 @@
 //!   read-back compares positions instead (the position sent is ours, any
 //!   other is refused). Under Readest a send whose earlier record's
 //!   timestamp is at or after the PUT's answer also reads back: our
-//!   position there means sent, anything else is `NotKept`.
+//!   position there means sent, anything else is `NotKept`. A Readest record
+//!   holding another position than the one last sent counts as new whatever
+//!   its time ([`State::pushed_for`]).
 //! - Pending positions go out with the open book first, then newest first.
 //!   A `PUT` the server rejects with 404 or 422 (a book BookOrbit doesn't
 //!   have), or 400 under Readest, drops only that book; the rest still go,

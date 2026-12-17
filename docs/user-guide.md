@@ -1232,10 +1232,10 @@ imported, or bring back items you removed in Verso.
 ## 9. Syncing your reading position
 
 Progress sync keeps your place in a book the same on every device that reads
-against the same server: Verso on this Kindle, KOReader on another reader, and
-BookOrbit's web reader in a browser. Reading positions are synced. With
-*CrossPoint* or *Other*, Verso can also send your highlights (see **Send
-highlights** below). Books, bookmarks and reading statistics never leave the
+against the same server: Verso on this Kindle, KOReader on another reader,
+BookOrbit's web reader in a browser, or the Readest apps. Reading positions are
+synced. With *CrossPoint*, *Readest* or *Other*, Verso can also send your
+highlights (see **Send highlights** below). Books, bookmarks and reading statistics never leave the
 Kindle.
 
 Turn it on in **Settings → Reading → Progress sync** by setting **Sync** to
@@ -1262,9 +1262,11 @@ On the **Server** page:
 
 - **Server:** *BookOrbit* (add `/api/v1/koreader` to its address for you),
   *KOReader* (the public server KOReader's own plugin uses), *CrossPoint*
-  (CrossPoint Sync's hosted server, sync.crosspointreader.com), or *Other* for
-  any server that speaks the same protocol. With *KOReader* or *CrossPoint*,
-  you don't type an address.
+  (CrossPoint Sync's hosted server, sync.crosspointreader.com), *Readest*
+  (your account on readest.com), or *Other* for any server that speaks the same
+  protocol. With *KOReader* or *CrossPoint*, you don't type an address. With
+  *Readest*, you sign in with a code instead (see *Syncing with Readest*
+  below).
 - **Address, username and password:** create the account on the server itself
   (in BookOrbit's settings, in KOReader for the public server, or in the
   CrossPoint Sync app or website); Verso never creates one. The password is saved only as a hash, never itself. **Test
@@ -1282,8 +1284,9 @@ On the **Server** page:
   same address with a slash at the end, **Test connection** and **Sync now**
   show *"The server answered 301"* (or another number starting with 3). In
   that case, enter the address it sends you to.
-- **Send book details** is available only for *CrossPoint* and *Other*.
-  It defaults to on for *CrossPoint* and off for *Other*.
+- **Send book details** is available only for *CrossPoint*, *Readest* and
+  *Other*. It defaults to on for *CrossPoint* and *Readest*, and off for
+  *Other*.
   If you set up CrossPoint Sync's hosted server under *Other* before the
   *CrossPoint* option existed, Verso moves it to *CrossPoint* once, so book
   details are sent until you turn them off.
@@ -1294,14 +1297,15 @@ On the **Server** page:
   When it is off or unavailable, Verso sends only the code that matches the
   book, your place in it, how far through it you are, and the device's name
   and random code.
-- **Send highlights** is available only for *CrossPoint* and *Other*, and is off
-  until you turn it on. Verso remembers the choice separately for each option,
+- **Send highlights** is available only for *CrossPoint*, *Readest* and
+  *Other*, and is off until you turn it on. Verso remembers the choice separately for each option,
   like **Send book details**. When it is on, Verso sends each highlight's text,
   its note and the chapter it is in to the server, so the server can show them
   with the book. Highlights are sent one way only: nothing comes back, so
   highlights from the server never appear in Verso. Bookmarks aren't sent. If
   the server doesn't take highlights, a note under the switch says so. See
-  *Sending highlights* below for when they go out and what to expect.
+  *Sending highlights* below for when they go out and what to expect. Readest
+  keeps less of a highlight: see *Syncing with Readest*.
 
 CrossPoint Sync hides books without a title or file name by default. To see
 them without sharing book details, turn on **Show books without metadata**
@@ -1366,6 +1370,42 @@ positions. After you switch to another server or account, the first
 **Sync now** sends all your books again. If another device read further in a
 book on the new account, Verso offers that position instead of sending over
 it.
+
+### Syncing with Readest
+
+Choose *Readest* on the **Server** page and tap **Sign in with Readest**. Verso
+shows a QR code, a link and a code. Scan the QR code with a phone that is signed
+in to Readest, or open the link on any device and type the code. Once you
+approve it there, the Kindle is signed in. The code works for 10 minutes; after
+that, tap **Try again** for a new one. Closing the panel, leaving the page or
+putting the Kindle to sleep cancels the sign-in. Verso never sees your Readest
+password.
+
+**Sign out** also removes the Kindle's access on Readest. If Readest can't be
+reached, Verso says so and offers **Sign out anyway**. That signs out only on
+the Kindle: its access stays valid on Readest, which has no page to remove it.
+The same happens if you go back to a Verso version from before Readest was
+added, so sign out first. If Readest itself ends the Kindle's access, syncing
+stops until you tap **Sign in again**.
+
+Things to know:
+
+- Only EPUB books sync with Readest. PDFs and comics stay on the Kindle.
+- The Readest apps move to your place from Verso the next time you open the
+  book there, and only forward. If you went back in Verso, Readest stays where
+  it was.
+- The book has to be in your Readest library. If your copy there is a different
+  file, Readest finds it by the title and author, so keep **Send book details**
+  on.
+- Readest saves the start of its own page, which often holds more text than the
+  Kindle's. Verso therefore doesn't offer a place in Readest that is only up to
+  three pages behind yours.
+- With **Send highlights** on, your highlights appear in Readest in yellow.
+  Verso doesn't send their notes and colours, because Readest doesn't keep them.
+  Removing a highlight in Verso removes it in Readest too, but a change to one
+  that was already sent doesn't reach it.
+- Highlights in a book that Readest can't match to one in your library don't
+  show there.
 
 ### Sending highlights
 
