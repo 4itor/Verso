@@ -35,6 +35,11 @@ pub use drawer::Services;
 
 const DARK_SWITCH_WAIT: Duration = Duration::from_millis(500);
 
+/// How long after a brightness drag with auto brightness on the light's
+/// samples are skipped: one read before the level was written would move the
+/// slider back.
+const AUTO_DRAG_SETTLE: Duration = Duration::from_millis(500);
+
 /// A sheet shown once over whatever screen is open, until OK.
 pub enum Notice {
     /// Why the launcher went back to this version.
@@ -110,13 +115,18 @@ pub struct App {
     light_range: LightRange,
     /// Auto brightness is on (`Settings::auto_brightness`, off by default):
     /// the Kindle picks the brightness and `on_auto_light` follows it. A
-    /// brightness drag turns it off.
+    /// brightness drag leaves it on.
     auto_brightness: bool,
     /// Auto brightness switched on or off, for the platform.
     auto_brightness_request: Option<bool>,
     /// The Auto button just turned it off: the level it left the light at is
     /// still to come (`on_light_level`).
     auto_settling: bool,
+    /// A brightness dragged with auto brightness on, for the platform.
+    auto_level_request: Option<u8>,
+    /// That drag, until a sample shows what the Kindle made of it: the level
+    /// before it, and when the slider last moved.
+    auto_dragged: Option<(u8, Instant)>,
     /// The samples for the next `ambient:` summary line, and when the last
     /// line went out.
     ambient: Window,
@@ -215,6 +225,8 @@ impl App {
             auto_brightness: false,
             auto_brightness_request: None,
             auto_settling: false,
+            auto_level_request: None,
+            auto_dragged: None,
             ambient: Window::default(),
             ambient_last_summary: None,
             battery: None,
@@ -1150,6 +1162,18 @@ impl App {
         self.auto_brightness_request.take()
     }
 
+    /// A brightness dragged with auto brightness on, for the platform
+    /// (`Platform::set_auto_level`).
+    pub fn auto_level_request(&mut self) -> Option<u8> {
+        self.auto_level_request.take()
+    }
+
+    /// Whether the Light slider is on screen with auto brightness moving it:
+    /// the platform then follows the level more closely.
+    pub fn auto_light_shown(&self) -> bool {
+        self.auto_brightness && self.drawer.is_some()
+    }
+
     /// Auto brightness at startup (the platform was told already, before the
     /// sensor probe lands; the backend gates on it). No save, no request:
     /// startup passes the saved value.
@@ -1191,10 +1215,21 @@ impl App {
         self.auto_brightness
     }
 
-    /// Turns auto brightness off after a brightness drag, or when the Kindle
-    /// refused it: the setting is saved, the platform told, and the button
-    /// turned off in the open drawer. (Warmth-only drags never reach here:
-    /// they carry the current brightness.)
+    /// A drag moved the brightness. With auto brightness on, the platform gets
+    /// the level apart from `light_request`, whose brightness it drops then.
+    fn brightness_dragged(&mut self, from: u8, to: u8) {
+        // A level of the user's own from here on.
+        self.auto_settling = false;
+        if self.auto_brightness {
+            self.auto_level_request = Some(to);
+            let from = self.auto_dragged.map_or(from, |(first, _)| first);
+            self.auto_dragged = Some((from, Instant::now()));
+        }
+    }
+
+    /// Turns auto brightness off when the light is switched by its label, or
+    /// when the Kindle refused it: the setting is saved, the platform told,
+    /// and the button turned off in the open drawer.
     fn switch_auto_brightness_off(&mut self, why: &str) {
         // A level of the user's own from here on.
         self.auto_settling = false;
@@ -1232,13 +1267,21 @@ impl App {
 
     /// The level auto brightness has the light at, every few seconds while
     /// it's on. Asleep, off or while the Light slider is held it does nothing:
-    /// releasing the slider would report the old value as a drag. (A queued
-    /// sample after sleep is dropped here.)
+    /// releasing the slider would report the old value as a drag. Just after
+    /// a drag it does nothing either: the sample may be from before the write.
+    /// (A queued sample after sleep is dropped here.)
     pub fn on_auto_light(&mut self, sample: Sample) {
         if self.asleep || !self.auto_brightness || self.drawer.as_ref().is_some_and(|d| d.light_dragging()) {
             return;
         }
+        if self.auto_dragged.is_some_and(|(_, moved)| moved.elapsed() < AUTO_DRAG_SETTLE) {
+            return;
+        }
         self.ambient.add(sample);
+        if let Some((from, _)) = self.auto_dragged.take() {
+            let to = self.frontlight.map_or(0, |light| light.brightness);
+            log::info!("ambient: dragged {from}→{to} with auto on; the Kindle has it at {}", sample.level);
+        }
         if let Some((from, to)) = self.follow_light(sample.level) {
             let lux = sample.lux.map_or_else(|| "?".into(), |lux| lux.to_string());
             log::info!("ambient: the Kindle moved the light {from}→{to} (lux {lux})");
@@ -1253,8 +1296,8 @@ impl App {
     }
 
     /// The level the light was left at as auto brightness went off. Samples
-    /// are seconds apart, so the last one may be older. Not after a drag,
-    /// whose own level follows it.
+    /// are seconds apart, so the last one may be older. Not once the user
+    /// moved the light since.
     pub fn on_light_level(&mut self, level: u8) {
         if std::mem::take(&mut self.auto_settling) && !self.asleep {
             self.follow_light(level);
@@ -1281,6 +1324,7 @@ impl App {
     /// whose first sample is logged at once: a short use of Auto still shows
     /// in a problem report.
     fn end_ambient_window(&mut self) {
+        self.auto_dragged = None;
         if let Some(line) = self.ambient.take_line() {
             log::info!("{line}");
         }

@@ -606,6 +606,12 @@ pub trait Platform {
     /// `set_frontlight` changes only the warmth. Only with a sensor (probed
     /// at startup).
     fn set_auto_brightness(&mut self, _on: bool) {}
+    /// A brightness the user chose while auto brightness is on, for the
+    /// Kindle to work from.
+    fn set_auto_level(&mut self, _level: u8) {}
+    /// Whether the slider that shows auto brightness's level is on screen:
+    /// the samples come more often then. Told every turn of the main loop.
+    fn set_auto_light_shown(&mut self, _shown: bool) {}
     /// Logs the light for problem reports, `known` being the level the app
     /// last knew: once going to sleep, and a few times just after a wake.
     fn log_sleep_light(&mut self, _known: Option<Frontlight>) {}

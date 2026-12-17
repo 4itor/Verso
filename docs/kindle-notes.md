@@ -244,12 +244,13 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
 - **Light sensor:** the `verso-frontlight` thread probes `alsLux` after the
   light reading; any integer (0 included) means a sensor. The base PW6 has
   none **(measured)**. The PW6 SE has one, reading lux: 5 at night, 37–262
-  under lamps (a tester's log). With `flAuto` at 0 the reading seems to
-  freeze: two PW6 SE logs show one value throughout, one of them 0 for two
-  days. So Verso's Auto sets `flAuto` to 1 and follows `flIntensity`. The
-  launcher sets it to 0 at launch and back to its launch state on exit. powerd
-  moves the light this way under KOReader on a PW6 SE (koreader#13259); under
-  Verso, which stops more services, it's **(to verify)**.
+  under lamps, 52,760 in very bright light (testers' logs). With `flAuto` at
+  0 the reading freezes **(measured)**. So Verso's Auto sets `flAuto` to 1 and
+  follows `flIntensity`. The launcher sets it to 0 at launch and back to its
+  launch state on exit. powerd moves the light while Verso runs **(measured)**
+  around a level of its own: the same from 19 to 63 lux, lower at 2 lux, 0
+  from about 13,000. A level written with `flAuto` at 0 doesn't change that
+  level **(measured)**; whether one written at 1 does is **(to verify)**.
 - **Keep-awake gotcha (measured):** `preventScreenSaver=1` (update downloads,
   guarded by `update/awake`, and `scripts/kindle-awake.sh on`) makes `powerd`
   ignore the power button. Wi-Fi drops while the Kindle is suspended, so SSH

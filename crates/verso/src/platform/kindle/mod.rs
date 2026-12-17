@@ -67,6 +67,8 @@ pub struct Kindle {
     /// flight finishes on its own.
     ambient_stop: Option<(std::sync::Arc<AtomicBool>, std::thread::Thread)>,
     ambient_rx: Option<std::sync::mpsc::Receiver<super::ambient::Sample>>,
+    /// The Light slider is on screen (`set_auto_light_shown`), for the reader.
+    ambient_shown: std::sync::Arc<AtomicBool>,
     /// The light readings after the last wake; dropped at sleep, which ends them.
     wake_light: Option<super::light_trace::WakeReadings>,
     opening: Option<std::thread::JoinHandle<Result<Inputs>>>,
@@ -352,6 +354,7 @@ impl Kindle {
             light_sensor: None,
             ambient_stop: None,
             ambient_rx: None,
+            ambient_shown: std::sync::Arc::default(),
             wake_light: None,
             opening: Some(opening),
             queue: VecDeque::new(),
@@ -486,9 +489,11 @@ impl Kindle {
         } else if self.ambient_stop.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             let stop = std::sync::Arc::new(AtomicBool::new(false));
-            let (thread_stop, waker) = (stop.clone(), self.waker());
+            let (thread_stop, waker, shown) = (stop.clone(), self.waker(), self.ambient_shown.clone());
             let spawned = std::thread::Builder::new().name("verso-ambient".into()).spawn(move || {
-                super::ambient::run(tx, waker, thread_stop, super::ambient::POLL, super::ambient::read_sample);
+                use super::ambient::{POLL, POLL_SHOWN, read_sample, run};
+                let poll = || if shown.load(Ordering::Relaxed) { POLL_SHOWN } else { POLL };
+                run(tx, waker, thread_stop, poll, read_sample);
             });
             match spawned {
                 Ok(handle) => {
@@ -704,6 +709,19 @@ impl Platform for Kindle {
         self.auto_brightness = on;
         self.write_auto_brightness();
         self.sync_ambient();
+    }
+    fn set_auto_level(&mut self, level: u8) {
+        match self.light_writer() {
+            Ok(writer) => writer.set_auto_level(level),
+            Err(e) => log::error!("{e:#}"),
+        }
+    }
+    fn set_auto_light_shown(&mut self, shown: bool) {
+        if self.ambient_shown.swap(shown, Ordering::Relaxed) != shown
+            && let Some((_, thread)) = &self.ambient_stop
+        {
+            thread.unpark();
+        }
     }
     fn log_sleep_light(&mut self, known: Option<Frontlight>) {
         super::light_trace::log_sleep(known, self.auto_brightness);

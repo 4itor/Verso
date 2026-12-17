@@ -182,6 +182,9 @@ impl Platform for Headless {
     fn set_auto_brightness(&mut self, on: bool) {
         self.ambient.set_on(on);
     }
+    fn set_auto_level(&mut self, level: u8) {
+        self.light = self.light.map(|light| Frontlight { brightness: level, ..light });
+    }
     fn prepare_sleep(&mut self) -> Result<()> {
         self.ambient.set_asleep(true);
         Ok(())

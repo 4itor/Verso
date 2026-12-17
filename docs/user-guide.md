@@ -587,10 +587,13 @@ off by default. Only Kindles with a light sensor have the button, such as the
 Paperwhite Signature Edition, the Colorsoft, the Oasis, the Voyage and the
 Scribe. Auto uses the Kindle's own automatic brightness, so the light behaves
 as it does in Amazon's reader. The brightness changes when the light around you
-changes. It may stay the same when you turn Auto on, if it already suits the
-room. The Light slider follows within a few seconds. Warmth stays where you set
-it. Moving the Light slider or tapping **Light** turns Auto off, but changing
-Warmth doesn't. When you turn Auto off, the brightness stays where Auto left it.
+changes: the light goes down in the dark, and off in very bright light. The
+Light slider follows within a few seconds. Warmth stays where you set it.
+
+Auto starts from the Kindle's own level, so the brightness may change when you
+turn it on. If it's too bright or too dim, move the Light slider. Auto stays on
+and works from the level you chose. Tapping **Light** turns Auto off. When you
+turn Auto off with its button, the brightness stays where Auto left it.
 
 Verso's Auto is separate from the automatic brightness in the Kindle's
 settings. While Verso is open, only Verso's Auto counts. The Kindle's setting

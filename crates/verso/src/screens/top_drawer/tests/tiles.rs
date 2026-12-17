@@ -328,12 +328,14 @@ fn light_sliders_drag_and_report_the_frontlight() {
 fn a_tap_on_a_slider_label_switches_it_off_and_back_on() {
     let (t, mut d) = drawer(net(Some(true), false));
     let label = |d: &TopDrawer, i: usize| row_parts(&t, d.layout().sliders[i], false).label.center();
-    let light = |brightness, warmth| Some(DrawerEvent::Light(Frontlight { brightness, warmth: Some(warmth) }));
+    let levels = |brightness, warmth| Frontlight { brightness, warmth: Some(warmth) };
+    let light = |brightness, warmth| Some(DrawerEvent::LightSwitch(levels(brightness, warmth)));
+    let warm = |brightness, warmth| Some(DrawerEvent::Light(levels(brightness, warmth)));
     let (l, w) = (label(&d, 0), label(&d, 1));
     assert_eq!(tap(&mut d, l), light(0, 6));
-    assert_eq!(tap(&mut d, w), light(0, 0), "Warmth switches on its own");
+    assert_eq!(tap(&mut d, w), warm(0, 0), "Warmth switches on its own");
     assert_eq!(tap(&mut d, l), light(12, 0));
-    assert_eq!(tap(&mut d, w), light(12, 6));
+    assert_eq!(tap(&mut d, w), warm(12, 6));
     // A level left by a drag is what comes back, even after dragging to 0.
     let track = row_parts(&t, d.layout().sliders[0], false).slider;
     let (right, left) = (Point::new(track.right() - 2, track.center().y), Point::new(track.x + 2, track.center().y));
@@ -365,7 +367,7 @@ fn a_tap_on_a_slider_label_switches_it_off_and_back_on() {
     let mut d = open(Some(saved));
     assert_eq!(d.changed_on_levels(), None, "unchanged levels aren't saved again");
     assert_eq!(tap(&mut d, l), light(7, 0));
-    assert_eq!(tap(&mut d, w), light(7, 3));
+    assert_eq!(tap(&mut d, w), warm(7, 3));
     let mut d = open(None);
     assert_eq!(tap(&mut d, l), light(12, 0));
 }

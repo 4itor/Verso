@@ -7,8 +7,10 @@
 //! `Waker` (like `verso-motion`).
 //!
 //! Don't pick levels from `alsLux` with `flAuto` at 0 instead: the reading
-//! seems to freeze then (a PW6 SE sent 0 lux for two days). With `flAuto` at 1, a level
-//! Verso writes competes with powerd's.
+//! freezes then (a PW6 SE sent 0 lux for two days). With `flAuto` at 1, powerd
+//! moves the light around a level of its own, which levels written with
+//! `flAuto` at 0 don't change. So the only brightness written meanwhile is one
+//! the user drags to.
 //!
 //! Every value is a `lipc-get-prop` child (~29 ms). Stopping sets a flag and
 //! doesn't join: a read in flight finishes on its own and its result goes to
@@ -26,6 +28,9 @@ pub mod follower;
 
 /// How often the reader follows the light while it runs.
 pub const POLL: Duration = Duration::from_secs(5);
+/// The same while the Light slider is on screen: powerd fades the light over
+/// some 15 s, and the slider should move with it.
+pub const POLL_SHOWN: Duration = Duration::from_secs(1);
 /// Readings in a row that fail before the reader gives up.
 const MAX_FAILURES: u32 = 5;
 /// The first sample and every this many after it (a minute at [`POLL`])
@@ -110,17 +115,18 @@ fn read_powerd(property: &str) -> Option<u32> {
     parse_lux(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The `verso-ambient` reader: reads at once, then every [`POLL`], sending
+/// The `verso-ambient` reader: reads at once, then every `poll`, sending
 /// each sample. `read` is told whether to read `flAuto` too ([`AUTO_EVERY`]).
 /// A failed read is logged once and skipped; [`MAX_FAILURES`] in a row end
 /// the thread with a warning. `stop` ends it between reads once the thread
 /// is unparked (the wait parks, so it costs no wakeups).
-/// `poll` is the interval between reads (so tests don't wait it out).
+/// `poll` gives the interval between reads, asked again whenever the thread
+/// is unparked.
 pub fn run(
     tx: Sender<Sample>,
     waker: Waker,
     stop: Arc<AtomicBool>,
-    poll: Duration,
+    poll: impl Fn() -> Duration,
     mut read: impl FnMut(bool) -> Option<Sample>,
 ) {
     let mut failures = 0;
@@ -155,9 +161,9 @@ pub fn run(
             }
         }
         // Parked, not sleeping in slices: a stop unparks it at once.
-        let until = Instant::now() + poll;
+        let read_at = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            let left = until.saturating_duration_since(Instant::now());
+            let left = poll().saturating_sub(read_at.elapsed());
             if left.is_zero() {
                 break;
             }
@@ -231,9 +237,13 @@ mod tests {
         let thread_stop = stop.clone();
         let mut levels = 0..;
         let join = std::thread::spawn(move || {
-            run(tx, waker(), thread_stop, fast, |auto| {
-                levels.next().map(|level| Sample { auto: auto.then_some(true), ..sample(level) })
-            });
+            run(
+                tx,
+                waker(),
+                thread_stop,
+                || fast,
+                |auto| levels.next().map(|level| Sample { auto: auto.then_some(true), ..sample(level) }),
+            );
         });
         for level in 0..=AUTO_EVERY as u8 {
             let want = Sample { auto: u32::from(level).is_multiple_of(AUTO_EVERY).then_some(true), ..sample(level) };
@@ -242,13 +252,19 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         join.join().unwrap();
 
-        // A stop unparks a reader waiting out a long poll: it ends at once.
+        // Unparking a reader that waits out a long poll makes it take a
+        // shorter one at once, and a stop ends it at once.
         let stop = Arc::new(AtomicBool::new(false));
+        let shown = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let thread_stop = stop.clone();
+        let (thread_stop, thread_shown) = (stop.clone(), shown.clone());
         let join = std::thread::spawn(move || {
-            run(tx, waker(), thread_stop, Duration::from_secs(3600), |_| Some(sample(1)));
+            let poll = || if thread_shown.load(Ordering::Relaxed) { fast } else { Duration::from_secs(3600) };
+            run(tx, waker(), thread_stop, poll, |_| Some(sample(1)));
         });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), sample(1));
+        shown.store(true, Ordering::Relaxed);
+        join.thread().unpark();
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), sample(1));
         stop.store(true, Ordering::Relaxed);
         join.thread().unpark();
@@ -271,7 +287,7 @@ mod tests {
         .into_iter();
         let stop = Arc::new(AtomicBool::new(false));
         let join = std::thread::spawn(move || {
-            run(tx, waker(), stop, fast, |_| script.next().unwrap_or(Some(9)).map(sample));
+            run(tx, waker(), stop, || fast, |_| script.next().unwrap_or(Some(9)).map(sample));
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), sample(5));
         join.join().unwrap();

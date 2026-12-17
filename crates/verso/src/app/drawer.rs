@@ -225,19 +225,26 @@ impl App {
                 self.set_auto_brightness_from_drawer(on);
             }
             // The slider reports its value again on release: only a change
-            // reaches powerd. A brightness the user chose turns auto
-            // brightness off; warmth-only drags carry the current brightness
-            // (the slider follows auto), so they leave it on.
+            // reaches powerd. With auto brightness on, a brightness drag
+            // gives the Kindle a new level to work from and leaves it on.
             DrawerEvent::Light(light) if self.frontlight != Some(light) => {
-                let brightness_moved = self.frontlight.is_none_or(|now| now.brightness != light.brightness);
+                let from = self.frontlight.map(|now| now.brightness);
                 self.frontlight = Some(light);
                 self.light_request = Some(light);
                 self.light_changed = true;
-                if brightness_moved {
-                    self.switch_auto_brightness_off("brightness moved by hand");
+                if from != Some(light.brightness) {
+                    self.brightness_dragged(from.unwrap_or(light.brightness), light.brightness);
                 }
             }
             DrawerEvent::Light(_) => {}
+            // Switching the light off or on by its label isn't a level for
+            // auto brightness to work from: it goes off.
+            DrawerEvent::LightSwitch(light) => {
+                self.frontlight = Some(light);
+                self.light_request = Some(light);
+                self.light_changed = true;
+                self.switch_auto_brightness_off("light switched by its label");
+            }
             DrawerEvent::Wifi(on) => {
                 if let Some(net) = &mut self.net {
                     net.set_wifi(on);

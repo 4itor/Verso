@@ -551,11 +551,15 @@ fn run() -> Result<i32> {
     let mut input_seen = Instant::now();
 
     'main: loop {
-        // Before the light: a drag that turns auto brightness off sends both,
-        // and the level is dropped while it's on.
+        // Before the light: switching the light by its label turns auto
+        // brightness off and sends both, and the level is dropped while it's on.
         if let Some(on) = app.auto_brightness_request() {
             platform.set_auto_brightness(on);
         }
+        if let Some(level) = app.auto_level_request() {
+            platform.set_auto_level(level);
+        }
+        platform.set_auto_light_shown(app.auto_light_shown());
         if let Some(light) = app.light_request()
             && let Err(e) = platform.set_frontlight(light)
         {

@@ -128,6 +128,10 @@ impl Platform for Desktop {
     fn set_auto_brightness(&mut self, on: bool) {
         self.sim.ambient.set_on(on);
     }
+    fn set_auto_level(&mut self, level: u8) {
+        self.sim.light = self.sim.light.map(|light| Frontlight { brightness: level, ..light });
+        self.sim.dirty = true;
+    }
     fn set_frontlight(&mut self, light: Frontlight) -> Result<()> {
         self.sim.light = self.device.accept_light(light);
         self.sim.dirty = true;

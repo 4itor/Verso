@@ -135,6 +135,8 @@ pub enum DrawerEvent {
     Search,
     /// Light or warmth moved: set the frontlight.
     Light(Frontlight),
+    /// The Light row's icon or label switched the light off or back on.
+    LightSwitch(Frontlight),
     /// The Light row's Auto button: follow the ambient light sensor on or off.
     AutoBrightness(bool),
     /// Turn Wi-Fi on or off.
