@@ -11,20 +11,31 @@
 //!   from another device; the next open offers that position instead. A send to
 //!   a key that had no record reads the record back. Finding none is
 //!   `NotKept` (the server answered but kept nothing, as under another
-//!   login): the book stays pending, like an unreadable record. With the
-//!   book's details, a server may link the key to another copy's record and
-//!   keep that one, which is then remembered like a refusal (below) and not
-//!   as ours.
+//!   login): the book stays pending, like an unreadable record; under
+//!   Readest it drops the push instead (Readest kept its own position
+//!   without an XPointer). With the book's details, a server may link the
+//!   key to another copy's record and keep that one, which is then
+//!   remembered like a refusal (below) and not as ours; under Readest the
+//!   read-back compares positions instead (the position sent is ours, any
+//!   other is refused). Under Readest a send whose earlier record's
+//!   timestamp is at or after the PUT's answer also reads back: our
+//!   position there means sent, anything else is `NotKept`.
 //! - Pending positions go out with the open book first, then newest first.
 //!   A `PUT` the server rejects with 404 or 422 (a book BookOrbit doesn't
-//!   have) drops only that book; the rest still go, nothing backs off, and
-//!   only `Preset::Other` reports it when every book was rejected. A
-//!   book whose record can't be read is skipped the same way but stays
-//!   pending; *Sync now* reports it only when no book went through.
+//!   have), or 400 under Readest, drops only that book; the rest still go,
+//!   nothing backs off, and BookOrbit and Readest don't report it when
+//!   every book was rejected. A book whose record can't be read is skipped
+//!   the same way but stays pending; *Sync now* reports it only when no book
+//!   went through.
+//! - Readest takes EPUB books only ([`Config::takes`]): pulls, pushes,
+//!   backfill and wake sends skip a book it doesn't take, so PDFs and comics
+//!   cost no request; a pending PDF or comic found under Readest is dropped
+//!   silently with its details.
 //! - A login's first *Sync now* that reaches the server backfills: it queues
-//!   every opened syncable book from `library.json` and `books/<id>.json`
-//!   (`Hooks::opened_books`, read once) that isn't pending or pushed yet,
-//!   and sets `backfilled`. An empty library index leaves it unset.
+//!   every opened syncable book the server takes from `library.json` and
+//!   `books/<id>.json` (`Hooks::opened_books`, read once) that isn't pending
+//!   or pushed yet, and sets `backfilled`. An empty library index leaves it
+//!   unset.
 //! - The record that stopped a send is remembered (`refused`) and offered
 //!   when an open or wake doesn't reach the server (checking off, offline,
 //!   back-off, battery, the 401 stop, a book it can't name), without the
@@ -649,11 +660,12 @@ pub(crate) fn opened_books(store: &crate::store::Store) -> Option<Vec<OpenedBook
 
 /// How sending one pending book ended without stopping the flush.
 enum SendOutcome {
-    /// Pushed or already absent from `pending`.
+    /// Pushed, dropped, or already absent from `pending`.
     Done,
     /// Another device's position was kept.
     Refused,
-    /// Server rejected `PUT` with 404 or 422 (e.g. a local-only book).
+    /// Server rejected `PUT` with 404 or 422, or 400 under Readest (e.g. a
+    /// local-only book).
     Rejected(SyncError),
 }
 
@@ -838,6 +850,7 @@ impl Worker {
             self.save();
         }
         self.highlights_login(&config.login().account());
+        self.drop_untaken(&config);
         match job {
             Job::Pull { book, generation, trigger, battery } => {
                 // An open that has been replaced: its reply would be dropped
@@ -852,7 +865,7 @@ impl Worker {
                     Trigger::Wake => config.check_on_wake,
                     _ => true,
                 };
-                let checks = toggle && self.checks(&config);
+                let checks = config.takes(&book.path) && toggle && self.checks(&config);
                 // A wake sends what is pending under the same hold, checking
                 // or not: a sleep with Wi-Fi off left it waiting, as does a
                 // retry's. Nothing pending holds no Wi-Fi.
@@ -1096,6 +1109,9 @@ impl Worker {
         };
         let mut queued = 0usize;
         for book in books {
+            if !config.takes(&book.path) {
+                continue;
+            }
             // A position queued under the other matching stays, named again.
             let pending = self.state.pending.contains_key(&book.id);
             let named = pending && self.state.known_key(&book.id, config.matching).is_some();
@@ -1118,8 +1134,17 @@ impl Worker {
         }
     }
 
-    /// Adds a position to `pending`; false when the book can't be named.
+    /// Adds a position to `pending`; false when the server doesn't take the
+    /// book or it can't be named.
     fn queue(&mut self, config: &Config, book: &Book, local: Local) -> bool {
+        if !config.takes(&book.path) {
+            let pending = self.state.pending.remove(&book.id).is_some();
+            let details = self.state.details.remove(&book.id).is_some();
+            if pending || details {
+                self.save();
+            }
+            return false;
+        }
         if self.ensure_key(config, &book.id, &book.path).is_none() {
             return false;
         }
@@ -1127,6 +1152,42 @@ impl Worker {
         self.state.details.insert(book.id.clone(), book.details.clone());
         self.save();
         true
+    }
+
+    /// Drops pending positions of books the server doesn't take (Readest:
+    /// anything but EPUB), with their details, and saves when anything went.
+    fn drop_untaken(&mut self, config: &Config) {
+        let mut paths: Option<HashMap<String, PathBuf>> = None;
+        let drop: Vec<String> = self
+            .state
+            .pending
+            .keys()
+            .filter(|id| {
+                let path = match self.state.cached_path(id) {
+                    Some(path) => Some(path.to_path_buf()),
+                    None => paths.get_or_insert_with(|| (self.hooks.book_paths)()).get(*id).cloned(),
+                };
+                let taken = match path {
+                    Some(path) => config.takes(&path),
+                    None => match self.state.details.get(*id).map(|d| d.filename.as_str()) {
+                        Some(name) if !name.is_empty() => config.takes(Path::new(name)),
+                        // Unknown format: keep it for the flush to name again.
+                        _ => true,
+                    },
+                };
+                !taken
+            })
+            .cloned()
+            .collect();
+        if drop.is_empty() {
+            return;
+        }
+        for id in &drop {
+            self.state.pending.remove(id);
+            self.state.details.remove(id);
+            log::info!("sync: book {id}: dropping a position the server doesn't take");
+        }
+        self.save();
     }
 
     /// A conflict still needs a pull so the reader can offer the other
@@ -1147,7 +1208,8 @@ impl Worker {
     /// Sends every pending position (open book first, then newest `local.at`
     /// first, tie-broken by `id`), each after reading the server's record.
     /// Stops at the first error, keeping the rest pending, except a book's
-    /// `PUT` 404/422 (dropped) or unreadable record (kept): those skip it.
+    /// `PUT` 404/422 (or 400 under Readest) (dropped) or unreadable record
+    /// (kept): those skip it.
     fn flush(&mut self, config: &Config, open: Option<&Book>) -> Result<(), SyncError> {
         let open_id = open.map(|b| b.id.as_str());
         let mut ids: Vec<String> = self.state.pending.keys().cloned().collect();
@@ -1251,14 +1313,16 @@ impl Worker {
             return Err(SyncError::NotKept);
         }
         if succeeded == 0
-            && let Some(err) =
-                unreadable.or_else(|| last_rejected.clone().filter(|_| config.preset != Preset::BookOrbit))
+            && let Some(err) = unreadable.or_else(|| {
+                last_rejected.clone().filter(|_| !matches!(config.preset, Preset::BookOrbit | Preset::Readest))
+            })
         {
             self.show(config, Err(err.clone()));
             return Err(err);
         }
         if succeeded == 0 && last_rejected.is_some() {
-            // BookOrbit rejects books it doesn't have: not a failure.
+            // BookOrbit rejects books it doesn't have, and Readest a position
+            // it can't take: not a failure.
             self.outcome(config, Ok(()));
         }
         Ok(())
@@ -1275,13 +1339,14 @@ impl Worker {
         let device_id = self.state.device_id.clone();
         let pushed = self.state.pushed.get(id).copied().unwrap_or(0);
         self.in_time()?;
-        let remote =
-            self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
+        let fingerprint = config.login().fingerprint();
+        let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &fingerprint));
         self.answered = true;
+        let pre_timestamp = remote.as_ref().map(|r| r.timestamp);
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
                 log::info!("sync: book {id} has a newer position on another device; not sending");
-                self.state.refuse(id, remote, &config.login().fingerprint());
+                self.state.refuse(id, remote, &fingerprint);
                 SendOutcome::Refused
             }
             _ => {
@@ -1292,38 +1357,55 @@ impl Worker {
                 // address other than the one the user looks at), and with
                 // details it may link the key to another copy's record
                 // (CrossPoint Sync, by file name) and keep that one if it's
-                // further on.
+                // further on. Under Readest a record pulled with a timestamp
+                // at or after the PUT's answer is read back too: Readest
+                // answers the current time even when it kept that record.
                 let first = remote.as_ref().is_none_or(Remote::is_empty);
+                let readest = config.preset == Preset::Readest;
                 match self.server(config).push(key, &local, details.as_ref()) {
                     Ok(timestamp) => {
-                        let kept = if first {
+                        let stale = readest && pre_timestamp.is_some_and(|t| t >= timestamp);
+                        let kept = if first || stale {
                             self.in_time()?;
-                            let kept = self
-                                .server(config)
-                                .pull(key)?
-                                .map(|r| r.read_under(config.matching, key, &config.login().fingerprint()));
-                            if kept.as_ref().is_none_or(Remote::is_empty) {
-                                return Err(SyncError::NotKept);
-                            }
-                            kept
+                            let back = match self.server(config).pull(key) {
+                                Ok(remote) => Ok(remote),
+                                Err(SyncError::Status(404)) if readest => Ok(None),
+                                Err(e) => Err(e),
+                            }?;
+                            back.map(|r| r.read_under(config.matching, key, &fingerprint)).filter(|r| !r.is_empty())
                         } else {
                             None
                         };
-                        match kept.filter(|r| details.is_some() && r.device_id != device_id) {
-                            Some(kept) => {
-                                log::info!("sync: book {id} was linked to a copy read further; not sent");
-                                self.state.refuse(id, kept, &config.login().fingerprint());
+                        let ours = |r: &Remote| match readest {
+                            true => r.position.as_ref() == Some(&local.position),
+                            false => details.is_none() || r.device_id == device_id,
+                        };
+                        match kept {
+                            None if first && readest => {
+                                log::info!("sync: book {id}: Readest kept its position, without an XPointer; dropping");
+                                SendOutcome::Done
+                            }
+                            None if first || stale => return Err(SyncError::NotKept),
+                            Some(r) if !ours(&r) => {
+                                if !first {
+                                    return Err(SyncError::NotKept);
+                                }
+                                log::info!("sync: book {id}: the server kept a position read further; not sent");
+                                self.state.refuse(id, r, &fingerprint);
                                 SendOutcome::Refused
                             }
-                            None => {
+                            kept => {
                                 log::info!("sync: sent book {id}");
-                                self.state.pushed.insert(id.to_owned(), timestamp);
+                                // Readest's record carries no device id: it
+                                // is ours only up to this timestamp.
+                                let at = kept.filter(|_| readest).map_or(timestamp, |r| timestamp.max(r.timestamp));
+                                self.state.pushed.insert(id.to_owned(), at);
                                 self.state.refused.remove(id);
                                 SendOutcome::Done
                             }
                         }
                     }
-                    Err(e @ SyncError::Status(404 | 422)) => {
+                    Err(e @ SyncError::Status(code)) if matches!(code, 404 | 422) || (readest && code == 400) => {
                         log::info!("sync: book {id} was rejected by the server ({e}); dropping");
                         SendOutcome::Rejected(e)
                     }
@@ -1337,8 +1419,12 @@ impl Worker {
     }
 
     /// Asks the server for the book's record and replies with it; false,
-    /// with no reply, when the book can't be named.
+    /// with no reply, when the server doesn't take the book or it can't be
+    /// named.
     fn pull(&mut self, config: &Config, book: &Book, generation: u64) -> Result<bool, SyncError> {
+        if !config.takes(&book.path) {
+            return Ok(false);
+        }
         let Some(key) = self.key(config, book) else { return Ok(false) };
         let result = self
             .in_time()

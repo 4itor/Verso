@@ -496,6 +496,17 @@ impl Config {
         }
     }
 
+    /// Whether the server takes the book at `path`: the syncable formats,
+    /// except Readest takes EPUB only (its server takes XPointers).
+    pub fn takes(&self, path: &Path) -> bool {
+        match self.preset {
+            Preset::Readest => {
+                path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+            }
+            _ => syncable(path),
+        }
+    }
+
     /// Sync is On and checks the server on its own.
     pub fn checks_automatically(&self) -> bool {
         self.on && self.check == Direction::Automatic

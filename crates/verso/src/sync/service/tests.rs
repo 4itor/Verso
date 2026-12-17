@@ -38,8 +38,9 @@ impl Fake {
         lock(&self.error).clone().map_or(Ok(()), Err)
     }
 }
-/// The fake, this device's id and the matching: file name keys get `name:`.
-struct Handle(Arc<Fake>, String, Matching);
+/// The fake, this device's id, the matching and the preset: file name keys
+/// get `name:`; Readest keeps its own records read as `readest`/`Readest`.
+struct Handle(Arc<Fake>, String, Matching, Preset);
 impl Server for Handle {
     fn book_key(&self, path: &Path) -> std::io::Result<Key> {
         let name = path.file_name().unwrap().to_string_lossy();
@@ -53,7 +54,13 @@ impl Server for Handle {
         if let Some(err) = lock(&self.0.pull_errors).get(&key.0).cloned() {
             return Err(err);
         }
-        Ok(lock(&self.0.records).get(&key.0).cloned())
+        Ok(lock(&self.0.records).get(&key.0).cloned().map(|mut remote| {
+            if self.3 == Preset::Readest {
+                remote.device = "Readest".into();
+                remote.device_id = "readest".into();
+            }
+            remote
+        }))
     }
     fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<u64, SyncError> {
         self.0.answer(format!("PUT {} {}", key.0, local.position.0))?;
@@ -66,18 +73,22 @@ impl Server for Handle {
             *clock += 1000;
             *clock
         };
-        let remote = Remote {
-            position: Some(local.position.clone()),
-            percent: Some(f64::from(local.progress) / 10_000.0),
-            device: "Verso".into(),
-            device_id: self.1.clone(),
-            timestamp,
-            ..Default::default()
-        };
         if *lock(&self.0.forget) {
             return Ok(timestamp);
         }
-        let linked = lock(&self.0.linked).clone().filter(|_| details.is_some());
+        let readest = self.3 == Preset::Readest;
+        if readest && lock(&self.0.records).get(&key.0).is_some_and(|r| r.timestamp >= timestamp) {
+            return Ok(timestamp);
+        }
+        let remote = Remote {
+            position: Some(local.position.clone()),
+            percent: Some(f64::from(local.progress) / 10_000.0),
+            device: if readest { "Readest" } else { "Verso" }.into(),
+            device_id: if readest { "readest".into() } else { self.1.clone() },
+            timestamp,
+            ..Default::default()
+        };
+        let linked = lock(&self.0.linked).clone().filter(|_| details.is_some() || readest);
         lock(&self.0.records).insert(key.0.clone(), linked.unwrap_or(remote));
         Ok(timestamp)
     }
@@ -157,7 +168,7 @@ fn hooks(
         config: Box::new(move || lock(&settings).clone()),
         server: Box::new(move |config, device_id, bound| {
             lock(&server.bounds).push(bound);
-            Box::new(Handle(server.clone(), device_id.into(), config.matching))
+            Box::new(Handle(server.clone(), device_id.into(), config.matching, config.preset))
         }),
         reach,
         seen: Box::new(move |_| lock(&read).clone()),
@@ -170,6 +181,17 @@ fn hooks(
     }
 }
 impl Setup {
+    /// Switches the setup to Readest, signed in with its own login.
+    fn use_readest(&self) {
+        let mut config = lock(&self.config);
+        config.preset = Preset::Readest;
+        config.readest = crate::sync::ReadestLogin {
+            username: "reader@example.com".into(),
+            key: "readest-key".into(),
+            key_id: "00000000-0000-0000-0000-000000000000".into(),
+        };
+    }
+
     fn push(&self, position: &str) {
         self.push_for(position, Trigger::Close);
     }
@@ -1341,4 +1363,324 @@ fn a_first_push_the_server_doesnt_keep_is_reported_and_kept() {
     t.service.wait_idle();
     assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]", "GET a.epub"]);
     assert!(t.state().pushed.contains_key("a"));
+}
+
+/// Readest takes only EPUBs: pulls, pushes and the first *Sync now* backfill
+/// skip a PDF or comic, and *Sync now* with a PDF open skips its check;
+/// Other still syncs both.
+#[test]
+fn readest_syncs_only_epub_while_other_syncs_pdf_and_comic() {
+    for (readest, taken) in [(true, false), (false, true)] {
+        for (name, id) in [("b.pdf", "b"), ("c.cbz", "c")] {
+            let t = setup(Some(Direction::Automatic));
+            if readest {
+                t.use_readest();
+            }
+            let book = Book { id: id.into(), path: t.file(name), ..t.book.clone() };
+            let local = Local { position: Position("pdf:1".into()), progress: 2000, at: 1 };
+            t.service.send(Job::Pull { book: book.clone(), generation: 1, trigger: Trigger::Open, battery: None });
+            t.service.wait_idle();
+            if taken {
+                assert_eq!(t.fake.requests(), [format!("GET {name}")], "pull {name} under Other");
+                t.service.take_replies();
+                let before = t.fake.requests().len();
+                t.service.send(Job::Push { book, local, trigger: Trigger::Close, battery: None });
+                t.service.wait_idle();
+                assert_eq!(
+                    t.fake.requests()[before..],
+                    [format!("GET {name}"), format!("PUT {name} pdf:1"), format!("GET {name}")],
+                    "push {name} under Other"
+                );
+                assert!(t.state().pushed.contains_key(id));
+            } else {
+                assert!(t.fake.requests().is_empty(), "no pull of {name} under Readest");
+                assert!(t.service.take_replies().is_empty());
+                t.service.send(Job::Push { book, local, trigger: Trigger::Close, battery: None });
+                t.service.wait_idle();
+                assert!(t.fake.requests().is_empty(), "no push of {name} under Readest");
+                let state = t.state();
+                assert!(state.pending.is_empty() && state.details.is_empty());
+                assert!(!state.pushed.contains_key(id));
+            }
+        }
+    }
+
+    // First Sync now under Readest backfills only the EPUB.
+    let t = setup(Some(Direction::Manual));
+    t.use_readest();
+    let pdf = t.file("b.pdf");
+    let comic = t.file("c.cbz");
+    *lock(&t.opened) = Some(vec![
+        opened("a", t.book.path.clone(), "/body/p[1]", 30),
+        opened("b", pdf, "pdf:1", 20),
+        opened("c", comic, "pdf:2", 10),
+    ]);
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);
+    let state = t.state();
+    assert!(state.backfilled && state.pending.is_empty());
+    assert!(state.pushed.contains_key("a") && state.pushed.len() == 1);
+
+    // *Sync now* with a PDF open skips its check and answers from the rest.
+    let t = setup(Some(Direction::Automatic));
+    t.use_readest();
+    let pdf = Book { id: "b".into(), path: t.file("b.pdf"), ..t.book.clone() };
+    t.service.set_open(pdf, 1);
+    t.service.set_page(1, Local { position: Position("pdf:3".into()), progress: 1000, at: 1 });
+    *lock(&t.opened) = Some(vec![opened("a", t.book.path.clone(), "/body/p[1]", 30)]);
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);
+    assert!(t.state().pending.is_empty());
+}
+
+/// A pending PDF or comic found under Readest is dropped silently with its
+/// details, saved, and counts for no Wi-Fi hold or *Sync now* error.
+#[test]
+fn pending_pdf_and_comic_are_dropped_under_readest_without_error_or_hold() {
+    let reached = Arc::new(Mutex::new(0));
+    let counter = reached.clone();
+    let t = setup_with(
+        Some(Direction::Manual),
+        Box::new(move |_, _, _| {
+            *lock(&counter) += 1;
+            Ok(None)
+        }),
+    );
+    let pdf_path = t.file("b.pdf");
+    let cbz_path = t.file("c.cbz");
+    let queue = |id: &str, path: PathBuf| {
+        let book = Book {
+            id: id.into(),
+            path,
+            seen: None,
+            details: Details { title: format!("Title {id}"), ..Default::default() },
+        };
+        let local = Local { position: Position("pdf:2".into()), progress: 1000, at: 1 };
+        t.service.send(Job::Push { book, local, trigger: Trigger::Close, battery: None });
+        t.service.wait_idle();
+    };
+
+    // Wake's flush: a dropped position holds no Wi-Fi.
+    queue("b", pdf_path.clone());
+    queue("c", cbz_path.clone());
+    let state = t.state();
+    assert!(state.pending.contains_key("b") && state.pending.contains_key("c") && state.details.len() == 2);
+    t.use_readest();
+    lock(&t.config).send = Direction::Automatic;
+    t.service.send(Job::Flush { trigger: Trigger::Wake, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 0, "no hold for dropped positions");
+    assert!(t.fake.requests().is_empty());
+    let state = t.state();
+    assert!(state.pending.is_empty() && state.details.is_empty());
+    assert!(state.refused.is_empty(), "dropped silently, not refused");
+
+    // Wake's pull: the same for its sends.
+    lock(&t.config).preset = Preset::Other;
+    lock(&t.config).send = Direction::Manual;
+    queue("b", pdf_path.clone());
+    t.use_readest();
+    lock(&t.config).send = Direction::Automatic;
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 1, trigger: Trigger::Wake, battery: None });
+    t.service.wait_idle();
+    assert_eq!(*lock(&reached), 0, "wake pull holds no Wi-Fi for a dropped PDF");
+    assert!(t.fake.requests().is_empty());
+    let state = t.state();
+    assert!(state.pending.is_empty() && state.details.is_empty());
+
+    // Sync now: no error, and the pending book is gone.
+    lock(&t.config).preset = Preset::Other;
+    lock(&t.config).send = Direction::Manual;
+    queue("b", pdf_path);
+    t.use_readest();
+    assert_eq!(t.sync_now(), Ok(()));
+    assert!(t.fake.requests().is_empty());
+    let state = t.state();
+    assert!(state.pending.is_empty() && state.details.is_empty() && state.refused.is_empty());
+}
+
+/// A PUT 400 rejects only that book under Readest with no back-off and no
+/// report; every other preset still fails the send as before.
+#[test]
+fn put_400_is_a_book_rejection_only_under_readest() {
+    let t = setup(Some(Direction::Manual));
+    t.use_readest();
+    let b_path = t.file("b.epub");
+    *lock(&t.opened) =
+        Some(vec![opened("a", t.book.path.clone(), "/body/p[1]", 30), opened("b", b_path, "/body/p[2]", 20)]);
+    lock(&t.fake.push_errors).insert("a.epub".into(), SyncError::Status(400));
+    assert_eq!(t.sync_now(), Ok(()));
+    let state = t.state();
+    assert!(state.pending.is_empty());
+    assert!(!state.pushed.contains_key("a") && state.pushed.contains_key("b"));
+    assert!(state.refused.is_empty());
+    lock(&t.fake.push_errors).clear();
+    lock(&t.config).send = Direction::Automatic;
+    let before = t.fake.requests().len();
+    t.push("/body/p[3]");
+    assert_eq!(
+        t.fake.requests()[before..],
+        ["GET a.epub", "PUT a.epub /body/p[3]", "GET a.epub"],
+        "no back-off after a 400 rejection"
+    );
+
+    // Every book rejected with 400 is still not reported under Readest.
+    let t = setup(Some(Direction::Manual));
+    t.use_readest();
+    lock(&t.fake.push_errors).insert("a.epub".into(), SyncError::Status(400));
+    t.push("/body/p[1]");
+    assert_eq!(t.sync_now(), Ok(()));
+    assert!(t.state().pending.is_empty() && t.state().refused.is_empty());
+    assert_eq!(t.service.status().last.unwrap().1, Ok(()));
+
+    // Other presets keep today's behaviour: the send fails, backs off and
+    // keeps the book pending.
+    let t = setup(Some(Direction::Manual));
+    lock(&t.fake.push_errors).insert("a.epub".into(), SyncError::Status(400));
+    t.push("/body/p[1]");
+    assert_eq!(t.sync_now(), Err(SyncError::Status(400)));
+    assert!(t.state().pending.contains_key("a"));
+    lock(&t.fake.push_errors).clear();
+    lock(&t.config).send = Direction::Automatic;
+    let before = t.fake.requests().len();
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests().len(), before, "backed off");
+    t.service.end_backoff();
+    t.service.wait_idle();
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]", "GET a.epub"]);
+}
+
+/// Under Readest a first push's read-back holding the position sent is done
+/// and one holding another position is refused, whether details are on or
+/// off; a read-back with no record drops the push without an error.
+#[test]
+fn readest_first_push_compares_the_read_back_position() {
+    for details_on in [false, true] {
+        for (name, kept_position) in [("ours", "/body/p[1]"), ("other", "/body/p[9]")] {
+            let mut t = setup(Some(Direction::Automatic));
+            t.use_readest();
+            lock(&t.config).set_send_details(details_on);
+            t.book.details = Details { title: "Dune".into(), ..Default::default() };
+            if kept_position != "/body/p[1]" {
+                *lock(&t.fake.linked) = Some(Remote {
+                    position: Some(Position(kept_position.into())),
+                    device: "Readest".into(),
+                    device_id: "readest".into(),
+                    timestamp: 500,
+                    ..Default::default()
+                });
+            }
+            t.push("/body/p[1]");
+            assert_eq!(
+                t.fake.requests(),
+                ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"],
+                "{name}, details {details_on}"
+            );
+            let state = t.state();
+            assert!(state.pending.is_empty() && state.details.is_empty(), "{name}, details {details_on}");
+            if kept_position == "/body/p[1]" {
+                assert_eq!(state.pushed.get("a"), Some(&1000), "{name}, details {details_on}");
+                assert!(state.refused.is_empty());
+            } else {
+                assert!(!state.pushed.contains_key("a"));
+                let refused = &state.refused["a"];
+                assert_eq!(refused.position.as_ref().map(|p| p.0.as_str()), Some("/body/p[9]"));
+                assert!(crate::sync::fresh(refused, "KINDLE", None, 0), "the open offers it");
+            }
+        }
+    }
+
+    // A first push whose read-back is 404 (no record) drops the push with no
+    // error and no back-off.
+    let mut t = setup(Some(Direction::Manual));
+    t.use_readest();
+    t.book.details = Details { filename: "a.epub".into(), ..Default::default() };
+    *lock(&t.fake.forget) = true;
+    t.push("/body/p[1]");
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);
+    let state = t.state();
+    assert!(state.pending.is_empty() && state.details.is_empty());
+    assert!(!state.pushed.contains_key("a") && state.refused.is_empty());
+    *lock(&t.fake.forget) = false;
+    lock(&t.config).send = Direction::Automatic;
+    let before = t.fake.requests().len();
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]", "GET a.epub"]);
+}
+
+/// Under Readest a record pulled at or after the PUT answer is read back:
+/// our position there is done, another is NotKept and kept pending.
+#[test]
+fn readest_reads_back_when_the_old_record_is_at_or_after_the_put_answer() {
+    for (kept_position, done) in [("/body/p[1]", true), ("/body/p[9]", false)] {
+        let t = setup(Some(Direction::Manual));
+        t.use_readest();
+        lock(&t.fake.records).insert(
+            "a.epub".into(),
+            Remote {
+                position: Some(Position(kept_position.into())),
+                percent: Some(0.5),
+                device: "Readest".into(),
+                device_id: "readest".into(),
+                timestamp: 5000,
+                ..Default::default()
+            },
+        );
+        *lock(&t.stored) = Some(Seen {
+            timestamp: 5000,
+            device_id: "readest".into(),
+            position: Some(Position(kept_position.into())),
+            ..Default::default()
+        });
+        t.push("/body/p[1]");
+        let result = t.sync_now();
+        assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);
+        let state = t.state();
+        if done {
+            assert_eq!(result, Ok(()), "holding our position is sent");
+            assert!(state.pending.is_empty() && state.details.is_empty());
+            assert_eq!(state.pushed.get("a"), Some(&5000));
+        } else {
+            assert_eq!(result, Err(SyncError::NotKept), "holding another is NotKept");
+            assert!(state.pending.contains_key("a"));
+            assert!(!state.pushed.contains_key("a") && state.refused.is_empty());
+        }
+    }
+}
+
+/// Switching logins and back keeps Readest's `pushed`, so our own older
+/// record isn't offered and a pending push isn't refused.
+#[test]
+fn switching_login_and_back_keeps_readests_pushed_timestamp() {
+    let t = setup(Some(Direction::Automatic));
+    t.use_readest();
+    t.push("/body/p[1]");
+    assert_eq!(t.fake.requests(), ["GET a.epub", "PUT a.epub /body/p[1]", "GET a.epub"]);
+    assert_eq!(t.state().pushed.get("a"), Some(&1000));
+    let record = lock(&t.fake.records)["a.epub"].clone();
+    assert_eq!((record.device_id.as_str(), record.device.as_str()), ("readest", "Readest"));
+
+    lock(&t.config).preset = Preset::Other;
+    t.service.send(Job::Flush { trigger: Trigger::Joined, battery: None });
+    t.service.wait_idle();
+    assert!(t.state().pushed.is_empty(), "parked for the other login");
+
+    t.use_readest();
+    t.service.send(Job::Pull { book: t.book.clone(), generation: 1, trigger: Trigger::Open, battery: None });
+    t.service.wait_idle();
+    let replies = t.service.take_replies();
+    let [Reply::Pulled { remote: Some(remote), pushed, .. }] = &replies[..] else {
+        panic!("one pull reply");
+    };
+    assert_eq!(*pushed, 1000, "pushed restored");
+    assert_eq!(remote.timestamp, 1000);
+    assert!(!crate::sync::fresh(remote, "KINDLE", None, *pushed), "our own older record isn't offered");
+
+    let before = t.fake.requests().len();
+    t.push("/body/p[2]");
+    assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[2]"]);
+    let state = t.state();
+    assert!(state.pending.is_empty() && state.refused.is_empty());
+    assert_eq!(state.pushed.get("a"), Some(&2000));
 }

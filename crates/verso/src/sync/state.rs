@@ -3,10 +3,14 @@
 //! push per book, the positions still to send with each book's details, and the server records that
 //! stopped one of our sends (`refused`, answered from memory when an open or
 //! wake doesn't reach the server; `service` drops them). `pushed`, `refused`
-//! and `backfilled` (the first *Sync now*'s backfill ran) belong to `login`
-//! and are cleared when it changes ([`State::for_login`]); the keys and
-//! `pending` stay, as they don't depend on the account. A book's `pushed` and
-//! `refused` are also cleared when its key changes: they were the old key's. Everything here can be
+//! and `backfilled` (the first *Sync now*'s backfill ran) belong to `login`;
+//! when it changes ([`State::for_login`]), `refused` and `backfilled` clear
+//! while `pushed` is parked under the old login's fingerprint and given back
+//! when that login returns (the last [`MAX_PARKED_PUSHED`] other logins are
+//! kept), so switching servers or accounts keeps our own records ours. The
+//! keys and `pending` stay, as they don't depend on the account. A book's
+//! `pushed` and `refused` are also cleared when its key changes: they were
+//! the old key's; its parked `pushed` entries go too. Everything here can be
 //! rebuilt, so a missing or broken file loads empty (a broken one set aside
 //! as `.bad`) with a new device id; load it once and keep it. One that can't
 //! be read isn't replaced: the worker reads it again before each job.
@@ -23,6 +27,8 @@ pub const MAX_REFUSED: usize = 50;
 /// A remembered record's JSON at most: an odd server answer (up to
 /// kosync's 64 KB) mustn't swell a file rewritten with every send.
 pub const MAX_REFUSED_BYTES: usize = 2048;
+/// How many other logins' `pushed` timestamps are kept across login changes.
+pub const MAX_PARKED_PUSHED: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +58,16 @@ pub struct State {
     /// Whether the first *Sync now* for `login` has queued previously opened
     /// syncable books from the library.
     pub backfilled: bool,
+    /// Other logins' `pushed`, oldest first, at most [`MAX_PARKED_PUSHED`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "read_parked_pushed")]
+    parked_pushed: Vec<ParkedPushed>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct ParkedPushed {
+    login: String,
+    pushed: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +117,10 @@ impl State {
     pub fn last_key(&self, id: &str, matching: Matching) -> Option<Key> {
         self.keys.get(id).filter(|c| c.matching == matching).map(|c| c.key.clone())
     }
+    /// The file path last cached for book `id`, if any.
+    pub fn cached_path(&self, id: &str) -> Option<&Path> {
+        self.keys.get(id).and_then(|c| c.path.as_deref())
+    }
     /// Remembers the record that stopped a send of book `id`, unless a newer
     /// one is remembered or it is over [`MAX_REFUSED_BYTES`], dropping the
     /// oldest past [`MAX_REFUSED`].
@@ -119,21 +139,38 @@ impl State {
             self.refused.remove(&oldest.expect("not empty"));
         }
     }
-    /// Scopes `pushed`, `refused`, and `backfilled` to `login`, clearing them
-    /// when the login changes while keeping `keys` and `pending`. Returns
-    /// `true` when any login-scoped data was cleared; otherwise the new login
-    /// is saved with the next change, so a login change on an empty state
-    /// writes nothing.
+    /// Scopes `pushed`, `refused`, and `backfilled` to `login`. When the
+    /// login changes, the old login's non-empty `pushed` is parked under its
+    /// fingerprint (keeping the newest [`MAX_PARKED_PUSHED`] logins and
+    /// dropping the oldest) and the new login's parked `pushed` is restored if
+    /// there is one; `refused` and `backfilled` clear. `keys` and `pending`
+    /// stay. Returns `true` when any login-scoped data changed; otherwise the
+    /// new login is saved with the next change, so a login change on an empty
+    /// state writes nothing.
     pub fn for_login(&mut self, login: &str) -> bool {
         if self.login == login {
             return false;
         }
-        self.login = login.to_owned();
-        let cleared = !self.pushed.is_empty() || !self.refused.is_empty() || self.backfilled;
-        self.pushed.clear();
+        let old_login = std::mem::replace(&mut self.login, login.to_owned());
+        let old_pushed = std::mem::take(&mut self.pushed);
+        let restored =
+            self.parked_pushed.iter().position(|p| p.login == login).map(|i| self.parked_pushed.remove(i).pushed);
+        let mut changed = !old_pushed.is_empty() || restored.is_some();
+        if !old_pushed.is_empty() && !old_login.is_empty() {
+            self.parked_pushed.retain(|p| p.login != old_login);
+            self.parked_pushed.push(ParkedPushed { login: old_login, pushed: old_pushed });
+            if self.parked_pushed.len() > MAX_PARKED_PUSHED {
+                let excess = self.parked_pushed.len() - MAX_PARKED_PUSHED;
+                self.parked_pushed.drain(..excess);
+            }
+        }
+        if let Some(pushed) = restored {
+            self.pushed = pushed;
+        }
+        changed |= !self.refused.is_empty() || self.backfilled;
         self.refused.clear();
         self.backfilled = false;
-        cleared
+        changed
     }
     /// The book's key for the file at `path`, computed when the file's stamp
     /// or `matching` isn't the cached one's (a changed file gets a new key).
@@ -162,12 +199,30 @@ impl State {
             Some(cached) if cached.key != key || cached.matching != matching => {
                 self.pushed.remove(id);
                 self.refused.remove(id);
+                for parked in &mut self.parked_pushed {
+                    parked.pushed.remove(id);
+                }
+                self.parked_pushed.retain(|p| !p.pushed.is_empty());
             }
             _ => {}
         }
         self.keys.insert(id.to_owned(), fresh);
         Ok((key, true))
     }
+}
+
+/// A missing or broken field loads empty without failing the file.
+fn read_parked_pushed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ParkedPushed>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Ok(mut parked) = serde_json::from_value::<Vec<ParkedPushed>>(value) else {
+        return Ok(Vec::new());
+    };
+    parked.retain(|p| !p.login.is_empty() && !p.pushed.is_empty());
+    if parked.len() > MAX_PARKED_PUSHED {
+        let excess = parked.len() - MAX_PARKED_PUSHED;
+        parked.drain(..excess);
+    }
+    Ok(parked)
 }
 
 fn read_refused<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Remote>, D::Error> {

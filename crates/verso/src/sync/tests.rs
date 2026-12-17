@@ -111,6 +111,22 @@ fn state_caches_keys_by_stamp_and_a_broken_file_loads_empty_but_an_unreadable_on
     let mut old = State::load(&path)?;
     assert_eq!(old.key("b1", &book, &stamp, contents, || panic!("cached"))?.0.0, "k");
 
+    // Parked pushed survives a save and load; a missing or broken field
+    // loads empty without failing the file.
+    let mut parked = State::default();
+    parked.device_id = "ABC".into();
+    parked.for_login("A");
+    parked.pushed.insert("b1".into(), 7);
+    assert!(parked.for_login("B"));
+    parked.save(&path)?;
+    let mut back = State::load(&path)?;
+    assert_eq!(back, parked, "parked pushed round trip");
+    assert!(back.for_login("A"));
+    assert_eq!(back.pushed.get("b1"), Some(&7));
+    std::fs::write(&path, r#"{"device_id":"ABC","pushed":{"b1":5},"parked_pushed":7}"#)?;
+    let broken_parked = State::load(&path)?;
+    assert_eq!((broken_parked.pushed.get("b1"), broken_parked.login.as_str()), (Some(&5), ""));
+
     // A file from before `refused` loads.
     std::fs::write(&path, r#"{"device_id":"ABC","pushed":{"b1":5}}"#)?;
     let old = State::load(&path)?;
@@ -184,6 +200,33 @@ fn for_login_scopes_pushed_refused_and_backfilled_while_keeping_keys_and_pending
     assert!(!state.backfilled);
     // And false when everything login-scoped is empty again.
     assert!(!state.for_login("login-d"));
+
+    // Returning to a login restores the pushed it parked.
+    assert!(state.for_login("login-a"));
+    assert_eq!(state.pushed.get("b1"), Some(&50));
+    assert!(!state.for_login("login-a"));
+    // A changed book key clears its parked pushed entries too.
+    assert!(state.for_login("login-b"));
+    let changed = Stamp { modified_secs: 2, ..stamp };
+    state.key("b1", Path::new("b1.epub"), &changed, Matching::Contents, || Ok(Key("k2".into())))?;
+    assert!(state.pushed.is_empty());
+    assert!(!state.for_login("login-a"), "the parked entry was cleared");
+    assert!(state.pushed.is_empty());
+
+    // Only the newest 3 other logins' pushed are kept.
+    let mut state = State::default();
+    for (i, login) in ["l1", "l2", "l3", "l4"].into_iter().enumerate() {
+        state.for_login(login);
+        state.pushed.insert("b".into(), i as u64 + 1);
+    }
+    assert!(state.for_login("l5"));
+    assert!(state.pushed.is_empty());
+    assert!(!state.for_login("l1"), "the oldest was dropped");
+    assert!(state.pushed.is_empty());
+    assert!(state.for_login("l2"));
+    assert_eq!(state.pushed.get("b"), Some(&2));
+    assert!(state.for_login("l4"));
+    assert_eq!(state.pushed.get("b"), Some(&4));
     Ok(())
 }
 
