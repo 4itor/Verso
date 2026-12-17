@@ -57,11 +57,12 @@ fn builder_table() {
     let zoneless = "2026-11-20 08:00:00";
     let zoneless_at = crate::clock::parse_local(zoneless).unwrap();
 
-    let mut limited = marked("/body/DocFragment[1]/p[1]", &format!("a{}", "é".repeat(1100)), zoneless);
+    let mut limited = marked("/body/DocFragment[1]/p[1]", &format!("a{}", "é".repeat(3000)), zoneless);
     limited.style = Style::Underline;
     limited.color = Color::Blue;
     limited.chapter = "é".repeat(100);
     limited.note = Some("n".repeat(5000));
+    let limited_readest = limited.clone();
 
     let mut bookmark = marked("/body/DocFragment[5]/p", "Marked page", "2026-11-15 03:08:00 UTC");
     bookmark.kind = Kind::Bookmark;
@@ -78,9 +79,10 @@ fn builder_table() {
     second.chapter = "Later".into();
     second.note = None;
 
-    let cases: Vec<(&str, Vec<Annotation>, Vec<Value>)> = vec![
+    let cases: Vec<(&str, usize, Vec<Annotation>, Vec<Value>)> = vec![
         (
             "a plain highlight (the id is pinned literally)",
+            TEXT_BYTES,
             vec![record("/body/DocFragment[3]/body/p[2]/text().0")],
             vec![want(
                 // SHA-256 of "2026-11-15 03:08:00 UTC\n/body/DocFragment[3]/body/p[2]/text().0",
@@ -96,6 +98,7 @@ fn builder_table() {
         ),
         (
             "text, note and chapter cut at character boundaries (zone-less created)",
+            TEXT_BYTES,
             vec![limited],
             vec![want(
                 want_id(zoneless, "/body/DocFragment[1]/p[1]"),
@@ -108,7 +111,22 @@ fn builder_table() {
             )],
         ),
         (
+            "Readest cuts text at 4096 bytes, at a character boundary",
+            READEST_TEXT_BYTES,
+            vec![limited_readest],
+            vec![want(
+                want_id(zoneless, "/body/DocFragment[1]/p[1]"),
+                0,
+                &format!("a{}", "é".repeat(2047)),
+                Some(&"n".repeat(4096)),
+                "blue",
+                &"é".repeat(64),
+                zoneless_at,
+            )],
+        ),
+        (
             "bookmarks and empty quotations are skipped",
+            TEXT_BYTES,
             vec![bookmark, empty, marked("/body/DocFragment[2]/p", "Kept", "2026-11-15 03:08:00 UTC")],
             vec![want(
                 want_id("2026-11-15 03:08:00 UTC", "/body/DocFragment[2]/p"),
@@ -122,6 +140,7 @@ fn builder_table() {
         ),
         (
             "duplicate ids keep the later record",
+            TEXT_BYTES,
             vec![first, second],
             vec![want(
                 want_id("2026-11-15 03:08:00 UTC", "/body/DocFragment[2]/p[1]"),
@@ -135,6 +154,7 @@ fn builder_table() {
         ),
         (
             "spine is 0 with no numbered DocFragment",
+            TEXT_BYTES,
             vec![
                 marked("/body/DocFragment[0]/p", "zero", "2026-11-15 03:08:00 UTC"),
                 marked("/body/p[4]", "none", "2026-11-15 03:08:00 UTC"),
@@ -172,6 +192,7 @@ fn builder_table() {
         ),
         (
             "an unreadable created time, or one past 32 bits, is 0",
+            TEXT_BYTES,
             vec![
                 marked("/body/DocFragment[4]/p", "Kept", "whenever"),
                 marked("/body/DocFragment[4]/p", "Kept", "2200-01-01 00:00:00 UTC"),
@@ -190,9 +211,11 @@ fn builder_table() {
             ],
         ),
     ];
-    for (name, annotations, want) in cases {
-        let got: Vec<Value> =
-            build_items(&annotations, None).iter().map(|item| serde_json::to_value(item).unwrap()).collect();
+    for (name, text_bytes, annotations, want) in cases {
+        let got: Vec<Value> = build_items(&annotations, None, text_bytes)
+            .iter()
+            .map(|item| serde_json::to_value(item).unwrap())
+            .collect();
         assert_eq!(got, want, "{name}");
     }
 }
@@ -201,8 +224,8 @@ fn builder_table() {
 fn edited_note_keeps_the_id_and_changes_the_digest() {
     let original = record("/body/DocFragment[3]/p");
     let edited = original.with_note(Some("a note".into()));
-    let before = build_items(std::slice::from_ref(&original), None).into_iter().next().unwrap();
-    let after = build_items(std::slice::from_ref(&edited), None).into_iter().next().unwrap();
+    let before = build_items(std::slice::from_ref(&original), None, TEXT_BYTES).into_iter().next().unwrap();
+    let after = build_items(std::slice::from_ref(&edited), None, TEXT_BYTES).into_iter().next().unwrap();
     assert_eq!(after.id(), before.id(), "the record id changes, the clipping id does not");
     assert_ne!(digest(&after), digest(&before));
     assert_eq!(serde_json::to_value(&after).unwrap()["note"], json!("a note"));
@@ -213,7 +236,7 @@ fn a_removed_id_is_never_reused() {
     let annotation = record("/body/DocFragment[3]/p");
     let created = annotation.created.clone();
     let start = annotation.range.start.0.clone();
-    let first = build_items(std::slice::from_ref(&annotation), None)[0].id().to_owned();
+    let first = build_items(std::slice::from_ref(&annotation), None, TEXT_BYTES)[0].id().to_owned();
     assert_eq!(first, want_id(&created, &start));
     for (removed_count, counter) in [(1, 1), (2, 2)] {
         let mut removed: BTreeSet<String> = (0..removed_count).map(|_| first.clone()).collect();
@@ -221,7 +244,7 @@ fn a_removed_id_is_never_reused() {
         for earlier in 1..counter {
             removed.insert(format!("verso-{}", &sha256_hex(format!("{created}\n{start}\n{earlier}").as_bytes())[..16]));
         }
-        let next = build_items(std::slice::from_ref(&annotation), Some(&removed))[0].id().to_owned();
+        let next = build_items(std::slice::from_ref(&annotation), Some(&removed), TEXT_BYTES)[0].id().to_owned();
         let want = format!("verso-{}", &sha256_hex(format!("{created}\n{start}\n{counter}").as_bytes())[..16]);
         assert_eq!(next, want, "{removed_count} removed");
         assert!(!removed.contains(&next));
@@ -234,7 +257,7 @@ fn diff_upserts_new_and_changed_and_removes_absent() {
     changed.quotation = "changed".into();
     let unchanged = record("/body/DocFragment[3]/p");
     let new = record("/body/DocFragment[4]/p");
-    let items = build_items(&[changed.clone(), unchanged.clone(), new.clone()], None);
+    let items = build_items(&[changed.clone(), unchanged.clone(), new.clone()], None, TEXT_BYTES);
     let mut sent = BTreeMap::new();
     sent.insert(items[0].id().to_owned(), "a stale digest".into());
     sent.insert(items[1].id().to_owned(), digest(&items[1]));
@@ -260,7 +283,7 @@ fn batches_hold_about_sixty_four_kib_of_json() {
     let annotations: Vec<Annotation> = (0..40)
         .map(|i| marked(&format!("/body/DocFragment[1]/p[{i}]"), &"é".repeat(1100), "2026-11-15 03:08:00 UTC"))
         .collect();
-    let items = build_items(&annotations, None);
+    let items = build_items(&annotations, None, TEXT_BYTES);
     let batches = batches(items.clone());
     assert!(
         batches.len() > 1,
@@ -280,7 +303,7 @@ fn record_accepted_stores_digests_and_remembers_removals() {
     let mut state = ClippingsState::default();
     state.for_login("login");
     let key = Key("key".into());
-    let item = build_items(&[record("/body/DocFragment[3]/p")], None).into_iter().next().unwrap();
+    let item = build_items(&[record("/body/DocFragment[3]/p")], None, TEXT_BYTES).into_iter().next().unwrap();
     state.record_accepted("book", &key, "ann", std::slice::from_ref(&item));
     assert_eq!(state.sent_digests("book", &key, "ann"), BTreeMap::from([(item.id().to_owned(), digest(&item))]));
     state.record_accepted("book", &key, "ann", &[Item::removal(item.id())]);
@@ -313,12 +336,12 @@ fn a_changed_key_or_annotation_id_starts_the_book_over() {
     let mut state = ClippingsState::default();
     state.for_login("login");
     let (key1, key2) = (Key("key1".into()), Key("key2".into()));
-    let item = build_items(&[record("/body/DocFragment[3]/p")], None).into_iter().next().unwrap();
+    let item = build_items(&[record("/body/DocFragment[3]/p")], None, TEXT_BYTES).into_iter().next().unwrap();
     state.record_accepted("book", &key1, "ann1", std::slice::from_ref(&item));
     assert_eq!(state.sent_digests("book", &key1, "ann1").len(), 1, "the same key and annotation keep the digests");
 
     // A changed key: the old digests are gone, so the diff owes no removals for them.
-    let rebuilt = build_items(&[record("/body/DocFragment[4]/p")], None);
+    let rebuilt = build_items(&[record("/body/DocFragment[4]/p")], None, TEXT_BYTES);
     let diff = diff(rebuilt.clone(), &state.sent_digests("book", &key2, "ann1"));
     assert_eq!(diff.upserts, rebuilt);
     assert!(diff.removals.is_empty(), "no removals for the old key");

@@ -388,10 +388,11 @@ impl Default for BookDetails {
 }
 
 /// Whether highlights go to the server, per preset. Its own type because
-/// both start off, unlike [`BookDetails`].
+/// they all start off, unlike [`BookDetails`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SendHighlights {
     pub crosspoint: bool,
+    pub readest: bool,
     pub other: bool,
 }
 
@@ -436,7 +437,7 @@ pub struct Config {
     pub matching: Matching,
     /// Sends each book's [`Details`] with its position.
     pub send_details: BookDetails,
-    /// Sends highlights to the server (CrossPoint and Other only).
+    /// Sends highlights to the server.
     pub send_highlights: SendHighlights,
     /// Readest's separate login, used only while the preset is Readest.
     pub readest: ReadestLogin,
@@ -483,16 +484,18 @@ impl Config {
 
     pub fn send_highlights(&self) -> bool {
         match self.preset {
-            Preset::BookOrbit | Preset::Koreader | Preset::Readest => false,
+            Preset::BookOrbit | Preset::Koreader => false,
             Preset::CrossPoint => self.send_highlights.crosspoint,
+            Preset::Readest => self.send_highlights.readest,
             Preset::Other => self.send_highlights.other,
         }
     }
 
     pub fn set_send_highlights(&mut self, on: bool) {
         match self.preset {
-            Preset::BookOrbit | Preset::Koreader | Preset::Readest => {}
+            Preset::BookOrbit | Preset::Koreader => {}
             Preset::CrossPoint => self.send_highlights.crosspoint = on,
+            Preset::Readest => self.send_highlights.readest = on,
             Preset::Other => self.send_highlights.other = on,
         }
     }
@@ -722,6 +725,7 @@ impl<'de> Deserialize<'de> for Config {
             },
             send_highlights: SendHighlights {
                 crosspoint: field(highlights, "crosspoint").unwrap_or(d.send_highlights.crosspoint),
+                readest: field(highlights, "readest").unwrap_or(d.send_highlights.readest),
                 other: field(highlights, "other").unwrap_or(d.send_highlights.other),
             },
             // Signed in only when every field is there; a missing field is

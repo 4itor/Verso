@@ -370,24 +370,36 @@ impl Page for SyncServerPage {
                 .note(l10n.t("sync-send-details-note"))
                 .keywords(l10n.keywords("sync-server-kw-details"))
         };
+        let highlights_row = || {
+            let key = if highlights_unsupported(&self.env) {
+                "sync-send-highlights-unsupported"
+            } else if sync.preset == Preset::Readest {
+                "sync-send-highlights-readest-note"
+            } else {
+                "sync-send-highlights-note"
+            };
+            Row::switch("send_highlights", l10n.t("sync-send-highlights"), sync.send_highlights())
+                .note(l10n.t(key))
+                .keywords(l10n.keywords("sync-server-kw-highlights"))
+        };
         if sync.preset == Preset::Readest {
             let step = self.step();
-            let (mut second, mut leave) = (Vec::new(), Vec::new());
+            let mut rows = Vec::new();
             if sync.readest_signed_in() {
                 let account = l10n.fmt("sync-readest-account", &[("username", sync.readest.username.as_str().into())]);
-                second.push(
+                rows.push(
                     Row::custom("account", l10n.t("sync-username"))
                         .search(account)
                         .keywords(l10n.keywords("sync-server-kw-login")),
                 );
                 // After a failed sign-out, *Sign out anyway* comes first.
                 if self.key_refused(sync) && !matches!(step, SignInStep::SignOutFailed(_)) {
-                    second.push(
+                    rows.push(
                         Row::custom("sign_in", l10n.t("sync-readest-sign-in-again"))
                             .keywords(l10n.keywords("sync-server-kw-login")),
                     );
                 }
-                second.push(
+                rows.push(
                     Row::custom("test", l10n.t("sync-test-connection"))
                         .keywords(l10n.keywords("sync-server-kw-test"))
                         .note(note),
@@ -397,27 +409,28 @@ impl Page for SyncServerPage {
                 if let SignInStep::SignOutFailed(error) = &step {
                     sign_out = sign_out.note(format::sign_in_error(error, l10n));
                 }
-                leave.push(sign_out);
+                rows.push(sign_out);
                 if matches!(step, SignInStep::SignOutFailed(_)) {
-                    leave.push(
+                    rows.push(
                         Row::custom("sign_out_anyway", l10n.t("sync-readest-sign-out-anyway"))
                             .keywords(l10n.keywords("sync-server-kw-login")),
                     );
                 }
             } else {
-                second.push(
+                rows.push(
                     Row::custom("sign_in", l10n.t("sync-readest-sign-in"))
                         .keywords(l10n.keywords("sync-server-kw-login")),
                 );
             }
-            let mut sections = vec![Section::new(vec![preset_row]).wide(), Section::new(second)];
-            // Apart from the account, so it can go to the other column.
-            if !leave.is_empty() {
-                sections.push(Section::new(leave));
-            }
             if details {
-                sections.push(Section::new(vec![details_row()]));
+                rows.push(details_row());
+                rows.push(highlights_row());
             }
+            // Each row its own section, so a small landscape screen can
+            // balance them across the two columns (a failed sign-out adds
+            // *Sign out anyway*).
+            let mut sections = vec![Section::new(vec![preset_row]).wide()];
+            sections.extend(rows.into_iter().map(|row| Section::new(vec![row])));
             return sections;
         }
         let mut rows = Vec::new();
@@ -451,14 +464,7 @@ impl Page for SyncServerPage {
         if details {
             let mut group = vec![details_row()];
             if matches!(sync.preset, Preset::CrossPoint | Preset::Other) {
-                let highlights = Row::switch("send_highlights", l10n.t("sync-send-highlights"), sync.send_highlights())
-                    .note(l10n.t(if highlights_unsupported(&self.env) {
-                        "sync-send-highlights-unsupported"
-                    } else {
-                        "sync-send-highlights-note"
-                    }))
-                    .keywords(l10n.keywords("sync-server-kw-highlights"));
-                group.push(highlights);
+                group.push(highlights_row());
             }
             sections.push(Section::new(group));
         }

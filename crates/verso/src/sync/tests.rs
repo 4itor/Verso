@@ -383,7 +383,10 @@ fn highlights_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     config.set_send_highlights(true);
     config.preset = Preset::Other;
     config.set_send_highlights(true);
-    for preset in [Preset::BookOrbit, Preset::Koreader, Preset::Readest] {
+    config.preset = Preset::Readest;
+    config.set_send_highlights(true);
+    assert!(config.send_highlights(), "Readest's own switch saves");
+    for preset in [Preset::BookOrbit, Preset::Koreader] {
         config.preset = preset;
         config.set_send_highlights(true);
         assert!(!config.send_highlights(), "{preset:?} always answers false");
@@ -391,7 +394,11 @@ fn highlights_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     let mut saved: Config = serde_json::from_str(&serde_json::to_string(&config)?)?;
     for preset in presets {
         saved.preset = preset;
-        assert_eq!(saved.send_highlights(), matches!(preset, Preset::CrossPoint | Preset::Other), "{preset:?}");
+        assert_eq!(
+            saved.send_highlights(),
+            matches!(preset, Preset::CrossPoint | Preset::Readest | Preset::Other),
+            "{preset:?}"
+        );
     }
     Ok(())
 }
@@ -409,11 +416,19 @@ fn an_old_settings_file_loads_highlights_off() -> anyhow::Result<()> {
             assert!(!config.send_highlights(), "{json} as {preset:?}");
         }
     }
-    // A partial one reads field by field, like the rest.
+    // A partial one reads field by field, like the rest. A missing
+    // `readest` flag (saved before it existed) loads as off, keeping the
+    // other presets' saved flags.
     let mut config: Config = serde_json::from_str(r#"{"preset":"crosspoint","send_highlights":{"other":true}}"#)?;
     assert!(!config.send_highlights());
+    config.preset = Preset::Readest;
+    assert!(!config.send_highlights(), "no readest flag saved: off");
     config.preset = Preset::Other;
     assert!(config.send_highlights());
+    let mut config: Config = serde_json::from_str(r#"{"preset":"readest","send_highlights":{"readest":true}}"#)?;
+    assert!(config.send_highlights());
+    config.preset = Preset::Other;
+    assert!(!config.send_highlights(), "Readest's flag is its own");
     Ok(())
 }
 
@@ -538,7 +553,7 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     let read = |json: &str| serde_json::from_str::<Config>(json);
     let full = r#"{"on":true,"check":"manual","send":"automatic","check_on_open":false,"check_on_wake":true,
         "send_every":15,"wifi":"battery_30","preset":"other","address":"http://pc:3000","username":"me","key":"k",
-        "matching":"filename","send_details":{"crosspoint":true,"other":true,"readest":true},"send_highlights":{"crosspoint":true,"other":true},
+        "matching":"filename","send_details":{"crosspoint":true,"other":true,"readest":true},"send_highlights":{"crosspoint":true,"other":true,"readest":true},
         "readest":{"username":"readest-me","key":"rk","key_id":"kid"}}"#;
     let config = read(full)?;
     assert_eq!(
@@ -547,6 +562,7 @@ fn config_reads_field_by_field() -> anyhow::Result<()> {
     );
     assert!(config.send_details());
     assert!(config.send_highlights());
+    assert!(config.send_highlights.readest, "Readest's highlights flag reads and round-trips");
     assert_eq!(
         (config.readest.username.as_str(), config.readest.key.as_str(), config.readest.key_id.as_str()),
         ("readest-me", "rk", "kid")

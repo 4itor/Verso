@@ -31,10 +31,10 @@
 //! - No result here reaches `outcome()`: *Sync now*'s answer,
 //!   `Status::last`, the back-off and the 401 stop are the positions'. The
 //!   log gets counts and statuses, never text, titles, ids or keys.
-use super::{Config, Key, SyncError, Worker, lock, loggable};
+use super::{Config, Key, Preset, SyncError, Worker, lock, loggable};
 use crate::annotations::{self, Annotation};
 use crate::platform::wifi::Hold;
-use crate::sync::clippings::{ClippingsState, Item, batches, build_items, diff};
+use crate::sync::clippings::{ClippingsState, Item, READEST_TEXT_BYTES, TEXT_BYTES, batches, build_items, diff};
 use crate::sync::syncable;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -458,7 +458,8 @@ impl Worker {
         };
         self.highlights.unread.remove(id);
         let state = &mut self.highlights.state;
-        let items = build_items(&records, state.removed.get(id));
+        let text_bytes = if config.preset == Preset::Readest { READEST_TEXT_BYTES } else { TEXT_BYTES };
+        let items = build_items(&records, state.removed.get(id), text_bytes);
         let diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
         let (changed, removed) = (diff.upserts.len(), diff.removals.len());
         if changed + removed > 0 {
@@ -485,7 +486,7 @@ impl Worker {
                     self.highlights.failed.insert(id.to_owned());
                     return Next::Book;
                 }
-                Err(e) => return self.highlights_failed(id, &e),
+                Err(e) => return self.highlights_failed(config, id, &e),
             }
         }
         self.highlights.unmark(id);
@@ -510,16 +511,13 @@ impl Worker {
         key.filter(|_| self.state.pushed.contains_key(id))
     }
 
-    fn highlights_failed(&mut self, id: &str, error: &SyncError) -> Next {
+    fn highlights_failed(&mut self, config: &Config, id: &str, error: &SyncError) -> Next {
         log::info!("sync: clippings: {}", loggable(error));
         match error {
             // An invalid batch (its code is logged by the adapter).
-            SyncError::Forbidden => {
-                self.highlights.unmark(id);
-                self.highlights.state.refused.insert(id.to_owned());
-                self.highlights.dirty = true;
-                Next::Book
-            }
+            SyncError::Forbidden => self.highlights_refused(id),
+            // Readest's answer for one.
+            SyncError::Status(400) if config.preset == Preset::Readest => self.highlights_refused(id),
             SyncError::Status(404 | 405) => self.highlights_unsupported(),
             // Positions work, so it isn't the login, nor a Wi-Fi login page
             // answering everything with its own 200.
@@ -530,6 +528,15 @@ impl Worker {
                 Next::Stop
             }
         }
+    }
+
+    /// The server won't take one of the book's batches: the book leaves
+    /// `due` until its highlights change or the next *Sync now*.
+    fn highlights_refused(&mut self, id: &str) -> Next {
+        self.highlights.unmark(id);
+        self.highlights.state.refused.insert(id.to_owned());
+        self.highlights.dirty = true;
+        Next::Book
     }
 
     fn quitting(&self) -> bool {

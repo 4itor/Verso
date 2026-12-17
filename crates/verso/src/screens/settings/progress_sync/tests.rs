@@ -470,6 +470,21 @@ fn send_highlights_switch_saves_per_preset_and_asks_for_a_backfill() {
     let presets = page.control("preset").columns(PRESETS.len(), 0);
     tap(&mut page, &t, screen, presets[2]);
     assert!(store.settings().progress_sync.send_highlights(), "CrossPoint kept its own");
+
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[3]);
+    assert!(!store.settings().progress_sync.send_highlights(), "not carried to Readest");
+    draw(&mut page, &t, screen);
+    assert!(
+        note(&page, "send_highlights").is_some_and(|n| n.contains("don't carry over")),
+        "Readest's note says notes, colours and edits don't carry over"
+    );
+    let highlights = page.control("send_highlights");
+    tap(&mut page, &t, screen, highlights);
+    assert!(store.settings().progress_sync.send_highlights(), "saved for Readest");
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[2]);
+    assert!(store.settings().progress_sync.send_highlights(), "CrossPoint kept its own");
 }
 
 #[test]
@@ -553,7 +568,7 @@ fn copy_config(store: &Store, t: &Setup) {
 }
 
 #[test]
-fn readest_hides_address_and_login_rows_and_shows_details() {
+fn readest_hides_address_and_login_rows_and_shows_details_and_highlights() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::at(dir.path().join("data"));
     store
@@ -564,10 +579,22 @@ fn readest_hides_address_and_login_rows_and_shows_details() {
     assert_eq!(PageId::SyncServer.summary(&store), "Readest · login not set");
     let (t, screen, mut page) = server_page(&store);
     let ids = page.row_ids();
-    assert!(ids.contains(&"preset") && ids.contains(&"sign_in") && ids.contains(&"send_details"));
-    for hidden in ["address", "login", "test", "send_highlights"] {
+    assert!(
+        ids.contains(&"preset")
+            && ids.contains(&"sign_in")
+            && ids.contains(&"send_details")
+            && ids.contains(&"send_highlights")
+    );
+    for hidden in ["address", "login", "test"] {
         assert!(!ids.contains(&hidden), "{hidden} is hidden for Readest");
     }
+    assert!(
+        note(&page, "send_highlights")
+            .as_deref()
+            .is_some_and(|n| n.contains("Notes, colours and edits don't carry over")),
+        "the note says notes, colours and edits don't carry over"
+    );
+    assert!(!store.settings().progress_sync.send_highlights(), "highlights off by default for Readest");
     assert!(
         note(&page, "preset").as_deref().is_some_and(|n| n.contains("EPUB") && n.contains("Readest")),
         "the note says EPUB positions and Readest"
@@ -587,9 +614,14 @@ fn readest_hides_address_and_login_rows_and_shows_details() {
     assert_eq!(PageId::SyncServer.summary(&store), "Readest");
     let (t, screen, page) = server_page(&store);
     let ids = page.row_ids();
-    assert!(ids.contains(&"account") && ids.contains(&"test") && ids.contains(&"sign_out"));
+    assert!(
+        ids.contains(&"account")
+            && ids.contains(&"test")
+            && ids.contains(&"sign_out")
+            && ids.contains(&"send_highlights")
+    );
     assert!(!ids.contains(&"sign_in"), "nothing to sign in to again while the key works");
-    for hidden in ["address", "login", "send_highlights"] {
+    for hidden in ["address", "login"] {
         assert!(!ids.contains(&hidden), "{hidden} is hidden for signed-in Readest");
     }
     assert_eq!(page.control("preset").columns(PRESETS.len(), 0).len(), 5);

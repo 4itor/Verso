@@ -59,6 +59,21 @@ fn sending() -> Setup {
     sending_over(Box::new(|_, _, _| Ok(None)))
 }
 
+/// The same over Readest, signed in there with its highlights switch on
+/// and the backfill done for that login: nothing is due.
+fn sending_readest() -> Setup {
+    let t = setup_with(Some(Direction::Automatic), Box::new(|_, _, _| Ok(None)));
+    lock(&t.config).check = Direction::Manual;
+    t.use_readest();
+    t.add("a", "a.epub");
+    t.push("/body/p[1]");
+    lock(&t.config).set_send_highlights(true);
+    t.push("/body/p[2]");
+    assert!(lock(&t.config).send_highlights() && t.clippings().backfilled && t.due().is_empty());
+    lock(&t.fake.requests).clear();
+    t
+}
+
 /// The same, with Wi-Fi's rules in `reach`.
 fn sending_over(reach: Box<Reach>) -> Setup {
     let t = setup_with(Some(Direction::Automatic), reach);
@@ -338,25 +353,42 @@ impl Setup {
 
 #[test]
 fn a_refused_book_waits_for_a_change_or_sync_now() {
-    let t = sending();
-    let refuse = |at: &str| {
-        t.highlight("a", &[at]);
+    // A 403, and Readest's 400 for an invalid batch, refuse the book the
+    // same way.
+    for (readest, error) in [(false, SyncError::Forbidden), (true, SyncError::Status(400))] {
+        let t = if readest { sending_readest() } else { sending() };
+        let refuse = |at: &str| {
+            t.highlight("a", &[at]);
+            t.annotated("a");
+            t.fail(Some(error.clone()));
+            t.flush(Trigger::Close);
+            t.fail(None);
+            t.flush(Trigger::Close);
+            assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"], "not sent again on its own");
+            assert!(t.due().is_empty());
+        };
+        refuse("2");
         t.annotated("a");
-        t.fail(Some(SyncError::Forbidden));
         t.flush(Trigger::Close);
-        t.fail(None);
-        t.flush(Trigger::Close);
-        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"], "not sent again on its own");
-        assert!(t.due().is_empty());
-    };
-    refuse("2");
+        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+        refuse("3");
+        assert_eq!(t.sync_now(), Ok(()));
+        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+        assert!(t.clippings().refused.is_empty());
+    }
+    // Another preset's 400 is not a refused batch: the book stays due and
+    // goes again on its own.
+    let t = sending();
+    t.highlight("a", &["2"]);
     t.annotated("a");
+    t.fail(Some(SyncError::Status(400)));
     t.flush(Trigger::Close);
-    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
-    refuse("3");
-    assert_eq!(t.sync_now(), Ok(()));
-    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+    t.fail(None);
+    assert_eq!(t.due(), ["a"]);
     assert!(t.clippings().refused.is_empty());
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP a.epub +1 -1"]);
+    assert!(t.due().is_empty());
 }
 
 #[test]

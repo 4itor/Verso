@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 /// The most bytes of an item's `text`. Below the hosted server's 4096:
 /// older self-hosted builds enforce 2048, and one too-long item fails its
 /// whole batch.
-const TEXT_BYTES: usize = 2048;
+pub const TEXT_BYTES: usize = 2048;
+/// The most bytes of an item's `text` for Readest, whose limit is 4096.
+pub const READEST_TEXT_BYTES: usize = 4096;
 /// The most bytes of an item's `note`.
 const NOTE_BYTES: usize = 4096;
 /// The most characters of an item's `chapter`.
@@ -72,11 +74,11 @@ impl Item {
 /// The items for a book's annotations, in order, deduplicated by id with
 /// the later record winning. Ids in `removed` (deleted on the server) are
 /// never reused.
-pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>) -> Vec<Item> {
+pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>, text_bytes: usize) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for annotation in annotations {
-        let Some(item) = build_item(annotation, removed) else { continue };
+        let Some(item) = build_item(annotation, removed, text_bytes) else { continue };
         match positions.get(item.id()) {
             Some(&index) => items[index] = item,
             None => {
@@ -88,14 +90,14 @@ pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>
     items
 }
 
-fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>) -> Option<Item> {
+fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, text_bytes: usize) -> Option<Item> {
     if annotation.kind != Kind::Highlight || annotation.quotation.is_empty() {
         return None;
     }
     Some(Item::Upsert {
         id: clipping_id(&annotation.created, &annotation.range.start.0, removed),
         spine: spine_of(&annotation.range.start.0),
-        text: cap_bytes(&annotation.quotation, TEXT_BYTES).to_owned(),
+        text: cap_bytes(&annotation.quotation, text_bytes).to_owned(),
         note: annotation.note.as_deref().map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
         color: annotation.color.name().to_lowercase(),
         chapter: annotation.chapter.chars().take(CHAPTER_CHARS).collect(),
@@ -222,8 +224,9 @@ pub struct ClippingsState {
     pub removed: BTreeMap<String, BTreeSet<String>>,
     /// Books whose highlights changed since their last send.
     pub due: BTreeSet<String>,
-    /// Books that left `due` because the server refused a batch (403): due
-    /// again when they change or at the next *Sync now*.
+    /// Books that left `due` because the server refused a batch (403, or
+    /// 400 from Readest): due again when they change or at the next
+    /// *Sync now*.
     pub refused: BTreeSet<String>,
     /// The server has no usable clippings API.
     pub unsupported: bool,
