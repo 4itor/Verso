@@ -29,7 +29,7 @@ behaviour on other models is **(to verify)**.
   600 MHz–2 GHz; a page turn's burst mostly runs at 600–1000 MHz, so timings
   swing between sessions: compare builds in one session.
 - **Model table ([kindle_profiles.rs](../crates/verso/src/platform/kindle_profiles.rs)):**
-  19 models keyed by `FBInkState.device_id` with lights, ranges, page buttons and
+  21 models keyed by `FBInkState.device_id` with lights, ranges, page buttons and
   EPDC (`Imx` up to 2019, `Mtk` 2021+). Untested or unknown models run with a
   one-time notice (unknown IDs probe `flIntensity` / `currentAmberLevel`).
   Unsupported framebuffers or missing touchscreens draw a centred FBInk message

@@ -487,7 +487,7 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   or follow your tap zones.
 - **Page turn animation** (**Settings → Display**, off by default): when on,
   a page swipes in from the side as it turns. The setting is only on Kindles
-  with a MediaTek chip: Paperwhite 5 and 6, Colorsoft, Basic 4 and 5, and the
+  with a MediaTek chip: Paperwhite 5, 6 and 7, Colorsoft, Basic 4 and 5, and the
   Scribes. Page turns that flash, such as chapter starts, pages with pictures
   and the periodic full refresh, don't animate. In dark mode, some Kindles play
   the animation and others, such as the Paperwhite 6, turn the page without
