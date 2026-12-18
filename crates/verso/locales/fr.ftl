@@ -3011,4 +3011,4 @@ web-files-locked-system = Lecture seule, même en mode développeur : le systèm
 web-files-protected = Vous pouvez ouvrir ce dossier et y ajouter des fichiers, mais pas le renommer, le déplacer ni le supprimer : Verso ou l’appareil { $device } en a besoin à cet emplacement.
 web-sync-readest-hint = Connectez-vous à Readest sur l’appareil { $device } dans « Paramètres → Lecture → Synchronisation ».
 web-sync-readest-signed-in-hint = La session Readest est ouverte. Pour vous connecter ou vous déconnecter, utilisez « Paramètres → Lecture → Synchronisation » sur l’appareil { $device }.
-layout-two-pages = Deux pages en mode paysage
+layout-two-pages = Deux pages en paysage
