@@ -408,15 +408,7 @@ impl Client {
     /// to another host and would send any other credential header along.
     /// Bodies longer than `limit` are refused.
     pub fn get_answer(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
-        let response = call_get_with_retry(|| {
-            let mut request = self.configure(self.agent.get(url), false);
-            request = request.config().max_redirects(0).build();
-            for (name, value) in headers {
-                request = request.header(*name, *value);
-            }
-            request.call()
-        });
-        answer(response, limit)
+        answer(self.call_no_redirect(url, headers), limit)
     }
 
     /// PUTs `json` to `url`, otherwise like `get_answer` (no redirects).
@@ -455,11 +447,33 @@ impl Client {
         answer(request.call(), limit)
     }
 
-    /// Like [`Client::get_answer`] (no redirects, whatever its status):
+    /// Like [`Client::get_answer`] (no redirects, whatever its status:
     /// callers that must hold a credential to one origin follow redirects
-    /// themselves (see `get_answer`).
+    /// themselves), but a body over `limit` comes back cut just past it
+    /// instead of failing, so the caller can tell what was too large.
     pub fn get_no_redirect(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
-        self.get_answer(url, headers, limit)
+        let mut response = self.call_no_redirect(url, headers).map_err(|e| classify(e, limit))?;
+        let mut head = answer_head(&response, response.status().as_u16());
+        let body = response.body_mut().with_config().limit(u64::MAX).reader();
+        body.take(limit.saturating_add(1))
+            .read_to_end(&mut head.body)
+            .map_err(|e| classify(ureq::Error::from(e), limit))?;
+        Ok(head)
+    }
+
+    fn call_no_redirect(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        call_get_with_retry(|| {
+            let mut request = self.configure(self.agent.get(url), false);
+            request = request.config().max_redirects(0).build();
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.call()
+        })
     }
 
     /// Saves `url` like [`Client::save`] but for a file of unknown size:

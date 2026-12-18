@@ -342,9 +342,9 @@ on a computer connected to the same network.
 Open **Settings → Library → Catalogs → Add catalogue**. Choose a **Preset**
 to fill in all or part of the address. For Calibre, enter the computer's
 address and the server's port followed by `/opds`, for example
-`http://192.168.1.20:8080/opds`. Keep Calibre's server running while you
-browse and download. For a server without a preset, choose **Other** and
-enter its full OPDS address.
+`http://192.168.1.20:8080/opds`. If you leave out `/opds`, Verso adds it.
+Keep Calibre's server running while you browse and download. For a
+server without a preset, choose **Other** and enter its full OPDS address.
 
 Give the catalogue a name and enter a username and password if the server
 requires them. Each field saves when you finish editing it. Tap **Test

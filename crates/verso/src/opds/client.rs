@@ -854,16 +854,22 @@ impl CatalogueClient {
     /// one hop at a time and answering challenges. Bodies longer than
     /// `limit` are refused. The answer's `final_url` is the last URL.
     pub fn get(&self, url: &str, limit: u64) -> Result<Answer, ClientError> {
-        self.fetch(url, &[], limit)
+        within(self.fetch(url, &[], limit)?, limit)
     }
 
     /// GETs a feed `url`, asking for OPDS 2 first (see
     /// [`super::json::ACCEPT`]): a catalogue that serves both answers
     /// JSON, and the parser is then chosen by its `Content-Type`.
+    ///
+    /// A web page over `limit` comes back cut instead of refused as too
+    /// large: the parser calls it no catalogue, which is what is wrong.
+    /// (Calibre's own page, at its address without `/opds`, is over 4 MB.)
     pub fn get_feed(&self, url: &str, limit: u64) -> Result<Answer, ClientError> {
-        self.fetch(url, &[("Accept", super::json::ACCEPT)], limit)
+        let answer = self.fetch(url, &[("Accept", super::json::ACCEPT)], limit)?;
+        if super::atom::opens_html_document(&answer.body) { Ok(answer) } else { within(answer, limit) }
     }
 
+    /// The answer, its body cut just past `limit` when longer.
     fn fetch(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, ClientError> {
         let extra: Vec<(String, String)> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
         self.run(url, &mut |current, auth| {
@@ -1018,6 +1024,11 @@ pub fn save_url_chunked(
             Err(e) => Err(ClientError::Save(e)),
         }
     })
+}
+
+/// Refuses an answer whose body `fetch` cut past `limit`.
+fn within(answer: Answer, limit: u64) -> Result<Answer, ClientError> {
+    if answer.body.len() as u64 > limit { Err(FetchError::TooLarge(limit).into()) } else { Ok(answer) }
 }
 
 /// The host a log line may name for `url` (never its path or query).

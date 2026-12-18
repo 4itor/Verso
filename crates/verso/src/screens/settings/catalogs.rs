@@ -18,7 +18,7 @@ use crate::geom::Rect;
 use crate::i18n::L10n;
 use crate::lock::MutexExt;
 use crate::opds::client::{Auth, CatalogueClient, ClientError, is_plain_http};
-use crate::opds::presets::{PRESETS, Preset, new_catalog_id, preset_index, preset_name};
+use crate::opds::presets::{PRESETS, Preset, complete_address, new_catalog_id, preset_index, preset_name};
 use crate::platform::TextInput;
 use crate::platform::Waker;
 use crate::platform::wifi::{Hold, Link, Wait};
@@ -77,6 +77,22 @@ impl TestError {
             TestError::Forbidden => l10n.t("catalog-test-forbidden").into_owned(),
             TestError::NotFound | TestError::NotCatalog => l10n.t("catalog-test-not-a-catalog").into_owned(),
             TestError::Status(code) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
+        }
+    }
+
+    /// For the log: the kind only, never a URL (a Kavita address holds its
+    /// API key).
+    fn kind(&self) -> String {
+        match self {
+            TestError::WifiOff => "wifi off".into(),
+            TestError::Connecting => "connecting".into(),
+            TestError::NoConnection => "no connection".into(),
+            TestError::Fetch(e) => ClientError::Fetch(e.clone()).kind(),
+            TestError::Login => ClientError::Login.kind(),
+            TestError::Forbidden => ClientError::Forbidden.kind(),
+            TestError::NotFound => ClientError::NotFound.kind(),
+            TestError::Status(code) => ClientError::Status(*code).kind(),
+            TestError::NotCatalog => "not a catalogue".into(),
         }
     }
 }
@@ -297,10 +313,8 @@ impl TestService {
         let client = CatalogueClient::new(url, auth);
         let answer = client.get_feed(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
         let content_type = answer.content_type.as_deref().unwrap_or("");
-        crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type).map_err(|_| {
-            log::info!("catalogue test at {}: not a catalogue", crate::opds::client::log_host(url));
-            TestError::NotCatalog
-        })?;
+        crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
+            .map_err(|_| TestError::NotCatalog)?;
         Ok(())
     }
 
@@ -367,7 +381,14 @@ impl TestWorker {
                 let mailbox = mailbox.clone();
                 move || mailbox.inner.lock_unpoisoned().latest == id
             };
+            let started = std::time::Instant::now();
             let result = service.check(&catalog, &current);
+            log::info!(
+                "catalogue test at {}: {} after {:?}",
+                crate::opds::client::log_host(catalog.url.trim()),
+                result.as_ref().map_or_else(TestError::kind, |()| "ok".into()),
+                started.elapsed()
+            );
             {
                 let mut inbox = mailbox.inner.lock_unpoisoned();
                 if inbox.latest == id {
@@ -688,6 +709,7 @@ impl CatalogPage {
         if catalog.url == preset.pattern && preset.pattern.ends_with("://") {
             catalog.url = String::new();
         }
+        catalog.url = complete_address(&catalog.preset, &catalog.url);
         match self.env.store.update_catalogs(|catalogs| {
             if let Some(existing) = catalogs.iter_mut().find(|c| c.id == catalog.id) {
                 *existing = catalog.clone();
@@ -1165,6 +1187,7 @@ impl CatalogPresetScreen {
         if catalog.url.is_empty() || PRESETS.iter().any(|p| p.pattern == catalog.url) {
             catalog.url = preset.pattern.to_owned();
         }
+        catalog.url = complete_address(&catalog.preset, &catalog.url);
         if !upsert(&self.env.store, &catalog) {
             cx.toast(cx.l10n.t("catalog-save-failed"), None);
             return Action::None;

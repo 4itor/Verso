@@ -438,6 +438,10 @@ fn a_scheme_only_address_cannot_be_tested_and_saves_empty() {
     screen.page.catalog.name = "Named".into();
     assert!(screen.page.persist(&mut cx));
     assert_eq!(find_catalog(&screen.page.env.store, "home").unwrap().url, "", "saved empty, not the pattern");
+    // With a host typed, the preset's path is added and shown.
+    screen.page.catalog.url = "http://10.0.0.5:8080".into();
+    assert!(screen.page.persist(&mut cx));
+    assert_eq!(screen.page.address_value(), "http://10.0.0.5:8080/opds");
     assert!(server.paths().is_empty(), "nothing was asked");
 }
 

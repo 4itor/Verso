@@ -56,6 +56,24 @@ fn a_feed_fetch_asks_for_opds2_first() {
     assert_eq!(server.request(1).header("accept"), Some("*/*"));
 }
 
+/// Calibre's web page is larger than a feed may be: the parser must get to
+/// see that it's a page, while a feed that large is still refused.
+#[test]
+fn a_web_page_over_the_limit_is_no_catalogue_rather_than_too_large() {
+    let long = |start: &str| format!("{start}{}", "x".repeat(2000)).into_bytes();
+    let server = Server::start(vec![
+        ("/", Http::Gzip(long("<!DOCTYPE html><html>"))),
+        ("/opds", Http::Gzip(long("<feed xmlns=\"http://www.w3.org/2005/Atom\">"))),
+    ]);
+    let client = CatalogueClient::new(&server.base, Auth::anonymous(&server.base));
+    let page = client.get_feed(&server.url("/"), 1000).unwrap();
+    assert!(page.body.len() <= 1001, "the rest isn't kept");
+    let refused = crate::opds::json::parse_any(&page.body, &page.final_url, "text/html").unwrap_err();
+    assert!(refused.is::<crate::opds::atom::NotCatalog>());
+    assert_eq!(client.get_feed(&server.url("/opds"), 1000).unwrap_err(), FetchError::TooLarge(1000).into());
+    assert_eq!(client.get(&server.url("/"), 1000).unwrap_err(), FetchError::TooLarge(1000).into());
+}
+
 #[test]
 fn a_basic_401_is_answered_once_and_then_remembered() {
     let server =
