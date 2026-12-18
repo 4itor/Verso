@@ -1386,8 +1386,9 @@ const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
     // Bump the formatting version when a fix changes layout, so cached .cr3
     // layouts invalidate cleanly (0x0037: FriBidi; 0x0038: no indent on
     // centered paragraphs; 0x0039: non-linear-combining test; 0x003A: small
-    // caps synthesized outside full shaping; 0x003B: object-fit).
-    ("crengine/src/lvtinydom.cpp", "#define FORMATTING_VERSION_ID 0x0036", "#define FORMATTING_VERSION_ID 0x003B"),
+    // caps synthesized outside full shaping; 0x003B: object-fit; 0x003C:
+    // crengine 5c7c6e02, whose own layout changes didn't bump it).
+    ("crengine/src/lvtinydom.cpp", "#define FORMATTING_VERSION_ID 0x0036", "#define FORMATTING_VERSION_ID 0x003C"),
     // HarfBuzz light and FreeType shaping draw the original codepoints, so a
     // font's own 'smcp' never applies there and font-variant: small-caps came
     // out as plain lowercase. Synthesize small caps unless shaping is full.

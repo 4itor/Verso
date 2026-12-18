@@ -175,29 +175,6 @@ const FBINK_FIXES: &[(&str, &str)] = &[
 			return true;
 "#,
     ),
-    // Colorsoft 2 (2026), as in FBInk ded92fa5.
-    (
-        "\t\tcase 0x146Cu:    // ??\n",
-        r#"		case 0x1726u:    // ColorSoft 2
-		case 0x1727u:
-		case 0x1728u:
-		case 0x1729u:
-		case 0x172Au:
-		case 0x172Bu:
-		case 0x18B9u:
-		case 0x18BAu:
-		case 0x18BBu:
-			deviceQuirks.isMTK              = true;
-			deviceQuirks.isKindleBellatrix4 = true;
-			deviceQuirks.hasEclipseWfm      = true;
-			deviceQuirks.screenDPI          = 300U;
-			deviceQuirks.hasColorPanel      = true;
-			strtcpy(deviceQuirks.deviceName, "ColorSoft 2", sizeof(deviceQuirks.deviceName));
-			strtcpy(deviceQuirks.deviceCodename, "Julep", sizeof(deviceQuirks.deviceCodename));
-			strtcpy(deviceQuirks.devicePlatform, "Platjp5", sizeof(deviceQuirks.devicePlatform));
-			return true;
-"#,
-    ),
 ];
 
 /// i2c-tools' SMBus helpers, in the nested submodule.

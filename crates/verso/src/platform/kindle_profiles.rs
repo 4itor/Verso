@@ -3,7 +3,7 @@
 //! model has several).
 //!
 //! Sources: the ids are FBInk's `fbink_device_id.c` (submodule at
-//! 886f25f1, plus `FBINK_FIXES` in `fbink-sys`'s build.rs); lights, page
+//! bab62e96, plus `FBINK_FIXES` in `fbink-sys`'s build.rs); lights, page
 //! buttons and screen controllers are KOReader's
 //! `frontend/device/kindle/device.lua` and `powerd.lua` (master at
 //! 1294bb3d, 2026-11-21). KOReader drives every Kindle's light through
