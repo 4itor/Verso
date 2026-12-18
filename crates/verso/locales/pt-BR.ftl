@@ -3036,5 +3036,5 @@ web-shots-oldest = Mais antigas primeiro
 web-shots-sort-label = Ordenar capturas de tela
 web-sync-readest-hint = Inicie sessão no Readest no dispositivo { $device }: “Configurações → Leitura → Sincronização”.
 web-sync-readest-signed-in-hint = Sessão iniciada no Readest. Para iniciar ou encerrar uma sessão, use “Configurações → Leitura → Sincronização” no dispositivo { $device }.
-layout-two-pages = Duas páginas na orientação paisagem
-home-update-from-file = Verso { $version } a partir de um arquivo
+layout-two-pages = 2 páginas na horizontal
+home-update-from-file = Verso { $version } de um arquivo
