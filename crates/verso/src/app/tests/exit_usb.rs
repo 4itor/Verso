@@ -190,7 +190,7 @@ fn usb_is_modal_but_keeps_worker_results_and_saves_running() {
 }
 
 #[test]
-fn swapping_turns_the_buttons_only_and_double_taps_need_their_setting() -> anyhow::Result<()> {
+fn swapping_turns_the_buttons_only_double_taps_need_their_setting_and_notices_turn_pages() -> anyhow::Result<()> {
     use KeyAction::{PageNext, PagePrev};
     struct Keys(Rc<std::cell::RefCell<Vec<KeyAction>>>);
     impl Screen for Keys {
@@ -215,6 +215,25 @@ fn swapping_turns_the_buttons_only_and_double_taps_need_their_setting() -> anyho
     }
     // Off: the double-tap is dropped. On: it goes forward, never swapped.
     assert_eq!(*keys.borrow(), [PageNext, PageNext, PagePrev, PageNext, PageNext]);
+    // A What's new notice with pages turns them; the screen below gets nothing.
+    let news = crate::update::whats_new::WhatsNew {
+        version: "10.12.3".parse()?,
+        from: None,
+        notes: vec![("10.12.3".parse()?, "- A change that takes a line or two to describe on a small screen.\n"); 60],
+    };
+    let updates = std::sync::Arc::new(crate::update::Updates::new(
+        crate::update::Paths::at("/nonexistent".into(), verso_update::Platform::Kindle),
+        crate::update::Source::configured(),
+        crate::screens::update::test_keeper(),
+    ));
+    let (t, screen) = (d.app.theme.clone(), d.app.canvas.bounds());
+    let sheet = crate::screens::update::WhatsNewSheet::after_update(&t, screen, updates, &news, d.app.l10n);
+    d.app.show_notice(Notice::WhatsNew(Box::new(sheet)));
+    d.app.frame();
+    d.app.on_key(PageNext, KeyFrom::Remote);
+    let Some(Notice::WhatsNew(sheet)) = d.app.notices.front() else { panic!("the notice is shown") };
+    assert_eq!(sheet.page(), 1);
+    assert_eq!(keys.borrow().len(), 5);
     Ok(())
 }
 

@@ -67,6 +67,14 @@ impl Notice {
             Self::Untested(sheet) => sheet.on_gesture(g),
         }
     }
+
+    /// A page key turns the notes' pages; true when it did.
+    fn on_key(&mut self, key: KeyAction) -> bool {
+        match self {
+            Self::WhatsNew(sheet) => sheet.on_key(key),
+            Self::Rollback(_) | Self::Untested(_) => false,
+        }
+    }
 }
 
 pub struct App {
@@ -930,13 +938,13 @@ impl App {
     }
 
     /// A page key, from the device's own buttons, a remote or a frame
-    /// double-tap. Prompts, notices and the Top Drawer ignore it; the screen
-    /// below them decides what it means.
+    /// double-tap. A notice with pages (What's new) turns them; prompts,
+    /// other notices and the Top Drawer ignore it; the screen below them
+    /// decides what it means.
     pub fn on_key(&mut self, key: KeyAction, from: KeyFrom) {
         if self.asleep
             || self.exit_prompt.is_some()
             || self.usb_prompt.is_some()
-            || !self.notices.is_empty()
             || self.drawer.is_some()
             || self.touch_down
         {
@@ -949,6 +957,12 @@ impl App {
             KeyFrom::FrameTap if !setting(|s| s.double_tap_turn) => return,
             _ => key,
         };
+        if let Some(notice) = self.notices.front_mut() {
+            if notice.on_key(key) {
+                self.needs_redraw = true;
+            }
+            return;
+        }
         self.with_screen(|screen, cx| screen.on_key(key, cx));
     }
 
