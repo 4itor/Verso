@@ -1192,7 +1192,8 @@ The **Calibre** settings page has these options:
 - **Calibre address:** *Automatic* (the default) finds calibre on your
   network. Some routers block this. If Verso can't find calibre, type the
   address calibre shows in its **Connect/share** menu, such as
-  `192.168.1.20:9090`.
+  `192.168.1.20:9090`. The address of calibre's content server, which ends in
+  `/opds`, goes in [Catalogs](#catalogs) instead.
 - **Password:** if you set a password in calibre's wireless connection
   settings, type the same one here.
 - **Send books to:** the folder that new books go into. By default it's a

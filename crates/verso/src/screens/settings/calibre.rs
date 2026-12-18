@@ -2,7 +2,7 @@
 //! calibre's address (found on the network when empty), the password calibre
 //! asks for, and the folder books go to. The address and the password are
 //! typed in a panel above the keyboard, as on the sync Server page.
-use crate::calibre::connection::parse_address;
+use crate::calibre::connection::{DEFAULT_PORT, parse_address};
 use crate::geom::Rect;
 use crate::i18n::L10n;
 use crate::platform::TextInput;
@@ -23,6 +23,19 @@ pub(super) fn summary(s: &Settings, l10n: L10n) -> String {
     match s.calibre.address.trim() {
         "" => l10n.t("calibre-address-automatic").into_owned(),
         typed => typed.to_owned(),
+    }
+}
+
+/// The message for a typed address that can't be saved. The content server's
+/// address (`http://host:8080/opds`) is easy to type here by mistake, so a web
+/// address or a path points to Catalogs, unless its port is this connection's.
+fn address_problem(typed: &str) -> Option<&'static str> {
+    if typed.is_empty() || parse_address(typed).is_some() {
+        None
+    } else if typed.contains('/') && !typed.contains(&format!(":{DEFAULT_PORT}")) {
+        Some("calibre-address-is-catalog")
+    } else {
+        Some("calibre-address-invalid")
     }
 }
 
@@ -73,9 +86,7 @@ impl CalibrePage {
         };
         let store = &self.env.store;
         let saved = match field {
-            Field::Address if !typed.is_empty() && parse_address(&typed).is_none() => {
-                return cx.toast(cx.l10n.t("calibre-address-invalid"), None);
-            }
+            Field::Address if let Some(why) = address_problem(&typed) => return cx.toast(cx.l10n.t(why), None),
             Field::Address => save(store, cx, "settings-what-calibre-address", |s| s.calibre.address = typed),
             Field::Password => save(store, cx, "settings-what-calibre-password", |s| s.calibre.password = typed),
         };
@@ -171,5 +182,24 @@ impl Page for CalibrePage {
         cx.redraw();
         self.apply_input(input, cx);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_catalogue_address_points_to_catalogs() {
+        for (typed, problem) in [
+            ("", None),
+            ("192.168.1.20:9090", None),
+            ("10.0.0.5:8080/opds", Some("calibre-address-is-catalog")),
+            ("http://10.0.0.5:8080", Some("calibre-address-is-catalog")),
+            ("http://192.168.1.20:9090", Some("calibre-address-invalid")),
+            ("desk:port", Some("calibre-address-invalid")),
+        ] {
+            assert_eq!(address_problem(typed), problem, "{typed}");
+        }
     }
 }
