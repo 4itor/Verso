@@ -762,7 +762,12 @@ static ldomNode *link_target(ldomNode *a) {
     if (href.length() < 2 || href[0] != '#') return NULL;
     ldomDocument *d = a->getDocument();
     lString32 id = href.substr(1);
-    return d->getNodeById(d->getAttrValueIndex(id.c_str()));
+    ldomNode *target = d->getNodeById(d->getAttrValueIndex(id.c_str()));
+    if (target) return target;
+    // The id itself is never %-encoded, but a link to it can be (as in
+    // LVDocView::goLink).
+    lString32 decoded = DecodeHTMLUrlString(id);
+    return decoded == id ? NULL : d->getNodeById(d->getAttrValueIndex(decoded.c_str()));
 }
 
 static bool same(ldomNode *a, ldomNode *b) {
