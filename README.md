@@ -109,7 +109,7 @@ model tested.
   with `;kpm launch verso`. Without Wi-Fi, copy the release's `.kpkg` to the
   top folder of the Kindle drive over USB (next to `documents/`, with its name
   unchanged) and install it from kTerm or SSH, for example
-  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.3.kpkg`.
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.4.kpkg`.
 - **KUAL:** if you already use KUAL, you can also start Verso from
   **KUAL → Verso → Start Verso** (included in the same zip).
 

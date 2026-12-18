@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/verso", "crates/verso-mdns", "crates/verso-titlebar", "crates/verso-update", "crates/verso-dict", "crates/verso-wordforms", "crates/fbink-sys", "crates/crengine-sys", "crates/mupdf-sys", "crates/hunspell-sys"]
 
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ShaderCompilation/Verso"
