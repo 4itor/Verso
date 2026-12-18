@@ -782,7 +782,7 @@ impl Platform for Kindle {
             self.motion.describe(),
             format!(
                 "battery: {}, computer: {}",
-                if self.power_files.is_some() { "sysfs" } else { "powerd" },
+                if self.power_files.as_ref().is_some_and(|f| f.battery().is_some()) { "sysfs" } else { "powerd" },
                 if self.cable.uses_hal() { "hal usbConfigured" } else { "powerd usb" },
             ),
         ]
