@@ -63,15 +63,22 @@ pub(super) fn fb2_txt_checks(engine: &CreEngine, layout: &Layout, cache_dir: &st
 
     // FB2 books get crengine's fb2.css, not epub.css: html5.css hides
     // `title` and `style`, which in FB2 are headings and inline text.
+    // Its embedded picture's base64 isn't text: it stays out of the length
+    // that progress and generated pages are worked out from.
     let styled = dir.path().join("styled.fb2");
+    let picture = "A".repeat(20_000);
     std::fs::write(
         &styled,
-        r#"<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Styled</book-title></title-info></description><body><section><title><p>Heading</p></title><p>Before <style name="x">inline</style> after.</p></section></body></FictionBook>"#,
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Styled</book-title></title-info></description><body><section><title><p>Heading</p></title><p>Before <style name="x">inline</style> after.</p></section></body><binary id="p.png" content-type="image/png">{picture}</binary></FictionBook>"#
+        ),
     )?;
     let mut doc = engine.open(&styled, layout, None)?;
     for word in ["Heading", "inline"] {
         assert_eq!(search_all(&mut doc, word, std::time::Duration::from_secs(1)).0.len(), 1, "{word} is drawn");
     }
+    let (_, length) = doc.text_offsets(&[]).unwrap();
+    assert!((20..100).contains(&length), "only the text counts: {length}");
     drop(doc);
 
     let mut prose = engine.open(&fixtures.join("prose.txt"), layout, None)?;

@@ -342,6 +342,17 @@ static void walk_offsets(ldomNode *node, VersoCreDoc *doc, bool record_hidden, b
         doc->text_length += node->getText().length();
         return;
     }
+    if (node->getNodeId() == el_binary) {
+        // FB2 keeps its pictures in the book as base64 text, often many times
+        // longer than the story. It counts as no characters, but its nodes
+        // stay in the table: a pointer past the last text lands on one.
+        for (int i = 0; i < node->getChildCount(); ++i) {
+            ldomNode *child = node->getChildNode(i);
+            if (child && child->isText())
+                doc->offsets.emplace_back(child->getDataIndex(), (uint32_t)std::min<uint64_t>(doc->text_length, UINT32_MAX));
+        }
+        return;
+    }
     bool starts_hidden = false;
     bool child_in_subflow = in_subflow;
     if (record_hidden && !in_hidden && !in_subflow) {
