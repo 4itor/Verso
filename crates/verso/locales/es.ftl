@@ -253,8 +253,6 @@ bar-item-time-left-book = Tiempo restante libro
 bar-item-clock-24 = Reloj (24 h)
 bar-item-clock-12 = Reloj (12 h)
 bar-item-battery = Batería
-battery-level = { $percent }%
-battery-level-charging = { $percent }% · Cargando
 reader-bar-pages-left =
     { $count ->
         [one] queda { $count } pág.

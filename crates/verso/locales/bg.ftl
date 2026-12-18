@@ -253,8 +253,6 @@ bar-item-time-left-book = До края на книгата
 bar-item-clock-24 = Часовник (24 ч)
 bar-item-clock-12 = Часовник (12 ч)
 bar-item-battery = Батерия
-battery-level = { $percent }%
-battery-level-charging = { $percent }% · Зарежда се
 reader-bar-pages-left =
     { $count ->
         [one] остава { $count } страница

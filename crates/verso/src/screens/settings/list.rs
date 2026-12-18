@@ -180,8 +180,8 @@ impl Screen for SettingsList {
         let t = cx.theme;
         self.top.draw(cx);
         self.search.draw(cx);
-        let bar = self.top.rect().inset_xy(t.margin, 0);
-        cx.battery(Rect { w: self.search.rect().x - t.mm(1.0) - bar.x, ..bar });
+        let bar = self.top.rect();
+        cx.battery_indicator_right(self.search.rect().x - t.mm(1.0), bar.y, bar.h);
         // Read before the summaries: a change between the two only costs
         // another look on the next wake.
         let inputs = self.inputs();

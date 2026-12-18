@@ -77,7 +77,7 @@ impl TopBar {
         let title = Rect::new(x, self.rect.y, self.rect.right() - t.margin - x - battery_w, self.rect.h);
         cx.line(&self.title, style, title, HAlign::Left);
         if self.show_battery {
-            cx.battery(self.rect.inset_xy(t.margin, 0));
+            cx.battery_indicator_right(self.rect.right() - t.margin, self.rect.y, self.rect.h);
         }
         if self.border {
             cx.hline(self.rect.bottom(), self.rect.x, self.rect.right(), t.border, INK);
