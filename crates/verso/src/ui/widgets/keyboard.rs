@@ -22,6 +22,7 @@ use crate::ui::widgets::button::shrink_to_fit;
 pub enum KeyboardLayout {
     En,
     De,
+    Es,
     Da,
     No,
     Sv,
@@ -33,8 +34,8 @@ pub enum KeyboardLayout {
 
 impl KeyboardLayout {
     /// Every layout, in the order the Globe key cycles them.
-    pub const ALL: [KeyboardLayout; 9] =
-        [Self::En, Self::De, Self::Da, Self::No, Self::Sv, Self::Ru, Self::Uk, Self::Ar, Self::He];
+    pub const ALL: [KeyboardLayout; 10] =
+        [Self::En, Self::De, Self::Es, Self::Da, Self::No, Self::Sv, Self::Ru, Self::Uk, Self::Ar, Self::He];
 
     /// The layout for interface language `code` (a tag like `ru` or
     /// `nb-NO`), None when Verso has none or it is English's.
@@ -42,6 +43,7 @@ impl KeyboardLayout {
         let base = code.split(['-', '_']).next().unwrap_or(code).to_ascii_lowercase();
         Some(match base.as_str() {
             "de" => Self::De,
+            "es" => Self::Es,
             "da" => Self::Da,
             "nb" | "nn" | "no" => Self::No,
             // The Swedish keys are the Finnish ones.
@@ -57,6 +59,7 @@ impl KeyboardLayout {
         match self {
             Self::En => "English",
             Self::De => "Deutsch",
+            Self::Es => "Español",
             Self::Da => "Dansk",
             Self::No => "Norsk",
             Self::Sv => "Svenska / Suomi",
@@ -77,6 +80,9 @@ impl KeyboardLayout {
             Self::Ar => (24, "ضصثقفغعهخحجد", "شسيبلاتنمكطذ", 0, "ئءؤرىةوزظ", 3),
             Self::He => (24, "קראטוןםפ", "שדגכעיחלךף", 2, "זסבהנמצתץ", 3),
             Self::De => (22, "qwertzuiopü", "asdfghjklöä", 0, "yxcvbnmß", 3),
+            // No dead keys here, so each accented letter has its own key, in
+            // alphabetical order down the right side.
+            Self::Es => (24, "qwertyuiopáé", "asdfghjklñíó", 0, "zxcvbnmúü", 3),
             Self::Da => (22, "qwertyuiopå", "asdfghjklæø", 0, "zxcvbnm", 4),
             Self::No => (22, "qwertyuiopå", "asdfghjkløæ", 0, "zxcvbnm", 4),
             Self::Sv => (22, "qwertyuiopå", "asdfghjklöä", 0, "zxcvbnm", 4),
@@ -785,6 +791,7 @@ mod tests {
         let alphabet = |layout| match layout {
             KeyboardLayout::En => latin(),
             KeyboardLayout::De => latin() + "äöüß",
+            KeyboardLayout::Es => latin() + "ñáéíóúü",
             KeyboardLayout::Da | KeyboardLayout::No => latin() + "æøå",
             KeyboardLayout::Sv => latin() + "åäö",
             KeyboardLayout::Ru => ('а'..='я').chain(['ё']).collect(),
