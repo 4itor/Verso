@@ -86,6 +86,7 @@ pub struct VersoCreTypography {
     pub hyphenate: c_int,
     pub book_styles: c_int,
     pub book_margins: c_int,
+    pub text_to_footer: c_int,
 }
 
 #[repr(C)]
@@ -846,6 +847,7 @@ mod tests {
                     hyphenate: 0,
                     book_styles,
                     book_margins,
+                    text_to_footer: 0,
                 };
                 assert_eq!(verso_cre_typography(doc, &typo), 0);
                 assert_eq!(verso_cre_page_count(doc), 1);
@@ -971,6 +973,7 @@ mod tests {
                     hyphenate: 0,
                     book_styles: 1,
                     book_margins: 1,
+                    text_to_footer: 0,
                 };
                 assert_eq!(verso_cre_typography(doc, &typo), 0);
                 let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -1035,6 +1038,7 @@ mod tests {
                 hyphenate: 1,
                 book_styles: 1,
                 book_margins: 1,
+                text_to_footer: 0,
             };
             assert_eq!(verso_cre_typography(doc, &typo), 0);
             let rc = verso_cre_load_html(
@@ -1140,6 +1144,7 @@ mod tests {
             hyphenate: 0,
             book_styles: 1,
             book_margins: 0,
+            text_to_footer: 0,
         }
     }
 
@@ -1299,6 +1304,56 @@ mod tests {
             let n = verso_cre_pagemap_count(doc);
             (0..n).map(|i| verso_cre_pagemap_entry(doc, i, VERSO_CRE_PAGEMAP_PAGE, std::ptr::null_mut(), 0)).collect()
         }
+    }
+
+    /// A page takes a line when only its blank half-leading doesn't fit, and
+    /// a forced break after such a line adds no empty page.
+    #[test]
+    fn text_to_footer_hangs_only_the_blank_part_of_the_last_line() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let face = CString::new("Literata").unwrap();
+        let name = CString::new("a.html").unwrap();
+        let dir = CString::new(std::env::temp_dir().to_str().unwrap()).unwrap();
+        // Screens for two chapters of eight one-line paragraphs (a picture
+        // line can't hang), at a bottom margin of `bottom`.
+        let pages = |line: &str, bottom: c_int, on: c_int| unsafe {
+            let chapter = format!("<div>{}</div>", format!("<p>{line}</p>").repeat(8));
+            let html = format!(
+                "<html><head><style>p {{ margin: 0; text-indent: 0 }} div + div {{ page-break-before: always }}\
+                 </style></head><body>{chapter}{chapter}</body></html>"
+            );
+            let doc = verso_cre_new(600, 800, 300);
+            let typo = VersoCreTypography {
+                px: 40,
+                line_spacing: 150,
+                bottom,
+                text_to_footer: on,
+                ..two_typo(face.as_ptr(), 0)
+            };
+            assert_eq!(verso_cre_typography(doc, &typo), 0);
+            let (data, len) = (html.as_ptr().cast(), html.len() as c_int);
+            assert_eq!(verso_cre_load_html(doc, data, len, dir.as_ptr(), name.as_ptr(), std::ptr::null()), 0);
+            verso_cre_render(doc);
+            let n = verso_cre_page_count(doc);
+            verso_cre_free(doc);
+            n
+        };
+        // The largest bottom margin at which each chapter still fits a page.
+        let fits = |line: &str, on: c_int| {
+            let (mut yes, mut no) = (40, 500);
+            while no - yes > 1 {
+                let b = (yes + no) / 2;
+                if pages(line, b, on) == 2 { yes = b } else { no = b }
+            }
+            yes
+        };
+        let hang = fits("Hpxg", 1) - fits("Hpxg", 0);
+        // Half of what 150% spacing adds to Literata's own line height (about
+        // 1.5 em), give or take rounding.
+        assert!((12..=17).contains(&hang), "hung {hang} px");
+        let boxed = "<span style=\"display: inline-block\">Hpxg</span>";
+        assert_eq!(fits(boxed, 1), fits(boxed, 0), "only plain text hangs");
     }
 
     /// One paragraph per internal page (page breaks), so the internal count

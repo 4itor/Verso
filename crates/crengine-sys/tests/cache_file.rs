@@ -83,6 +83,7 @@ fn relayouts_keep_the_cache_file_valid() {
                     hyphenate: 0,
                     book_styles: 1,
                     book_margins: 1,
+                    text_to_footer: 0,
                 };
                 assert_eq!(verso_cre_typography(doc, &typo), 0);
             }
@@ -131,6 +132,7 @@ fn relayouts_keep_the_cache_file_valid() {
                 hyphenate: 0,
                 book_styles: 1,
                 book_margins: 0,
+                text_to_footer: 0,
             };
             let pagemap = |doc: *mut VersoCreDoc| -> Vec<i32> {
                 let pc = verso_cre_pagemap_count(doc);

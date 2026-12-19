@@ -2592,6 +2592,7 @@ layout-margins-cap = MARGINS
 layout-margins-mm-cap = MARGINS (MM)
 layout-reset = Reset
 layout-two-pages = Two pages in landscape
+layout-text-to-footer = Extend text to the footer
 layout-tap-slot-hint = Tap a slot to change what it shows
 reader-opening-book = Opening book
 reader-laying-out = Laying out…

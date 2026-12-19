@@ -826,6 +826,12 @@ books reopen instantly.
     margin is the same in portrait and landscape, so in landscape a wider side
     margin gives shorter lines. PDFs and comics ignore text margins,
     leaving space only for enabled bars and the progress line.
+  - **Extend text to the footer** (off by default, below the margins) removes
+    the part of the bottom margin between the text and the progress line or
+    bottom bar. Some pages then fit one more line, which helps most with large
+    text. Whether a line fits depends on your font, size and line spacing. The
+    switch does nothing when both the bottom bar and a bottom progress line
+    are off.
   - **Two pages in landscape** (off by default, beside the margins) lays out
     reflowable books as two pages side by side, like an open book. It works
     only when the screen is wide, so in portrait you still see one page.

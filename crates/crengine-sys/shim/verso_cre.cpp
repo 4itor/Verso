@@ -10,6 +10,7 @@
 #include <string.h>
 #include <vector>
 #include <algorithm>
+#include <climits>
 #include <chrono>
 #include <cmath>
 
@@ -1423,10 +1424,16 @@ static void page_geometry(VersoCreDoc *doc, ldomXRange range, ldomXRange &visibl
     if (range.getStart().compare(range.getEnd()) >= 0) return;
     LVArray<lvRect> rects;
     range.getSegmentRects(rects);
+    // A last line hanging into the bottom margin (text_to_footer) is marked
+    // only down to the margin, not over the footer.
+    int floor = v->getDocument()->getDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER)
+        ? v->GetHeight() - v->getPageMargins().bottom : INT_MAX;
     for (int i = 0; i < rects.length(); ++i) {
         lvPoint a = rects[i].topLeft();
         lvPoint b = rects[i].bottomRight();
-        if (v->docToWindowPoint(a) && v->docToWindowPoint(b, true) && b.x > a.x && b.y > a.y) {
+        if (!v->docToWindowPoint(a) || !v->docToWindowPoint(b, true)) continue;
+        b.y = std::min(b.y, floor);
+        if (b.x > a.x && b.y > a.y) {
             doc->selection_rects.push_back({a.x, a.y, b.x, b.y});
             if (segments) doc->selection_segments.push_back(rects[i]);
         }
@@ -2454,6 +2461,7 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
     props->setInt(PROP_EMBEDDED_FONTS, t->publisher);
     props->setInt(PROP_EMBEDDED_STYLES, t->book_styles);
     props->setInt(PROP_VERSO_TEXT_ALIGN, t->alignment);
+    props->setInt(PROP_VERSO_TEXT_TO_FOOTER, t->text_to_footer);
     props->setInt(PROP_FONT_BASE_WEIGHT, t->weight);
     props->setInt(PROP_TEXTLANG_HYPHENATION_ENABLED, t->hyphenate);
     props->setInt(PROP_FORMAT_SPACE_WIDTH_SCALE_PERCENT, t->word_spacing);
@@ -2469,6 +2477,7 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
             v->doCommand(DCMD_SET_INTERNAL_STYLES, t->book_styles);
         v->getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, t->alignment == 1);
         v->getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, t->alignment == 2);
+        v->getDocument()->setDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER, t->text_to_footer != 0);
     }
     // Global, like the base weight: glyphs are cached per gamma, layout isn't.
     fontMan->SetGammaIndex(t->gamma_index);

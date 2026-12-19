@@ -1253,27 +1253,98 @@ const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
     (
         "crengine/include/lvtinydom.h",
         "#define DOC_FLAG_NONLINEAR_PAGEBREAK   16",
-        "#define DOC_FLAG_NONLINEAR_PAGEBREAK   16\n#define DOC_FLAG_VERSO_ALIGN_LEFT      32\n#define DOC_FLAG_VERSO_ALIGN_JUSTIFY   64",
+        "#define DOC_FLAG_NONLINEAR_PAGEBREAK   16\n#define DOC_FLAG_VERSO_ALIGN_LEFT      32\n#define DOC_FLAG_VERSO_ALIGN_JUSTIFY   64\n#define DOC_FLAG_VERSO_TEXT_TO_FOOTER 128",
     ),
     (
         "crengine/include/lvdocviewprops.h",
         "#define PROP_NONLINEAR_PAGEBREAK     \"crengine.doc.nonlinear.pagebreak.force\"",
-        "#define PROP_NONLINEAR_PAGEBREAK     \"crengine.doc.nonlinear.pagebreak.force\"\n#define PROP_VERSO_TEXT_ALIGN        \"verso.doc.text.align\"",
+        "#define PROP_NONLINEAR_PAGEBREAK     \"crengine.doc.nonlinear.pagebreak.force\"\n#define PROP_VERSO_TEXT_ALIGN        \"verso.doc.text.align\"\n#define PROP_VERSO_TEXT_TO_FOOTER    \"verso.doc.text.to.footer\"",
     ),
     (
         "crengine/src/lvdocview.cpp",
         "    m_doc->setDocFlag(DOC_FLAG_NONLINEAR_PAGEBREAK, m_props->getBoolDef(\n            PROP_NONLINEAR_PAGEBREAK, false));",
-        "    m_doc->setDocFlag(DOC_FLAG_NONLINEAR_PAGEBREAK, m_props->getBoolDef(\n            PROP_NONLINEAR_PAGEBREAK, false));\n    {\n        int versoAlign = m_props->getIntDef(PROP_VERSO_TEXT_ALIGN, 0);\n        m_doc->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, versoAlign == 1);\n        m_doc->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, versoAlign == 2);\n    }",
+        "    m_doc->setDocFlag(DOC_FLAG_NONLINEAR_PAGEBREAK, m_props->getBoolDef(\n            PROP_NONLINEAR_PAGEBREAK, false));\n    {\n        int versoAlign = m_props->getIntDef(PROP_VERSO_TEXT_ALIGN, 0);\n        m_doc->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, versoAlign == 1);\n        m_doc->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, versoAlign == 2);\n        m_doc->setDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER, m_props->getBoolDef(PROP_VERSO_TEXT_TO_FOOTER, false));\n    }",
     ),
     (
         "crengine/src/lvdocview.cpp",
         "        } else if (name == PROP_FOOTNOTES) {\n            bool value = props->getBoolDef(PROP_FOOTNOTES, true);\n            if (m_doc) // not when noDefaultDocument=true\n                getDocument()->setDocFlag(DOC_FLAG_ENABLE_FOOTNOTES, value);\n            REQUEST_RENDER(\"propsApply footnotes\")",
-        "        } else if (name == PROP_FOOTNOTES) {\n            bool value = props->getBoolDef(PROP_FOOTNOTES, true);\n            if (m_doc) // not when noDefaultDocument=true\n                getDocument()->setDocFlag(DOC_FLAG_ENABLE_FOOTNOTES, value);\n            REQUEST_RENDER(\"propsApply footnotes\")\n        } else if (name == PROP_VERSO_TEXT_ALIGN) {\n            int value = props->getIntDef(PROP_VERSO_TEXT_ALIGN, 0);\n            if (m_doc) {\n                getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, value == 1);\n                getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, value == 2);\n            }\n            REQUEST_RENDER(\"propsApply verso text align\")",
+        "        } else if (name == PROP_FOOTNOTES) {\n            bool value = props->getBoolDef(PROP_FOOTNOTES, true);\n            if (m_doc) // not when noDefaultDocument=true\n                getDocument()->setDocFlag(DOC_FLAG_ENABLE_FOOTNOTES, value);\n            REQUEST_RENDER(\"propsApply footnotes\")\n        } else if (name == PROP_VERSO_TEXT_ALIGN) {\n            int value = props->getIntDef(PROP_VERSO_TEXT_ALIGN, 0);\n            if (m_doc) {\n                getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, value == 1);\n                getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, value == 2);\n            }\n            REQUEST_RENDER(\"propsApply verso text align\")\n        } else if (name == PROP_VERSO_TEXT_TO_FOOTER) {\n            bool value = props->getBoolDef(PROP_VERSO_TEXT_TO_FOOTER, false);\n            if (m_doc)\n                getDocument()->setDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER, value);\n            REQUEST_RENDER(\"propsApply verso text to footer\")",
     ),
     (
         "crengine/src/lvrend.cpp",
         "    UPDATE_STYLE_FIELD( text_align, css_ta_inherit );\n    UPDATE_STYLE_FIELD( text_align_last, css_ta_inherit );",
         "    UPDATE_STYLE_FIELD( text_align, css_ta_inherit );\n    UPDATE_STYLE_FIELD( text_align_last, css_ta_inherit );\n    if ( doc->getDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT) ) {\n        if ( pstyle->text_align == css_ta_justify )\n            pstyle->text_align = css_ta_start;\n        if ( pstyle->text_align_last == css_ta_justify )\n            pstyle->text_align_last = css_ta_auto;\n    }",
+    ),
+    // "Extend text to the footer" (GitHub #122): a page takes one more line of
+    // text when only the blank half of its line spacing, below the font's
+    // descent, doesn't fit. That blank part then hangs into the bottom margin,
+    // over nothing that is drawn. Lines with pictures, inline boxes, floats or
+    // footnote links, and pages with footnotes, keep needing their whole box.
+    (
+        "crengine/include/lvpagesplitter.h",
+        "    LVFootNoteList * getLinks() { return links; }",
+        "    LVFootNoteList * getLinks() { return links; }\n    /// Verso: blank pixels at the bottom of a text line that may hang below the page.\n    int verso_blank_below = 0;",
+    ),
+    (
+        "crengine/include/lvpagesplitter.h",
+        "    void AddLine( int starty, int endy, int flags );",
+        "    void AddLine( int starty, int endy, int flags );\n    /// Verso: sets verso_blank_below of the last added line.\n    void versoSetBlankBelow( int blank ) {\n        if ( !lines.empty() )\n            lines.last()->verso_blank_below = blank;\n    }",
+    ),
+    (
+        "crengine/src/lvpagesplitter.cpp",
+        "    int cur_page_footnotes_h;\n    int cur_page_nb_lines;",
+        "    int cur_page_footnotes_h;\n    int verso_hang; // how far the page's last line hangs below page_height\n    int cur_page_nb_lines;",
+    ),
+    (
+        "crengine/src/lvpagesplitter.cpp",
+        "        cur_page_footnotes_h = 0;\n        cur_page_nb_lines = 0;",
+        "        cur_page_footnotes_h = 0;\n        verso_hang = 0;\n        cur_page_nb_lines = 0;",
+    ),
+    (
+        "crengine/src/lvpagesplitter.cpp",
+        "        return cur_page_top + (page_height - cur_page_footnotes_h);",
+        "        return cur_page_top + (page_height - cur_page_footnotes_h) + verso_hang;",
+    ),
+    (
+        "crengine/src/lvpagesplitter.cpp",
+        "        if ( lines_max_bottom > getCurPageMaxBottom() ) {\n            // Does not fit on this page",
+        r#"        // Verso: let the blank bottom of a last text line hang below the page.
+        // What follows it (an empty line, say) then still fits if it doesn't
+        // reach any lower.
+        if ( lines_max_bottom > getCurPageMaxBottom() && cur_page_footnotes_h == 0 && delayed_footnotes.empty() ) {
+            int ink_bottom = cur_page_bottom;
+            for ( int i=start; i <= end; i++ ) {
+                int blank = lines[i]->getLinksCount() > 0 ? 0 : lines[i]->verso_blank_below;
+                if ( ink_bottom < lines[i]->getEnd() - blank )
+                    ink_bottom = lines[i]->getEnd() - blank;
+            }
+            if ( ink_bottom <= getCurPageMaxBottom() )
+                verso_hang += lines_max_bottom - getCurPageMaxBottom();
+        }
+        if ( lines_max_bottom > getCurPageMaxBottom() ) {
+            // Does not fit on this page"#,
+    ),
+    (
+        "crengine/src/lvrend.cpp",
+        "                    flow->addContentLine(line->height, line_flags, line->baseline);\n",
+        r#"                    flow->addContentLine(line->height, line_flags, line->baseline);
+                    if ( enode->getDocument()->getDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER) && txform->GetFloatCount() == 0 ) {
+                        // Verso: what is left under the lowest font descent.
+                        int text_bottom = line->word_count > 0 ? line->baseline : line->height;
+                        for ( int w=0; w<line->word_count; w++ ) {
+                            const formatted_word_t * word = &line->words[w];
+                            if ( word->flags & LTEXT_WORD_IS_PAD )
+                                continue;
+                            const src_text_fragment_t * src = txform->GetSrcInfo( word->src_text_index );
+                            LVFont * font = src && !(word->flags & (LTEXT_WORD_IS_IMAGE|LTEXT_WORD_IS_INLINE_BOX)) ? (LVFont*)src->t.font : NULL;
+                            int bottom = font ? line->baseline + word->y + font->getHeight() - font->getBaseline() : line->height;
+                            if ( text_bottom < bottom )
+                                text_bottom = bottom;
+                        }
+                        if ( text_bottom < line->height )
+                            flow->getPageContext()->versoSetBlankBelow( line->height - text_bottom );
+                    }
+"#,
     ),
     // Dark mode: preserve hue and flip luma (255 - Y) for non-grayscale
     // colors so dark publisher blacks (#231f20) flip to light and colors keep

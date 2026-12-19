@@ -41,6 +41,9 @@ typedef struct VersoCreTypography {
     int book_styles;
     /* The margins and padding the book's CSS puts on body. */
     int book_margins;
+    /* A page's last text line may hang the blank bottom of its line spacing
+     * into the bottom margin, when that fits one more line. */
+    int text_to_footer;
 } VersoCreTypography;
 
 typedef struct VersoCrePageInfo {

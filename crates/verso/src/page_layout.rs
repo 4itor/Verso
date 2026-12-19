@@ -26,6 +26,9 @@ pub struct PageLayout {
     pub chapter_marks: bool,
     /// Two pages side by side in landscape (see `effective_two_pages`).
     pub two_pages: bool,
+    /// Text runs down to the bottom bar or progress line (see
+    /// `text_reaches_footer`).
+    pub text_to_footer: bool,
     pub margins: Margins,
     /// Set once older settings are migrated: the line no longer needs its
     /// bar. Before, a line on a bar that was off was hidden, so on load a
@@ -46,6 +49,7 @@ impl Default for PageLayout {
             progress: ProgressLine::Bottom,
             chapter_marks: true,
             two_pages: false,
+            text_to_footer: false,
             margins: Margins::default(),
             standalone_line: true,
         }
@@ -234,6 +238,18 @@ impl PageLayout {
         side.max(font_px * 80 / 100)
     }
 
+    /// Whether there is anything at the bottom for the text to reach.
+    pub fn has_footer(&self) -> bool {
+        self.bottom.on || self.progress == ProgressLine::Bottom
+    }
+
+    /// Whether the half of the bottom margin above the footer is left out, and
+    /// the last line's blank line spacing doesn't count against it fitting.
+    /// Without a footer the margin is the screen edge's and stays.
+    pub fn text_reaches_footer(&self) -> bool {
+        self.text_to_footer && self.has_footer()
+    }
+
     /// True when going from `other` to this layout moves the text: margins,
     /// bar toggles, the progress line's side, its chapter marks and a change
     /// in the effective two-page decision on this screen do; slot contents
@@ -241,6 +257,7 @@ impl PageLayout {
     /// a huge font, right-to-left) moves nothing.
     pub fn moves_text(&self, other: &PageLayout, width: i32, height: i32, font_px: i32, rtl: bool) -> bool {
         self.margins != other.margins
+            || self.text_reaches_footer() != other.text_reaches_footer()
             || self.moves_fixed(other)
             || self.effective_two_pages(width, height, font_px, rtl)
                 != other.effective_two_pages(width, height, font_px, rtl)
@@ -272,7 +289,12 @@ impl PageLayout {
     /// split evenly around its bar.
     pub fn geometry(&self, width: i32, height: i32, dpi: f32) -> PageGeometry {
         let side = (self.margins.sides as f32 * dpi / 25.4).round() as i32;
-        self.build_geometry(width, height, dpi, side, self.margins.top, self.margins.bottom)
+        let mut g = self.build_geometry(width, height, dpi, side, self.margins.top, self.margins.bottom);
+        if self.text_reaches_footer() {
+            let line = g.progress_line.filter(|_| self.progress == ProgressLine::Bottom);
+            g.bottom = line.or(g.bottom_bar).map_or(g.bottom, |r| height - r.y);
+        }
+        g
     }
 
     /// Geometry for fixed-page formats (PDFs and comics): ignores the
@@ -347,6 +369,14 @@ mod tests {
         let line = Rect::new(mm(4.0), 1696 - mm(5.2), column, mm(5.2) - mm(4.0));
         assert_eq!(g.progress_line, Some(line), "the line sits between the text and its bar");
         assert_eq!(g.bottom, mm(6.2));
+        // Text to the footer leaves out only the half of the margin above it.
+        let reach = PageLayout { text_to_footer: true, ..layout.clone() };
+        let to_footer = PageGeometry { bottom: mm(5.2), ..g };
+        assert_eq!(reach.geometry(1272, 1696, 300.0), to_footer);
+        let no_line = PageLayout { progress: ProgressLine::Off, ..reach.clone() };
+        assert_eq!(no_line.geometry(1272, 1696, 300.0).bottom, mm(4.0), "up to the bar");
+        let no_footer = PageLayout { bottom: Bar::default(), progress: ProgressLine::Top, ..reach };
+        assert_eq!(no_footer.geometry(1272, 1696, 300.0).bottom, mm(2.0), "no footer keeps the margin");
         // Without chapter marks the strip is just the line.
         layout.chapter_marks = false;
         let g = layout.geometry(1272, 1696, 300.0);
@@ -429,6 +459,8 @@ mod tests {
             !off.moves_text(&PageLayout { chapter_marks: false, ..off.clone() }, 600, 800, 40, false),
             "marks without a line"
         );
+        let reach = PageLayout { text_to_footer: true, ..base.clone() };
+        assert!(reach.moves_text(&base, 600, 800, 40, false) && !reach.moves_fixed(&base));
         let mut bar = base.clone();
         bar.top.on = true;
         assert!(bar.moves_text(&base, 600, 800, 40, false));
