@@ -41,11 +41,13 @@ impl Footnote {
     /// `marker` is where the tapped link is on the page. A bottom sheet as
     /// tall as the note needs, up to 3/5 of the screen; in landscape a side
     /// panel away from the marker. The note's text is in `font`, or Literata
-    /// for `None`.
+    /// for `None`, at `size_pt` points (`Typography::companion_pt`).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         note: &Note,
         target: Position,
         font: Option<FontFace>,
+        size_pt: i32,
         t: &Theme,
         screen: Rect,
         marker: Rect,
@@ -59,6 +61,9 @@ impl Footnote {
         } else {
             Sheet::open(title, screen.h * 3 / 5, screen, t)
         };
+        // Differs only in the text's styles, so `draw` can lay out with the
+        // plain theme.
+        let t = &t.with_dictionary_size(size_pt);
         let go = Button::new(l10n.t("footnote-go-to"), ButtonKind::Secondary);
         let mut view =
             StyledSheet::new(sheet, screen, &note.html, &l10n.t("footnote-empty"), "note", Family::Note, t, l10n)
@@ -104,8 +109,16 @@ impl Footnote {
 #[cfg(test)]
 pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui::fit::Parts> {
     let note = Note { label: "12".into(), html: "<p>A long note that runs on. </p>".repeat(80) };
-    let f =
-        Footnote::new(&note, Position::default(), None, t, screen, Rect::new(screen.w / 4, screen.h / 3, 20, 20), l10n);
+    let f = Footnote::new(
+        &note,
+        Position::default(),
+        None,
+        14,
+        t,
+        screen,
+        Rect::new(screen.w / 4, screen.h / 3, 20, 20),
+        l10n,
+    );
     let v = &f.view;
     let line = t.body.line_height().ceil() as i32;
     vec![
@@ -128,7 +141,7 @@ mod tests {
             html: "<div><div><b></b></div><div> Second note, with <i>italic</i> words.</div><div></div></div>".into(),
         };
         let l10n = L10n::default();
-        let f = Footnote::new(&note, Position("p".into()), None, &t, screen, Rect::new(100, 100, 20, 20), l10n);
+        let f = Footnote::new(&note, Position("p".into()), None, 12, &t, screen, Rect::new(100, 100, 20, 20), l10n);
         let texts: Vec<_> = f
             .view
             .text
@@ -144,10 +157,12 @@ mod tests {
                 .any(|s| &p.text[s.bytes.clone()] == "italic" && s.style.contains(crate::gfx::SpanStyle::ITALIC))
         );
         assert_eq!(f.view.sheet.title, "Note 2");
+        assert_eq!(p.base.size, t.pt(12.0), "at the size asked for");
         let empty = Footnote::new(
             &Note { label: "*".into(), html: "<div></div>".into() },
             Position("p".into()),
             None,
+            9,
             &t,
             screen,
             Rect::default(),
@@ -166,7 +181,7 @@ mod tests {
         let l10n = L10n::default();
         let note = Note { label: "1".into(), html: "<div>One line.</div>".into() };
         let screen = Rect::new(0, 0, 1272, 1696);
-        let mut f = Footnote::new(&note, Position("p".into()), None, &t, screen, Rect::default(), l10n);
+        let mut f = Footnote::new(&note, Position("p".into()), None, 9, &t, screen, Rect::default(), l10n);
         let full = f.view.sheet.rect();
         let mut hints = vec![];
         f.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut hints));
@@ -177,7 +192,7 @@ mod tests {
         );
         assert!(f.go_rect().bottom() <= screen.bottom() && f.view.text.body().bottom() <= f.go_rect().y);
         let long = Note { label: "1".into(), html: "<p>A long note sentence goes on.</p>".repeat(300) };
-        let mut f = Footnote::new(&long, Position("p".into()), None, &t, screen, Rect::default(), l10n);
+        let mut f = Footnote::new(&long, Position("p".into()), None, 9, &t, screen, Rect::default(), l10n);
         f.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut hints));
         assert_eq!(f.view.sheet.rect(), full, "a long note keeps the tall sheet");
         assert!(f.view.text.pager.pages > 1);
@@ -191,7 +206,7 @@ mod tests {
         );
         assert_eq!(f.view.text.pager.page, 1);
         let wide = Rect::new(0, 0, 1696, 1272);
-        let f = Footnote::new(&note, Position("p".into()), None, &t, wide, Rect::new(100, 100, 20, 20), l10n);
+        let f = Footnote::new(&note, Position("p".into()), None, 9, &t, wide, Rect::new(100, 100, 20, 20), l10n);
         assert_eq!(f.view.sheet.rect().right(), wide.right(), "away from a marker on the left");
     }
 

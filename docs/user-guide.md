@@ -660,7 +660,8 @@ a remote may disconnect for a moment when Wi-Fi turns off.
   on the bottom edge marks where to tap).
 - **Footnotes and links:** tapping a footnote marker opens the note in a
   **Note** sheet, with pages if it's long. The note's text is in your reading
-  font. With **Publisher font** it is in Literata. **Go to note** shows the full
+  font. With **Publisher font** it is in Literata. It is a little smaller than
+  the book's text, from 9 to 14 pt. **Go to note** shows the full
   passage in the book. Other links inside the book jump straight to their target, and
   the back pill brings you back.
 - **Image viewer:** long-press a diagram, illustration or inline SVG to open it
