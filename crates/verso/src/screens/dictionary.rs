@@ -5,9 +5,9 @@
 //! asking, the chain of words and choosing, `input.rs` touches and keys, and
 //! `draw.rs` drawing. `tabs.rs` holds the online tabs (`wikipedia.rs` and
 //! `translate.rs`), `pickers.rs` what they choose with, `picker.rs` the
-//! dictionary picker, `passage_bar.rs` the bar beside a passage and
-//! `style_picker.rs` the highlight style picker both open on a long-press on
-//! Highlight.
+//! dictionary picker, `size_row.rs` the text size controls, `passage_bar.rs`
+//! the bar beside a passage and `style_picker.rs` the highlight style picker
+//! both open on a long-press on Highlight.
 mod content;
 mod draw;
 mod input;
@@ -16,6 +16,7 @@ mod passage_bar;
 mod picker;
 mod pickers;
 mod placing;
+mod size_row;
 mod style_picker;
 mod tabs;
 mod translate;
@@ -24,6 +25,7 @@ mod wikipedia;
 pub use content::LookupEvent;
 pub(crate) use content::styled_blocks;
 pub use passage_bar::{SelectionAction, SelectionActions};
+pub use size_row::{SizeRow, TextSize};
 pub use style_picker::style_icon;
 pub use tabs::{Languages, Tab, Tabs};
 
@@ -107,6 +109,9 @@ pub struct Lookup {
     /// The page to show once the content is laid out, after Back or another
     /// tab.
     restore_page: Option<usize>,
+    /// Text to show instead (a `StyledPagination::page_start`), when the same
+    /// content is laid out at another size.
+    restore_at: Option<(usize, usize)>,
     /// The worker's session (which `open` reads) is this lookup's query.
     /// Not after Back restored a cached reply: switching dictionaries then
     /// asks again.
@@ -117,6 +122,8 @@ pub struct Lookup {
     /// The tappable query in the header row, which opens query editing.
     heading: Rect,
     heading_press: Press,
+    /// Aa, which opens `size_row`.
+    text_button: IconButton,
     expand: IconButton,
     close: IconButton,
     previous: Button,
@@ -154,6 +161,13 @@ pub struct Lookup {
     actions: [Button; 4],
     /// In the action strip's place after a long-press on Highlight.
     style_picker: Option<StylePicker>,
+    /// The size of definitions, articles and translations.
+    text_size: TextSize,
+    /// In the action strip's place after a tap on Aa.
+    size_row: Option<SizeRow>,
+    /// Where the page started before the first of several size steps, so
+    /// stepping back and forth doesn't drift.
+    size_anchor: Option<(usize, usize)>,
     returning: bool,
     catalog: Vec<Dictionary>,
     sources: Vec<Source>,
@@ -259,11 +273,13 @@ impl Lookup {
             list: None,
             history: Vec::new(),
             restore_page: None,
+            restore_at: None,
             session_live: true,
             word_press: None,
             back: IconButton::new(Icon::ArrowLeft),
             heading: Rect::default(),
             heading_press: Press::default(),
+            text_button: IconButton::new(Icon::TextSize),
             expand: IconButton::new(Icon::Expand),
             close: IconButton::new(Icon::Close),
             previous: Button::new("‹", ButtonKind::Secondary),
@@ -293,6 +309,9 @@ impl Lookup {
                 action("lookup-action-extend"),
             ],
             style_picker: None,
+            text_size: TextSize { fixed: None, automatic: 9 },
+            size_row: None,
+            size_anchor: None,
             returning: false,
             catalog: Vec::new(),
             sources: Vec::new(),
@@ -339,6 +358,11 @@ impl Lookup {
     pub fn expanded(mut self, t: &Theme) -> Self {
         self.expanded = true;
         self.place(t);
+        self
+    }
+    /// Opens with its text at `size`.
+    pub fn with_text_size(mut self, size: TextSize) -> Self {
+        self.text_size = size;
         self
     }
     /// Types in `layouts` (`Settings::keyboard_layouts`), not English alone.
@@ -423,6 +447,15 @@ impl Lookup {
     #[cfg(test)]
     pub(crate) fn expand_point(&self) -> crate::geom::Point {
         self.expand.rect().center()
+    }
+    #[cfg(test)]
+    pub(crate) fn text_size(&self) -> TextSize {
+        self.text_size
+    }
+    /// The middles of Aa, and of −, + and Automatic while they show.
+    #[cfg(test)]
+    pub(crate) fn size_points(&self) -> (Point, Option<[Point; 3]>) {
+        (self.text_button.rect().center(), self.size_row.as_ref().map(|r| r.targets().map(|r| r.center())))
     }
     /// The middle of an action strip button (Highlight, Note, Search, Extend).
     #[cfg(test)]

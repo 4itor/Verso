@@ -43,6 +43,10 @@ pub(in crate::screens) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Ve
                     buttons.extend([l.hit_count, l.edition.rect()]);
                 }
             }
+            // Hidden while Translate asks for a language.
+            if !typing && tab != Tab::Translate {
+                buttons.push(l.text_button.rect());
+            }
             let body = if typing { l.body_full } else { l.body };
             let mut parts = Parts::new("Lookup", l.sheet.rect(), buttons).body(l.heading, l.heading.h);
             parts = parts.body(body, 3 * line).dense(t.mm(7.0));
@@ -51,6 +55,10 @@ pub(in crate::screens) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Ve
             }
             samples.push(parts);
             if tab == Tab::Dictionary && !typing {
+                l.size_row = Some(SizeRow::new(l.text_size, t, l10n));
+                l.place(t);
+                let buttons = l.size_row.as_ref().unwrap().targets();
+                samples.push(Parts::new("Lookup text size", l.sheet.rect(), buttons).dense(t.mm(7.0)));
                 // A Russian miss: the field, and Download beside Manage.
                 let mut l = Lookup::in_context(
                     "читала",

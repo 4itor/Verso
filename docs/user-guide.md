@@ -1050,6 +1050,12 @@ with `⤢`. The small card stays at the bottom of the screen (on the right in
 landscape). To have it open away from the word you looked up instead, turn off
 **Dictionaries → Lookup card → Always at the bottom**.
 
+To change the size of the card's text, tap `Aa` in its header, then `−` or
+`+`. Verso uses the size you choose, from 7 to 32 pt, for every book. It applies
+to definitions, Wikipedia articles and translations. **Automatic**, the default,
+makes the text a little smaller than the book's, from 9 to 14 pt. The same
+setting is in **Dictionaries → Lookup card**.
+
 ### Wikipedia and Translate
 
 These tabs send the word or passage to Wikipedia or Google only when you open

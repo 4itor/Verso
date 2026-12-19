@@ -305,6 +305,10 @@ impl Reader {
                         }
                         return Action::None;
                     }
+                    if let LookupEvent::TextSize(pt) = event {
+                        self.save_lookup_size(pt, cx);
+                        return Action::None;
+                    }
                     if let LookupEvent::Resized(expanded) = event {
                         if let Err(error) =
                             self.store.update_settings(|settings| settings.dictionary_expanded = expanded)

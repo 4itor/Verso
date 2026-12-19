@@ -254,6 +254,12 @@ impl Dictionaries {
             // Explains the switch right below it.
             self.note =
                 Rect::new(self.list_rect.x, self.list_rect.y + t.row2 + t.mm(3.0), self.list_rect.w, t.mm(15.0));
+            let below = |above: Rect, gap: f32, h: i32| Rect { y: above.bottom() + t.mm(gap), h, ..above };
+            self.size_caption = below(self.note, 2.0, t.mm(6.0));
+            let row = below(self.size_caption, 1.5, t.button_h);
+            self.size_row.place(row, t);
+            self.size_row.set(state::card_text_size(&self.store));
+            self.size_hint = below(row, 2.0, t.mm(10.0));
         }
         self.pager.set(self.list.page, self.list.paging().pages());
         self.list.page = self.pager.page;

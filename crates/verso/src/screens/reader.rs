@@ -43,7 +43,9 @@ use crate::reader::speed::{ReadingSpeed, Sampler, Turn};
 use crate::reader::{self, PageCache, Refresh, TextMap, Zone};
 use crate::screens::books::ConfirmDelete;
 use crate::screens::contents::{Contents, ContentsEvent};
-use crate::screens::dictionary::{Languages, Lookup, LookupEvent, SelectionAction, SelectionActions, Tab, Tabs};
+use crate::screens::dictionary::{
+    Languages, Lookup, LookupEvent, SelectionAction, SelectionActions, Tab, Tabs, TextSize,
+};
 use crate::screens::downloads::ModuleSheet;
 use crate::screens::footnote::{Footnote, FootnoteEvent};
 use crate::screens::page_view::{PageViewEvent, PageViewSheet};

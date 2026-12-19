@@ -163,6 +163,8 @@ pub enum LookupEvent {
     Target(&'static str),
     /// Another translation service was chosen, for every book.
     Provider(Provider),
+    /// Another text size was chosen, for every book; None is Automatic.
+    TextSize(Option<i32>),
     /// ⤢ expanded (true) or collapsed the card; the next lookup opens so.
     Resized(bool),
     /// Download under a Russian miss: install the word-forms pack.

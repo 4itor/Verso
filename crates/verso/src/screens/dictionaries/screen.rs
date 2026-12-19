@@ -71,7 +71,12 @@ impl Screen for Dictionaries {
             "dicts-note-sets"
         };
         cx.paragraph(&cx.l10n.t(note_key), cx.theme.small.gray(INK2), self.note, HAlign::Left);
-        if !card {
+        if card {
+            cx.line(&cx.l10n.t("dicts-card-text-size"), cx.theme.body, self.size_caption, HAlign::Left);
+            self.size_row.draw(cx);
+            let hint = cx.theme.small.gray(INK2);
+            cx.paragraph(&cx.l10n.t("dicts-card-text-size-hint"), hint, self.size_hint, HAlign::Left);
+        } else {
             self.rescan.enabled = !self.pending;
             self.rescan.draw(cx);
             self.folders.draw(cx);
@@ -122,6 +127,15 @@ impl Screen for Dictionaries {
         }
         cx.redraw();
         true
+    }
+    fn deadline(&self) -> Option<std::time::Instant> {
+        self.size_row.deadline()
+    }
+    fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        if let Some(size) = self.size_row.on_tick(cx.now) {
+            self.save_card_text_size(size, cx);
+        }
+        Action::None
     }
     fn busy(&self) -> bool {
         self.pending
@@ -211,6 +225,7 @@ impl Dictionaries {
         bool,
         (usize, usize, bool, bool, bool),
         (usize, Option<usize>, bool),
+        (Option<Step>, bool),
     ) {
         (
             self.install.as_ref().map(|s| s.visual_state()),
@@ -230,6 +245,7 @@ impl Dictionaries {
             self.rescan.is_pressed(),
             self.pager.visual_state(),
             self.list.visual_state(),
+            self.size_row.visual_state(),
         )
     }
 
@@ -325,6 +341,12 @@ impl Dictionaries {
         if !self.pending && !matches!(self.view, View::Card) && self.rescan.on_gesture(&g) {
             self.catalog(true);
             self.layout(cx.theme);
+        }
+        if matches!(self.view, View::Card)
+            && let Some(size) = self.size_row.on_gesture(&g)
+        {
+            self.save_card_text_size(size, cx);
+            return Action::None;
         }
         let page = self.pager.page;
         self.pager.on_gesture(&g);

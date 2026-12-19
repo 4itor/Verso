@@ -319,6 +319,7 @@ impl Screen for Reader {
             Overlay::Text(s) => s.deadline(),
             Overlay::PageView(s) => s.deadline(),
             Overlay::Layout(view) => view.deadline(),
+            Overlay::Lookup(lookup) => lookup.deadline(),
             _ => None,
         };
         let opening_dots =
@@ -360,6 +361,11 @@ impl Screen for Reader {
         {
             self.pdf_changed(view);
             cx.redraw();
+        }
+        if let Overlay::Lookup(lookup) = &mut self.overlay
+            && let Some(LookupEvent::TextSize(pt)) = lookup.on_tick(cx)
+        {
+            self.save_lookup_size(pt, cx);
         }
         if let Overlay::Layout(view) = &mut self.overlay
             && view.on_tick(cx.now)
@@ -414,6 +420,7 @@ impl Screen for Reader {
         if self.store.settings_saves() != self.settings_seen {
             let saved = self.store.settings();
             self.sync_settings(&saved);
+            self.sync_lookup_size(&saved, cx);
             cx.redraw();
         }
         // A pull *Sync now* asked for while Settings was on top.
@@ -430,6 +437,7 @@ impl Screen for Reader {
             if self.is_rtl() != before_rtl || self.effective_hide_notes() != before_hide {
                 cx.redraw();
             }
+            self.sync_lookup_size(&saved, cx);
         }
         if let Overlay::Lookup(lookup) = &mut self.overlay {
             lookup.receive(cx);

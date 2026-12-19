@@ -325,6 +325,12 @@ impl Typography {
         self.word_spacing = Self::WORD_SPACING.clamp(self.word_spacing);
         self.paragraph_spacing = Self::PARAGRAPH_SPACING.clamp(self.paragraph_spacing);
     }
+    /// The automatic size, in whole points, of text read beside the book:
+    /// nine tenths of the book's, so the default 10 pt gives the interface's
+    /// 9 pt, and at most 14 pt, so a small card still holds a few lines.
+    pub fn companion_pt(&self) -> i32 {
+        ((self.clamped_size() * 0.9).round() as i32).clamp(9, 14)
+    }
     /// The engine's font size in pixels.
     pub fn font_px(&self, dpi: f32) -> i32 {
         (self.clamped_size() * dpi / 72.0).round() as i32

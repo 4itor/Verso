@@ -128,6 +128,15 @@ impl Dictionaries {
         }
         choices
     }
+    pub(super) fn save_card_text_size(&mut self, size: TextSize, cx: &mut EventCx) {
+        if let Err(e) = self.store.update_settings(|settings| settings.dictionary_size_pt = size.fixed) {
+            log::error!("saving the lookup text size: {e:#}");
+            cx.toast(cx.l10n.t("dicts-save-setting-error"), None);
+            // Back to what is saved.
+            self.layout(cx.theme);
+        }
+        cx.redraw();
+    }
     pub(super) fn row(&mut self, index: usize, cx: &mut EventCx) -> Action {
         match self.view.clone() {
             View::Sets => match self.sets_rows().get(index) {

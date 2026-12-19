@@ -53,6 +53,25 @@ impl Reader {
             deepl_api_key: settings.deepl_api_key.clone(),
         }
     }
+    /// The lookup card's text size, for `settings` as saved.
+    pub(super) fn lookup_text_size(&self, settings: &Settings) -> TextSize {
+        TextSize { fixed: settings.dictionary_size_pt, automatic: self.settings.typography.companion_pt() }
+    }
+    /// Applies a size saved in Dictionaries, opened over the card.
+    pub(super) fn sync_lookup_size(&mut self, saved: &Settings, cx: &mut EventCx) {
+        let size = self.lookup_text_size(saved);
+        if let Overlay::Lookup(lookup) = &mut self.overlay
+            && lookup.set_text_size(size)
+        {
+            cx.redraw();
+        }
+    }
+    pub(super) fn save_lookup_size(&self, pt: Option<i32>, cx: &mut EventCx) {
+        if let Err(error) = self.store.update_settings(|settings| settings.dictionary_size_pt = pt) {
+            log::error!("saving the lookup text size: {error:#}");
+            cx.toast(cx.l10n.t("reader-save-lookup-text-size-error"), None);
+        }
+    }
     pub(in crate::screens) fn lookup(&mut self, query: &str, tab: Tab, cx: &mut EventCx) {
         self.dictionary_prepare_at = None;
         let service = self.dictionary_service().clone();
@@ -69,7 +88,8 @@ impl Reader {
         let mut lookup =
             Lookup::in_context(query, context, service, cx.theme, self.screen, word, selection, tabs, cx.l10n)
                 .with_keyboard_layouts(&settings.keyboard_layouts, cx.theme)
-                .with_forms_offer(offer, cx.theme);
+                .with_forms_offer(offer, cx.theme)
+                .with_text_size(self.lookup_text_size(&settings));
         if settings.dictionary_expanded {
             lookup = lookup.expanded(cx.theme);
         }
