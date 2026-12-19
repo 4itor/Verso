@@ -1,0 +1,13 @@
+Verso 0.6.5 is a small update with a Spanish keyboard layout and fixes for
+the What's new pages and the battery indicator in Settings.
+
+## New
+- Español is now a keyboard layout, with ñ right of l and á é í ó ú ü on keys
+  down the right side. Turn it on in Settings > Display > Interface > Keyboard
+  layouts. Choosing Spanish as the interface language now adds it too.
+
+## Fixed
+- The What's new pages shown after an update now turn with the page buttons.
+  Before, they could only be turned by swiping or with the arrows on the page.
+- Settings pages now show the battery icon beside the percentage, filled to its
+  level or with a bolt while charging, like Home and the Top Drawer.
