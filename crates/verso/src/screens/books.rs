@@ -102,6 +102,11 @@ const PRELAYOUT_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 const WARM_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Below this charge, unless charging, nothing is laid out in the background.
 const PRELAYOUT_MIN_BATTERY: u8 = 20;
+/// How long a "Counting…" sheet stays before the count replaces it, even when
+/// the count takes a few milliseconds. The sheet is drawn over the cleanup of
+/// the menu row or button just pressed; a third refresh of that area while
+/// those two run can leave the sheet's grayed-out Delete button on the panel.
+const COUNT_SETTLE: std::time::Duration = std::time::Duration::from_millis(750);
 /// Sort menu rows: tighter than the 9 mm touch target for a compact list; the
 /// rows touch, so every tap still lands on one.
 const SORT_ROW_MM: f32 = 6.0;
@@ -444,6 +449,8 @@ pub struct Books {
     /// Sequence for recursive counts and deletes, and the requests awaiting replies.
     delete_seq: u64,
     pending_deletes: VecDeque<u64>,
+    /// Until when a count's reply waits in the queue (`COUNT_SETTLE`).
+    count_held_until: Option<std::time::Instant>,
     /// Book ids whose reading state changed or was deleted since the last warm
     /// request, so off-thread reads never overwrite newer writes.
     warm_touched: HashSet<String>,
@@ -668,6 +675,7 @@ impl Books {
             stats_reset_book: String::new(),
             delete_seq: 0,
             pending_deletes: VecDeque::new(),
+            count_held_until: None,
             warm_touched: HashSet::new(),
             opened_touched: false,
         };
