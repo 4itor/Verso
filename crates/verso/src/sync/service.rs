@@ -21,7 +21,11 @@
 //!   timestamp is at or after the PUT's answer also reads back: our
 //!   position there means sent, anything else is `NotKept`. A Readest record
 //!   holding another position than the one last sent counts as new whatever
-//!   its time ([`State::pushed_for`]).
+//!   its time ([`State::pushed_for`]), unless it is at or just behind that
+//!   one or the one being sent ([`READEST_ECHO`]): Readest saves the top of
+//!   its own page when a book opens there, so that is our position back.
+//! - A refused page is dropped from `pending`, and the reader sends it again
+//!   once its offer is dealt with ([`Service::stopped`]).
 //! - Pending positions go out with the open book first, then newest first.
 //!   A `PUT` the server rejects with 404 or 422 (a book BookOrbit doesn't
 //!   have), or 400 under Readest, drops only that book; the rest still go,
@@ -100,6 +104,7 @@ use super::{
     Config, Details, Key, Local, Login, Preset, ReadestLogin, Remote, Seen, Server, SyncError, WifiRule, fresh,
     may_push,
 };
+use crate::document::Position;
 use crate::lock::MutexExt;
 use crate::platform::wifi::{self, Hold, Keeper, Link};
 use crate::platform::{Battery, Waker};
@@ -118,6 +123,9 @@ const BACKOFF: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(5 *
 /// The longest `Retry-After` honoured: the header is the server's to set,
 /// and a huge value would overflow `Instant` (an abort) or stop sync.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How far behind our own position, in code points of the same chapter, a
+/// Readest record still counts as that position: about one large page there.
+const READEST_ECHO: u32 = 4000;
 /// How long sleep's send may take, all requests together.
 pub const SLEEP_SEND: Duration = Duration::from_secs(3);
 /// Replies waiting to be taken; older ones are dropped (a pull for a book
@@ -351,6 +359,9 @@ struct Shared {
     /// The open's page on screen, with that open's generation, for *Sync
     /// now*.
     page: Option<(u64, Local)>,
+    /// Books whose last send a newer record stopped, until the next one is
+    /// queued.
+    stopped: HashSet<String>,
     /// Verso is quitting: sending highlights stops for the jobs behind it.
     quitting: bool,
     /// How many times the device went to sleep: each ends *Sync now*'s
@@ -572,6 +583,12 @@ impl Service {
     /// that reached the screen.
     pub fn set_page(&self, generation: u64, page: Local) {
         lock(&self.shared).page = Some((generation, page));
+    }
+
+    /// A newer record stopped the last send of book `id`, so the server
+    /// doesn't have that page.
+    pub fn stopped(&self, id: &str) -> bool {
+        lock(&self.shared).stopped.contains(id)
     }
 
     /// The book the reader has open, for [`Job::SyncNow`].
@@ -1394,6 +1411,7 @@ impl Worker {
         }
         self.state.pending.insert(book.id.clone(), local);
         self.state.details.insert(book.id.clone(), book.details.clone());
+        lock(&self.shared).stopped.remove(&book.id);
         self.save();
         true
     }
@@ -1582,7 +1600,7 @@ impl Worker {
         let fingerprint = config.login().fingerprint();
         let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &fingerprint));
         self.answered = true;
-        let pushed = self.state.pushed_for(id, remote.as_ref());
+        let pushed = self.pushed(id, remote.as_ref(), Some(&local.position));
         let pre_timestamp = remote.as_ref().map(|r| r.timestamp);
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
@@ -1641,6 +1659,7 @@ impl Worker {
                                 // is ours only up to this timestamp.
                                 let at = kept.filter(|_| readest).map_or(timestamp, |r| timestamp.max(r.timestamp));
                                 self.state.pushed.insert(id.to_owned(), at);
+                                self.state.last_sent.insert(id.to_owned(), local.position.clone());
                                 if readest {
                                     self.state.sent.insert(id.to_owned(), local.position.clone());
                                 }
@@ -1659,7 +1678,33 @@ impl Worker {
         };
         self.state.pending.remove(id);
         self.state.details.remove(id);
+        if matches!(outcome, SendOutcome::Refused) {
+            lock(&self.shared).stopped.insert(id.to_owned());
+        }
         Ok(outcome)
+    }
+
+    /// The timestamp up to which `remote` counts as ours or older:
+    /// [`State::pushed_for`], or the record's own when it is Readest's copy
+    /// of the position we sent last, or of `sending` ([`READEST_ECHO`]).
+    fn pushed(&self, id: &str, remote: Option<&Remote>, sending: Option<&Position>) -> u64 {
+        let pushed = self.state.pushed_for(id, remote);
+        let Some(remote) = remote.filter(|r| r.device_id == "readest" && r.timestamp > pushed) else { return pushed };
+        let Some(theirs) = &remote.position else { return pushed };
+        // `sent`: from a state saved before `last_sent` was.
+        let last = self.state.last_sent.get(id).or_else(|| self.state.sent.get(id));
+        let path = self.state.cached_path(id);
+        let echo = last.into_iter().chain(sending).any(|ours| {
+            ours == theirs
+                || path
+                    .and_then(|path| crate::library::epub::offsets::behind(path, &theirs.0, &ours.0))
+                    .is_some_and(|behind| behind <= READEST_ECHO)
+        });
+        if !echo {
+            return pushed;
+        }
+        log::info!("sync: book {id}: Readest's position is our own, saved again");
+        remote.timestamp
     }
 
     /// Asks the server for the book's record and replies with it; false,
@@ -1686,7 +1731,7 @@ impl Worker {
             self.state.refused.remove(&book.id);
             self.save();
         }
-        let pushed = self.state.pushed_for(&book.id, remote.as_ref());
+        let pushed = self.pushed(&book.id, remote.as_ref(), None);
         let ours = self.state.device_id.clone();
         self.reply(Reply::Pulled { generation, id: book.id.clone(), remote, pushed, ours });
         Ok(true)
@@ -1705,7 +1750,7 @@ impl Worker {
             self.save();
             return;
         }
-        let pushed = self.state.pushed_for(&book.id, Some(&remote));
+        let pushed = self.pushed(&book.id, Some(&remote), None);
         let ours = self.state.device_id.clone();
         let stored = (self.hooks.seen)(&book.id);
         if !(fresh(&remote, &ours, book.seen.as_ref(), pushed) && fresh(&remote, &ours, stored.as_ref(), pushed)) {

@@ -43,6 +43,11 @@ pub struct State {
     /// Cleared with the login, not parked: without it, `pushed` decides.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub sent: BTreeMap<String, Position>,
+    /// The position last sent to any server, by book id. Unlike `sent` it
+    /// stays when the login changes: it only tells Readest's copy of our own
+    /// position (`service`), which another server may have passed on.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_sent: BTreeMap<String, Position>,
     /// Positions not sent yet, by book id: the newest only.
     pub pending: BTreeMap<String, Local>,
     /// The [`Details`] of books in `pending`, by book id, as they were when
@@ -214,6 +219,7 @@ impl State {
             Some(cached) if cached.key != key || cached.matching != matching => {
                 self.pushed.remove(id);
                 self.sent.remove(id);
+                self.last_sent.remove(id);
                 self.refused.remove(id);
                 for parked in &mut self.parked_pushed {
                     parked.pushed.remove(id);

@@ -285,6 +285,19 @@ pub fn offsets(path: &Path, requests: &[(&str, &str)]) -> Vec<Option<(u32, u32)>
     result
 }
 
+/// How many code points `from` is before `to`, two XPointers in the same
+/// chapter of the EPUB at `path`: 0 at the same place, None when it is after
+/// it, in another chapter, or either can't be resolved.
+pub fn behind(path: &Path, from: &str, to: &str) -> Option<u32> {
+    if doc_fragment(from)?.0 != doc_fragment(to)?.0 {
+        return None;
+    }
+    match offsets(path, &[(from, ""), (to, "")])[..] {
+        [Some((from, _)), Some((to, _))] => to.checked_sub(from),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +345,12 @@ mod tests {
         for (name, start, text, want) in cases {
             assert_eq!(offsets(&path, &[(start, text)]), vec![want], "{name}");
         }
+        let (early, late) =
+            ("/body/DocFragment[1]/body/div/p[2]/text()[1].0", "/body/DocFragment[1]/body/p[2]/text()[1].0");
+        assert_eq!(behind(&path, early, late), Some(22));
+        assert_eq!(behind(&path, late, late), Some(0));
+        assert_eq!(behind(&path, late, early), None, "ahead");
+        assert_eq!(behind(&path, early, "/body/DocFragment[2]/body/p[1]/text().0"), None, "another chapter");
         std::fs::remove_file(path)?;
         Ok(())
     }

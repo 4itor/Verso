@@ -1699,6 +1699,47 @@ fn a_position_readest_kept_after_an_accepted_push_is_offered_and_stops_the_next_
     assert!(t.state().refused.contains_key("a"));
 }
 
+/// Readest saves the top of its own page when a book opens there. At or just
+/// behind what we sent last, to any server, or are sending, that is our own
+/// position: it neither stops a send nor is offered. Any other still is.
+#[test]
+fn readests_copy_of_our_position_does_not_stop_a_send() {
+    let at = |p: u32| format!("/body/DocFragment[1]/body/p[{p}]/text().0");
+    for (name, last, device, theirs, sending, sent) in [
+        ("just behind the last send", Some(20), "readest", 18, 60, true),
+        ("at the last send", Some(20), "readest", 20, 60, true),
+        ("just behind this one", None, "readest", 58, 60, true),
+        ("far behind", Some(20), "readest", 2, 60, false),
+        ("ahead", Some(20), "readest", 22, 60, false),
+        ("another device", Some(20), "PHONE", 18, 60, false),
+    ] {
+        let t = setup(Some(Direction::Automatic));
+        let opf = r#"<package><manifest><item id="c" href="c.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+        let chapter = format!("<html><body>{}</body></html>", format!("<p>{}</p>", "x".repeat(1000)).repeat(70));
+        crate::library::epub::tests::fixture(&t.book.path, opf, &[("OPS/c.xhtml", chapter.as_bytes())]).unwrap();
+        // The last send went to another server.
+        if let Some(last) = last {
+            t.push(&at(last));
+        }
+        if device == "readest" {
+            t.use_readest();
+        }
+        t.record(device, 5000);
+        lock(&t.fake.records).get_mut("a.epub").unwrap().position = Some(Position(at(theirs)));
+        *lock(&t.fake.clock) = 6000;
+        if last.is_some() {
+            t.pull(Trigger::Open);
+            let replies = t.service.take_replies();
+            let [Reply::Pulled { remote: Some(remote), pushed, .. }] = &replies[..] else { panic!("one pull reply") };
+            assert_eq!(crate::sync::fresh(remote, "KINDLE", None, *pushed), !sent, "{name}: offered");
+        }
+        t.push(&at(sending));
+        let put = format!("PUT a.epub {}", at(sending));
+        assert_eq!(t.fake.requests().contains(&put), sent, "{name}: sent");
+        assert_eq!(t.service.stopped("a"), !sent, "{name}: stopped");
+    }
+}
+
 /// Switching logins and back keeps Readest's `pushed`, so our own older
 /// record isn't offered and a pending push isn't refused.
 #[test]

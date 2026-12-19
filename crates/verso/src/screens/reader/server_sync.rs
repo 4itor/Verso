@@ -3,7 +3,8 @@
 //! reading in the bars is fresh; the service decides from its settings
 //! whether it checks the server, sends what is pending (a wake's) or answers
 //! from the record that stopped one of our sends. Close and sleep queue the page
-//! when it moved since the open or the last send, and while reading one is
+//! when it moved since the open or the last send (or that send was refused
+//! and its offer has been dealt with: `page_unsent`), and while reading one is
 //! sent at most every `send_every` minutes (never at 0); a new interval
 //! restarts the timer. Each new page that reaches the screen, moved or not,
 //! is also handed to the service (`set_page`): *Sync now* from Settings or
@@ -37,6 +38,9 @@ pub(super) struct State {
     /// The position queued last, or the one the book opened at: an
     /// unchanged page isn't sent again.
     sent: Option<Position>,
+    /// An offer was dealt with since the last send: if a newer record
+    /// stopped that one, the page goes again though it hasn't moved.
+    dealt: bool,
     /// The page last handed to the service for *Sync now*.
     handed: Option<Position>,
     /// When the next push while reading may go.
@@ -123,7 +127,7 @@ impl Reader {
         }
         let every = Duration::from_secs(60 * u64::from(config.send_every));
         let next = *self.sync.next_push.get_or_insert(now + every);
-        if config.sends_automatically() && now >= next && self.sync.sent.as_ref() != Some(&page.position) {
+        if config.sends_automatically() && now >= next && self.page_unsent() {
             self.sync.next_push = Some(now + every);
             self.queue_sync(Trigger::Reading);
         }
@@ -146,10 +150,11 @@ impl Reader {
     /// takes it; the book reopens on it as already sent.
     pub(super) fn sync_quit(&mut self) {
         let (Some(book), Some(page)) = (&self.sync.book, &self.shown) else { return };
-        if self.sync.sent.as_ref() == Some(&page.position) {
+        if !self.page_unsent() {
             return;
         }
         self.sync.sent = Some(page.position.clone());
+        self.sync.dealt = false;
         self.store.sync().send(Job::Queue { book: book.clone(), local: local(page) });
     }
 
@@ -173,13 +178,21 @@ impl Reader {
     /// true when a push was sent.
     pub(super) fn queue_sync(&mut self, trigger: Trigger) -> bool {
         let (Some(book), Some(page)) = (&self.sync.book, &self.shown) else { return false };
-        if self.sync.sent.as_ref() == Some(&page.position) {
+        if !self.page_unsent() {
             return false;
         }
         let job = Job::Push { book: book.clone(), local: local(page), trigger, battery: self.bars.battery };
         self.sync.sent = Some(page.position.clone());
+        self.sync.dealt = false;
         self.store.sync().send(job);
         true
+    }
+
+    /// The page shown is still to send: it moved since the open or the last
+    /// send, or the reader stayed on it over the record that stopped that one.
+    fn page_unsent(&self) -> bool {
+        let (Some(book), Some(page)) = (&self.sync.book, &self.shown) else { return false };
+        self.sync.sent.as_ref() != Some(&page.position) || self.sync.dealt && self.store.sync().stopped(&book.id)
     }
 
     /// The Kindle woke: a pull goes with the next page shown.
@@ -231,6 +244,7 @@ impl Reader {
     /// `books/<id>.json`.
     pub(super) fn record_sync_seen(&mut self, remote: &Remote) {
         let seen = Seen::of(remote);
+        self.sync.dealt = true;
         if let Some(book) = &mut self.sync.book {
             book.seen = Some(seen.clone());
             self.store.sync().set_open(book.clone(), self.bars.opened);

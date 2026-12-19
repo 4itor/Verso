@@ -1401,7 +1401,8 @@ Things to know:
   on.
 - Readest saves the start of its own page, which often holds more text than the
   Kindle's. Verso therefore doesn't offer a place in Readest that is only up to
-  three pages behind yours.
+  three pages behind yours. A place just behind the one Verso sent last counts
+  as yours too, so it doesn't stop Verso from sending your position.
 - With **Send highlights** on, your highlights appear in Readest in yellow.
   Verso doesn't send their notes and colours, because Readest doesn't keep them.
   Removing a highlight in Verso removes it in Readest too, but a change to one
