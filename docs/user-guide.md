@@ -803,7 +803,10 @@ books reopen instantly.
 - **Layout:** open it with **Layout** in the Reader Menu, or from **Settings →
   Reading → Page layout**. It's a full-screen editor. While reading, you can
   also hold the bottom bar to open it. When the bottom bar is off, holding the
-  progress line at the bottom works too.
+  progress line at the bottom works too. To change the bars and progress line
+  for all PDFs and comics, open **Layout** while reading either format. Verso saves those
+  choices separately from reflowable books such as EPUBs. For a full-screen view, turn off
+  both bars and set **Progress line** to **Off**.
   - **Top bar** (off by default) and **Bottom bar** (on by default, showing the
     chapter title, page / total and percent) each have three slots: left,
     centre and right. Tap any slot to choose what goes there (such as chapter
