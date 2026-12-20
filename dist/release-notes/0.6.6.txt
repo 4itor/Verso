@@ -1,0 +1,18 @@
+Verso 0.6.6 adds more control over page layout and text size, and fixes
+Readest sync.
+
+## New
+- Book line spacing, a new switch on the Format tab of the Text sheet, is on
+  by default. Turn it off to ignore the line spacing that books set.
+- Extend text to the footer, a new switch in Page layout, can fit one more
+  line on a page. It also fills gaps left where a book keeps a paragraph's
+  first or last line from standing alone.
+- Dictionary text now follows the book's text size. Tap Aa on the lookup
+  card to change it.
+- Footnotes now follow the book's text size.
+
+## Fixed
+- Progress sync with Readest no longer stops sending your position after a
+  book is opened in Readest.
+- The Delete button should no longer stay partly blank when deleting a
+  folder.
