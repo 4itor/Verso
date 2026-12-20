@@ -35,6 +35,7 @@ pub(in crate::screens) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Ve
         text.alignment.rect(),
         text.paragraphs.rect(),
         text.book_margins.cell,
+        text.book_line_spacing.cell,
     ];
     for (tab, n) in &text.numbers {
         if *tab == TAB_TEXT {
@@ -226,7 +227,7 @@ fn tab_switching_by_tap_and_swipe_isolates_touches() {
 }
 
 #[test]
-fn all_eleven_controls_edit_typography_and_hold_repeats() {
+fn all_controls_edit_typography_and_hold_repeats() {
     let t = Theme::for_dpi(300);
     let screen = Rect::new(0, 0, 1272, 1696);
     let mut typography = Typography::default();
@@ -301,10 +302,13 @@ fn all_eleven_controls_edit_typography_and_hold_repeats() {
     assert!(matches!(tap(&mut sheet, &mut typography, spacing_more), Some(TextEvent::Changed)));
     assert_eq!(typography.paragraph_spacing, 70);
 
-    // 11. Book margins toggle.
+    // 11-12. Book margins and Book line spacing toggles.
     let p = sheet.toggle_rect("Book margins").center();
     assert!(matches!(tap(&mut sheet, &mut typography, p), Some(TextEvent::Changed)));
-    assert!(!typography.book_margins);
+    assert_eq!((typography.book_margins, typography.book_line_spacing), (false, true));
+    let p = sheet.toggle_rect("Book line spacing").center();
+    assert!(matches!(tap(&mut sheet, &mut typography, p), Some(TextEvent::Changed)));
+    assert_eq!((typography.book_margins, typography.book_line_spacing), (false, false));
 
     // Close button emits Close.
     let close = sheet.close_rect().center();

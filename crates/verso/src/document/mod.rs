@@ -187,7 +187,8 @@ pub struct Typography {
     pub weight: i32,
     /// Steps of glyph gamma from none (0); higher is darker. Only redraws.
     pub contrast: i32,
-    /// Line height, percent of the font's.
+    /// Line height, percent of the font's or of the book's own (see
+    /// `book_line_spacing`).
     pub line_spacing: i32,
     /// Width of spaces, percent of the font's.
     pub word_spacing: i32,
@@ -206,6 +207,9 @@ pub struct Typography {
     pub book_styles: bool,
     /// The book's own page margins (on `body`); off leaves only Verso's.
     pub book_margins: bool,
+    /// The book's own line heights, which `line_spacing` then scales; off
+    /// scales only the font's, so every book is spaced alike.
+    pub book_line_spacing: bool,
     /// The old Narrow/Normal/Wide preset, read once to migrate settings into
     /// `PageLayout` and never written again.
     #[serde(rename = "margins", skip_serializing)]
@@ -236,6 +240,7 @@ impl Default for Typography {
             hyphenate: true,
             book_styles: true,
             book_margins: true,
+            book_line_spacing: true,
             legacy_margins: None,
             legacy_spacing: None,
             legacy_justify: None,

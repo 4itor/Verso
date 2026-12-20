@@ -86,6 +86,7 @@ pub struct VersoCreTypography {
     pub hyphenate: c_int,
     pub book_styles: c_int,
     pub book_margins: c_int,
+    pub book_line_spacing: c_int,
     pub text_to_footer: c_int,
 }
 
@@ -847,6 +848,7 @@ mod tests {
                     hyphenate: 0,
                     book_styles,
                     book_margins,
+                    book_line_spacing: 1,
                     text_to_footer: 0,
                 };
                 assert_eq!(verso_cre_typography(doc, &typo), 0);
@@ -973,6 +975,7 @@ mod tests {
                     hyphenate: 0,
                     book_styles: 1,
                     book_margins: 1,
+                    book_line_spacing: 1,
                     text_to_footer: 0,
                 };
                 assert_eq!(verso_cre_typography(doc, &typo), 0);
@@ -990,6 +993,93 @@ mod tests {
                 assert_eq!(x[5], x[4], "right-aligned line ignores the indent (paragraphs={paragraphs})");
             }
             assert!(spaced_gaps.is_sorted() && spaced_gaps[0] < spaced_gaps[2], "gaps grow: {spaced_gaps:?}");
+            verso_cre_free(doc);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the book's line spacing off, a paragraph with its own line height
+    /// is spaced like one without. Each starts with a swatch to measure.
+    #[test]
+    fn book_line_spacing_off_ignores_the_books_line_heights() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+
+        let dir = std::env::temp_dir().join(format!("verso-cre-line-spacing-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let colors: [[u8; 3]; 4] = [[220, 40, 40], [40, 180, 40], [40, 80, 220], [200, 150, 20]];
+        for (i, rgb) in colors.iter().enumerate() {
+            std::fs::write(dir.join(format!("s{i}.png")), valid_rgb_png(8, 8, *rgb)).unwrap();
+        }
+        let html = concat!(
+            r#"<?xml version="1.0" encoding="utf-8"?>"#,
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><style>"#,
+            r#"html, body { margin: 0; padding: 0; background: #ffffff; } p { text-indent: 0; margin: 0; }"#,
+            r#".own { line-height: 2 !important; }"#,
+            r#"</style></head><body>"#,
+            r#"<p class="own"><img src="s0.png"/> one</p><p class="own"><img src="s1.png"/> two</p>"#,
+            r#"<p><img src="s2.png"/> three</p><p><img src="s3.png"/> four</p>"#,
+            r#"</body></html>"#,
+        );
+        let css =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/crengine/cr3gui/data/epub.css");
+        let ccss = CString::new(css.to_str().unwrap()).unwrap();
+        let cdir = CString::new(dir.to_str().unwrap()).unwrap();
+        let cname = CString::new("lines.xhtml").unwrap();
+        let clang = CString::new("en").unwrap();
+        let cface = CString::new("serif").unwrap();
+
+        unsafe {
+            let (w, h) = (300, 600);
+            let doc = verso_cre_new(w, h, 96);
+            assert!(!doc.is_null());
+            assert_eq!(verso_cre_set_stylesheet_file(doc, ccss.as_ptr()), 0);
+            assert_eq!(
+                verso_cre_load_html(
+                    doc,
+                    html.as_ptr().cast(),
+                    html.len() as c_int,
+                    cdir.as_ptr(),
+                    cname.as_ptr(),
+                    clang.as_ptr()
+                ),
+                0
+            );
+            // The height of a line with the book's line height, and without.
+            let line_heights = |book_line_spacing| {
+                let typo = VersoCreTypography {
+                    face: cface.as_ptr(),
+                    px: 20,
+                    line_spacing: 120,
+                    margin: 20,
+                    top: 10,
+                    bottom: 10,
+                    alignment: 0,
+                    publisher: 1,
+                    weight: 400,
+                    two_pages: 0,
+                    gamma_index: 15,
+                    word_spacing: 100,
+                    paragraphs: 0,
+                    paragraph_spacing: 60,
+                    hyphenate: 0,
+                    book_styles: 1,
+                    book_margins: 1,
+                    book_line_spacing,
+                    text_to_footer: 0,
+                };
+                assert_eq!(verso_cre_typography(doc, &typo), 0);
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                assert_eq!(verso_cre_draw_rgba(doc, rgba.as_mut_ptr(), w, h, w * 4, 0), 0);
+                let y = colors.map(|c| {
+                    let found = rgba.as_chunks::<4>().0.iter().position(|p| (0..3).all(|i| p[i].abs_diff(c[i]) <= 4));
+                    found.unwrap_or_else(|| panic!("missing swatch {c:?}")) as i32 / w
+                });
+                (y[1] - y[0], y[3] - y[2])
+            };
+            let (own, plain) = line_heights(1);
+            assert!(own > plain, "the book's line height applies: {own} {plain}");
+            assert_eq!(line_heights(0), (plain, plain), "every line follows the font");
             verso_cre_free(doc);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1038,6 +1128,7 @@ mod tests {
                 hyphenate: 1,
                 book_styles: 1,
                 book_margins: 1,
+                book_line_spacing: 1,
                 text_to_footer: 0,
             };
             assert_eq!(verso_cre_typography(doc, &typo), 0);
@@ -1144,6 +1235,7 @@ mod tests {
             hyphenate: 0,
             book_styles: 1,
             book_margins: 0,
+            book_line_spacing: 1,
             text_to_footer: 0,
         }
     }

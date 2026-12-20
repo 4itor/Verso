@@ -187,8 +187,10 @@ impl TextSheet {
             (ws_rect, align_rect, para_rect, ps_rect)
         };
         let margins_divider = Rect::new(m, paragraph_spacing_rect.bottom() + body_gap, cw, t.hairline);
-        let margins_cell = Rect::new(m, margins_divider.bottom() + div_gap, cw, toggle_h);
-        let book_margins = ToggleCell::new(l10n.t("text-sheet-book-margins"), typography.book_margins, margins_cell, t);
+        let tcols = Rect::new(m, margins_divider.bottom() + div_gap, cw, toggle_h).columns(2, col_gap2);
+        let book_margins = ToggleCell::new(l10n.t("text-sheet-book-margins"), typography.book_margins, tcols[0], t);
+        let book_line_spacing =
+            ToggleCell::new(l10n.t("text-sheet-book-line-spacing"), typography.book_line_spacing, tcols[1], t);
 
         let sign = |text: &str| SideLabel { text: text.into(), style: t.heading };
         let number = |tab: usize,
@@ -309,6 +311,7 @@ impl TextSheet {
             paragraphs,
             margins_divider,
             book_margins,
+            book_line_spacing,
         }
     }
 }

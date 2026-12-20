@@ -104,6 +104,7 @@ pub struct TextSheet {
     paragraphs: Segmented,
     margins_divider: Rect,
     book_margins: ToggleCell,
+    book_line_spacing: ToggleCell,
 }
 
 /// The font list's last row while font packs are offered: their faces and

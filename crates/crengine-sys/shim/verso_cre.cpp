@@ -2514,6 +2514,10 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
     }
     if (!t->book_margins)
         css << "\nbody { margin: 0 !important; padding: 0 !important; }";
+    // The interline scale multiplies the book's own line heights; without them
+    // it scales the font's.
+    if (!t->book_line_spacing)
+        css << "\n* { line-height: inherit !important; }";
     v->setStyleSheet(css, false);
 }
 // Drops what lists pages of the old layout. Text offsets stay: they count

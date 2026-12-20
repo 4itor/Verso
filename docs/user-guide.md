@@ -760,6 +760,12 @@ books reopen instantly.
     margins of their own on top of Verso's. Turn this off to remove them, so
     that only the margins you set in **Layout** apply. Margins the book puts on
     individual parts, such as quotations, stay.
+  - **Book line spacing** (on the Format tab, on by default): many books set a
+    line spacing of their own, and your **Line spacing** is applied on top of
+    it. The same percentage can then look different from book to book. Turn this
+    off to ignore the book's line spacing, so that your setting looks the same
+    in every book with the same font. In some books, a large first
+    letter at the start of a chapter may then sit too low.
 - **Page view**, for PDFs and comics: open it from the Reader Menu. Verso
   remembers it for each book.
   - **View:** *Page* fits the whole page on the screen. *Width* fills the

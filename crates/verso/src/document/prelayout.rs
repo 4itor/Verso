@@ -118,6 +118,9 @@ pub fn key(
     if p.text_reaches_footer() {
         text.push_str("|text-to-footer");
     }
+    if !t.book_line_spacing {
+        text.push_str("|no-book-line-spacing");
+    }
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.bytes() {
         hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
@@ -1049,6 +1052,7 @@ mod tests {
             Typography { hyphenate: false, ..t.clone() },
             Typography { book_styles: false, ..t.clone() },
             Typography { book_margins: false, ..t.clone() },
+            Typography { book_line_spacing: false, ..t.clone() },
         ] {
             assert_ne!(k, key(&layout, &changed, &p, 300, 7, "en"), "{changed:?}");
         }

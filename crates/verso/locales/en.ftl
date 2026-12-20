@@ -2556,6 +2556,8 @@ text-sheet-paragraph-spacing-cap = PARAGRAPH SPACING
 text-sheet-hyphenation = Hyphenation
 text-sheet-book-styles = Book styles
 text-sheet-book-margins = Book margins
+# A switch: whether the book's own line heights count.
+text-sheet-book-line-spacing = Book line spacing
 text-sheet-align-book = Book
 text-sheet-align-left = Left
 text-sheet-align-justify = Justify

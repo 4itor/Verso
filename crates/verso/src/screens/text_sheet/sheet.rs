@@ -18,6 +18,7 @@ impl TextSheet {
         self.hyphenate.toggle.on = typography.hyphenate;
         self.book_styles.toggle.on = typography.book_styles;
         self.book_margins.toggle.on = typography.book_margins;
+        self.book_line_spacing.toggle.on = typography.book_line_spacing;
         self.alignment.selected = Alignment::ALL.iter().position(|&a| a == typography.alignment).unwrap_or(0);
         let choice = (typography.paragraphs, typography.spaced_indent && typography.paragraphs == Paragraphs::Spaced);
         self.paragraphs.selected = PARAGRAPHS.iter().position(|&(_, p, indent)| (p, indent) == choice).unwrap_or(0);
@@ -35,6 +36,7 @@ impl TextSheet {
         self.hyphenate.press = Press::default();
         self.book_styles.press = Press::default();
         self.book_margins.press = Press::default();
+        self.book_line_spacing.press = Press::default();
         let cancel = Gesture::Cancel(Point::default());
         for (_, n) in &mut self.numbers {
             n.stepper.on_gesture(&cancel);
@@ -126,6 +128,9 @@ impl TextSheet {
             if let Some(on) = self.book_margins.on_gesture(g) {
                 t.book_margins = on;
             }
+            if let Some(on) = self.book_line_spacing.on_gesture(g) {
+                t.book_line_spacing = on;
+            }
         }
         (before != *t).then_some(TextEvent::Changed)
     }
@@ -197,6 +202,7 @@ impl TextSheet {
             self.paragraphs.draw(cx);
             cx.fill(self.margins_divider, LINE);
             self.book_margins.draw(cx);
+            self.book_line_spacing.draw(cx);
         }
     }
 
@@ -242,6 +248,7 @@ impl TextSheet {
             "Hyphenation" | "Переносы" => self.hyphenate.cell,
             "Book styles" | "Стили книги" => self.book_styles.cell,
             "Book margins" | "Поля книги" => self.book_margins.cell,
+            "Book line spacing" => self.book_line_spacing.cell,
             _ => panic!("unknown toggle {label:?}"),
         }
     }
