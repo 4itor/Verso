@@ -28,6 +28,7 @@ fn main() {
     let src = hunspell.join("src/hunspell");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let arm = env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "arm";
+    let libcxx = arm || env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
 
     println!("cargo:rerun-if-env-changed=VERSO_NATIVE_CACHE");
     println!("cargo:rerun-if-changed=shim");
@@ -40,7 +41,7 @@ fn main() {
     {
         println!("cargo:rustc-link-search=native={}", out.display());
         println!("cargo:rustc-link-lib=static=hunspell");
-        println!("cargo:rustc-link-lib={}", if arm { "c++" } else { "stdc++" });
+        println!("cargo:rustc-link-lib={}", if libcxx { "c++" } else { "stdc++" });
         return;
     }
 
@@ -69,8 +70,8 @@ fn main() {
     }
 
     // C++ runtime: Zig's libc++ (linked statically) on the Kindle, the system
-    // libstdc++ on the desktop, as in crengine-sys.
-    println!("cargo:rustc-link-lib={}", if arm { "c++" } else { "stdc++" });
+    // libc++ on macOS and libstdc++ on Linux.
+    println!("cargo:rustc-link-lib={}", if libcxx { "c++" } else { "stdc++" });
 }
 
 fn native_cache_entry(manifest: &Path, hunspell: &Path, arm: bool) -> Option<PathBuf> {
