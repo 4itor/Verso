@@ -235,7 +235,9 @@ impl Books {
         }
         self.library.pause(true);
         self.clear_thumbnails();
-        let settings = self.store.settings();
+        // The engine and the reader must start with the same bar geometry.
+        let mut settings = self.store.settings();
+        settings.page_layout = settings.layout_for(&path).clone();
         let font_hinting = settings.font_hinting;
         self.worker.set_dark(settings.dark_mode);
         let (mut layout, typography, page) = self.open_settings(&settings, t);

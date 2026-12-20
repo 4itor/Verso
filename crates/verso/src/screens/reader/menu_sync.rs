@@ -294,8 +294,12 @@ impl Reader {
         // Other screens or background writers may have saved while this reader was retained.
         self.store
             .update_settings(|settings| {
-                settings.typography = self.settings.typography.clone();
-                settings.page_layout = self.settings.page_layout.clone();
+                if self.pdf.is_some() {
+                    settings.fixed_layout = Some(self.settings.page_layout.clone());
+                } else {
+                    settings.typography = self.settings.typography.clone();
+                    settings.page_layout = self.settings.page_layout.clone();
+                }
             })
             .map_err(|e| {
                 log::error!("saving typography: {e:#}");
@@ -358,14 +362,15 @@ impl Reader {
         if !self.settings_save_pending {
             let mut needs_relayout = false;
             let mut contrast_only = false;
-            if saved.page_layout != self.settings.page_layout {
+            let page = self.book_path.as_deref().map_or(&saved.page_layout, |path| saved.layout_for(path));
+            if page != &self.settings.page_layout {
                 needs_relayout |= if self.pdf.is_some() {
-                    saved.page_layout.moves_fixed(&self.settings.page_layout)
+                    page.moves_fixed(&self.settings.page_layout)
                 } else {
                     // The decision at the saved font size: that is the
                     // layout about to be applied, tracking any size change
                     // saved with it (which relayouts below regardless).
-                    saved.page_layout.moves_text(
+                    page.moves_text(
                         &self.settings.page_layout,
                         self.screen.w,
                         self.screen.h,
@@ -373,7 +378,7 @@ impl Reader {
                         self.book_rtl(),
                     )
                 };
-                self.settings.page_layout = saved.page_layout.clone();
+                self.settings.page_layout = page.clone();
             }
             if saved.typography != self.settings.typography {
                 let rest = Typography { contrast: self.settings.typography.contrast, ..saved.typography.clone() };

@@ -60,7 +60,7 @@ fn open_layout(r: &mut Reader, theme: &Theme) {
     test_cx(theme, |cx| {
         r.menu(cx);
         let Overlay::Menu(menu) = &r.overlay else { unreachable!() };
-        let layout = menu.button_rects()[3].center();
+        let layout = menu.button_rects().last().unwrap().center();
         r.on_gesture(Gesture::Down(layout), cx);
         r.on_gesture(Gesture::Tap(layout), cx);
     });
@@ -92,6 +92,40 @@ fn layouts(commands: &std::sync::mpsc::Receiver<Command>) -> Vec<PageLayout> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn fixed_layout_bars_survive_book_edits_and_reopening() -> anyhow::Result<()> {
+    let (mut r, _commands) = test_reader("comic-bars");
+    let theme = Theme::for_dpi(150);
+    r.store.save_settings(&with_bars(true, true))?;
+    r.book_path = Some("first.cbz".into());
+    r.pdf = Some(PdfView::default());
+    r.layout = LayoutState::Idle { trying: false };
+    r.settings = r.store.settings();
+    open_layout(&mut r, &theme);
+    edit_layout(&mut r, |l| {
+        l.top.on = false;
+        l.bottom.on = false;
+        l.progress = crate::page_layout::ProgressLine::Off;
+        l.top.slots[0] = None;
+    });
+    leave_layout_screen(&mut r, &theme);
+    let bare = with_bars(false, false);
+    assert_eq!(r.settings.page_layout.bottom, bare.page_layout.bottom);
+    assert_eq!(r.store.settings().page_layout, with_bars(true, true).page_layout);
+    r.store.update_settings(|s| s.page_layout.top.on = false)?;
+    let saved = Store::at(settings_path(&r).parent().unwrap().to_owned()).settings();
+    r.sync_settings(&saved);
+    let comic = saved.layout_for(std::path::Path::new("next.cbt"));
+    assert_eq!(comic, &r.settings.page_layout);
+    assert!(!comic.top.on && !comic.bottom.on && comic.top.slots[0].is_none());
+    assert_eq!(comic.progress, crate::page_layout::ProgressLine::Off);
+    assert_eq!(saved.layout_for(std::path::Path::new("book.pdf")), comic);
+    for path in ["book.epub", "book.fb2"] {
+        assert_eq!(saved.layout_for(std::path::Path::new(path)), &PageLayout::default());
+    }
+    Ok(())
 }
 
 #[test]

@@ -15,6 +15,9 @@ pub struct Settings {
     pub typography: Typography,
     /// Margins and the reader's top and bottom bars.
     pub page_layout: PageLayout,
+    /// PDFs and comics use only the bars and progress strip. Older files shared them with books.
+    #[serde(alias = "comic_layout")]
+    pub fixed_layout: Option<PageLayout>,
     /// Which page numbering the reader uses outside the page bars. Missing in
     /// a saved file reads as `None`, which `normalize` migrates from the bars;
     /// read through `Settings::page_numbers()`.
@@ -287,6 +290,7 @@ impl Default for Settings {
         Self {
             typography: Typography::default(),
             page_layout: PageLayout::default(),
+            fixed_layout: None,
             page_numbers: Some(PageNumbers::Screen),
             page_chars: None,
             legacy_footer: None,
@@ -369,6 +373,15 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn layout_for(&self, path: &Path) -> &PageLayout {
+        use crate::library::format::BookFormat;
+        if matches!(BookFormat::from_path(path), Some(BookFormat::Pdf | BookFormat::Comic)) {
+            self.fixed_layout.as_ref().unwrap_or(&self.page_layout)
+        } else {
+            &self.page_layout
+        }
+    }
+
     /// Default generated-page size in characters, about a paperback page.
     pub const PAGE_CHARS_DEFAULT: u32 = 1_800;
     pub const PAGE_CHARS_MIN: u32 = 500;
@@ -407,6 +420,10 @@ impl Settings {
     pub fn normalize(&mut self) {
         self.page_layout.migrate(self.legacy_footer.take(), self.typography.legacy_margins.take());
         self.page_layout.normalize();
+        // Snapshot once, before the next edit to either layout.
+        let fixed = self.fixed_layout.get_or_insert_with(|| self.page_layout.clone());
+        fixed.migrate(None, None);
+        fixed.normalize();
         if self.page_numbers.is_none() {
             let shows = |item| self.page_layout.shows(item);
             self.page_numbers = Some(if shows(BarItem::BookPage) && !shows(BarItem::PageTotal) {
