@@ -19,6 +19,8 @@ pub const MAX_BOOKS: usize = if RECENT_CANDIDATES > SHELF { RECENT_CANDIDATES + 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading_info: Option<Box<crate::reader::bars::ReadingInfo>>,
     pub has_position: bool,
     pub progress: u32,
     pub last_opened: u64,
@@ -31,6 +33,7 @@ pub struct Status {
 impl From<&BookState> for Status {
     fn from(state: &BookState) -> Self {
         Self {
+            reading_info: state.reading_info.clone(),
             has_position: !state.position.0.is_empty(),
             progress: state.progress.min(10000),
             last_opened: state.last_opened,
@@ -512,6 +515,7 @@ mod tests {
                 Entry {
                     book,
                     status: Status {
+                        reading_info: None,
                         has_position: self.has_position,
                         progress: self.progress,
                         last_opened: self.last_opened,

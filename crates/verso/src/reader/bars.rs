@@ -72,7 +72,66 @@ impl ItemText {
     }
 }
 
+/// Layout-dependent facts for Home. Translate durations and counts at draw
+/// time so changing language or slots doesn't require reopening the book.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadingInfo {
+    chapter: String,
+    left: usize,
+    chapter_page: String,
+    page_total: String,
+    book_page: Option<String>,
+    percent: u32,
+    chapter_minutes: Option<u64>,
+    book_minutes: Option<u64>,
+    estimated: bool,
+}
+
 impl BarData<'_> {
+    pub fn reading_info(&self) -> ReadingInfo {
+        let (chapter, _, end) = self.chapter();
+        ReadingInfo {
+            chapter: chapter.head + &chapter.tail,
+            left: self.remaining_pages(end),
+            chapter_page: self.text(BarItem::PageInChapter).map(|t| t.tail).unwrap_or_default(),
+            page_total: self.hidden().label(self.page, self.pages),
+            book_page: self.text(BarItem::BookPage).map(|t| t.tail),
+            percent: self.percent(),
+            chapter_minutes: self.minutes_left(true),
+            book_minutes: self.minutes_left(false),
+            estimated: self.speed_estimated,
+        }
+    }
+
+    pub fn home_text(&self, item: BarItem, info: Option<&ReadingInfo>) -> Option<ItemText> {
+        Some(match item {
+            BarItem::Author | BarItem::BookTitle | BarItem::Battery | BarItem::Clock12 | BarItem::Clock24 => {
+                return self.text(item);
+            }
+            BarItem::ChapterTitle => ItemText::title(&info?.chapter),
+            BarItem::ChapterPagesLeft => ItemText {
+                head: info?.chapter.clone(),
+                tail: format!(" · {}", self.l10n.count("reader-bar-chapter-pages-left", info?.left)),
+                battery: None,
+            },
+            BarItem::PagesLeft => ItemText::short(self.l10n.count("reader-bar-pages-left", info?.left)),
+            BarItem::PageInChapter => ItemText::short(info?.chapter_page.clone()),
+            BarItem::PageTotal => ItemText::short(info?.page_total.clone()),
+            BarItem::BookPage => ItemText::short(info?.book_page.clone()?),
+            BarItem::Percent => ItemText::short(format!("{}%", info.map_or(self.progress / 100, |i| i.percent))),
+            BarItem::TimeLeftChapter | BarItem::TimeLeftBook => {
+                let info = info?;
+                let (minutes, key) = if item == BarItem::TimeLeftChapter {
+                    (info.chapter_minutes?, "reader-bar-time-left-chapter")
+                } else {
+                    (info.book_minutes?, "reader-bar-time-left-book")
+                };
+                let time = self.duration(minutes, info.estimated);
+                ItemText::short(self.l10n.fmt(key, &[("time", time.into())]))
+            }
+        })
+    }
+
     /// The chapter around the page: (name, first page, end page). Before the
     /// first chapter it is the book itself up to that chapter. A part leading
     /// the name is the head, so it gives way first; the chapter's own title
@@ -114,9 +173,12 @@ impl BarData<'_> {
     }
     /// Main pages after this one in a chapter that ends before page `end`,
     /// worded by message `id`.
-    fn pages_left(&self, end: usize, id: &str) -> String {
+    fn remaining_pages(&self, end: usize) -> usize {
         let h = self.hidden();
-        let left = h.main_before(end).saturating_sub(h.main_before(self.page + 1));
+        h.main_before(end).saturating_sub(h.main_before(self.page + 1))
+    }
+    fn pages_left(&self, end: usize, id: &str) -> String {
+        let left = self.remaining_pages(end);
         self.l10n.count(id, left)
     }
     /// The book percentage; the last main page always reads 100%.
@@ -216,13 +278,17 @@ impl BarData<'_> {
         };
         Some(end.saturating_sub(here))
     }
-    fn time_left(&self, chapter: bool) -> Option<String> {
+    fn minutes_left(&self, chapter: bool) -> Option<u64> {
         let speed = self.speed.filter(|s| *s > 0.0)?;
         let seconds = self.chars_left(chapter)? as f32 / speed;
-        let left = format::duration(seconds, self.l10n);
-        // "< 1 min" is already approximate.
-        let under_a_minute = (seconds / 60.0).round() < 1.0;
-        Some(if self.speed_estimated && !under_a_minute { format!("~{left}") } else { left })
+        Some((seconds / 60.0).round() as u64)
+    }
+    fn time_left(&self, chapter: bool) -> Option<String> {
+        Some(self.duration(self.minutes_left(chapter)?, self.speed_estimated))
+    }
+    fn duration(&self, minutes: u64, estimated: bool) -> String {
+        let left = format::duration(minutes as f32 * 60.0, self.l10n);
+        if estimated && minutes > 0 { format!("~{left}") } else { left }
     }
 
     /// Where chapters start along the book, as fractions 0..1 for the
@@ -569,6 +635,20 @@ mod tests {
         let d = BarData { offset: Some(7_000), text: Some(&partial), ..data(&toc, 7) };
         assert_eq!(d.chars_left(true), Some(8_000));
         assert_eq!(data(&toc, 7).chars_left(true), None, "nothing before the map arrives");
+    }
+
+    #[test]
+    fn home_matches_the_reader_without_the_open_book() {
+        let (toc, map) = (toc_with_positions(), text_map());
+        let d =
+            BarData { offset: Some(7000), text: Some(&map), speed: Some(20.0), speed_estimated: true, ..data(&toc, 7) };
+        let info = d.reading_info();
+        let home = BarData { title: d.title, author: d.author, ..Default::default() };
+        for item in BarItem::ALL {
+            let line = home.home_text(item, Some(&info)).map(|t| t.head + &t.tail).unwrap_or_default();
+            assert_eq!(line, text(&d, item), "{item:?}");
+        }
+        assert_eq!(home.home_text(BarItem::ChapterPagesLeft, None), None);
     }
 
     #[test]

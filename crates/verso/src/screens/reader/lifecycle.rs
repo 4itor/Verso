@@ -18,7 +18,19 @@ impl Reader {
             return;
         };
         let progress = self.bars.progress(page);
+        let data = super::draw::bar_data(
+            &self.toc,
+            &self.metadata,
+            &self.page_map,
+            Some(page),
+            self.target,
+            self.pages,
+            &self.bars,
+            self.stable_pages(),
+            self.store.l10n(),
+        );
         let position = Presented {
+            reading_info: Some(Box::new(data.reading_info())),
             position: page.position.clone(),
             page: page.number,
             progress,

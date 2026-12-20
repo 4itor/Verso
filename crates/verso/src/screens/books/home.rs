@@ -233,10 +233,10 @@ impl Books {
                     let card_x = self.screen.w / 2 - card_w / 2;
                     let inner_w = (card_w - 2 * m.pad_x).max(t.target);
                     let max_cover_w = (inner_w * 72 / 100).max(t.target).min(inner_w);
-                    let cover_h =
-                        (band_h - m.chrome_h).min(t.mm(88.0)).min(max_cover_w * 3 / 2).max(t.target.min(band_h));
+                    let chrome = m.chrome_h + t.mm(3.6) * self.home_lines.iter().flatten().count() as i32;
+                    let cover_h = (band_h - chrome).min(t.mm(88.0)).min(max_cover_w * 3 / 2).max(t.target.min(band_h));
                     let cover_w = (cover_h * 2 / 3).min(inner_w).max(1);
-                    let continue_h = (cover_h + m.chrome_h).min(band_h);
+                    let continue_h = (cover_h + chrome).min(band_h);
                     let continue_y = content_top + (band_h - continue_h) / 2;
                     self.home_view.continue_rect = Rect::new(card_x, continue_y, card_w, continue_h);
                     self.home_view.continue_cover =
@@ -340,6 +340,48 @@ impl Books {
         }
         specs
     }
+    fn info_lines(&self, battery: Option<crate::platform::Battery>, l10n: L10n) -> Vec<crate::reader::bars::ItemText> {
+        use crate::page_layout::BarItem;
+        if self.home_lines == [None, None] {
+            return Vec::new();
+        }
+        let Some(entry) = self.home.resume() else { return Vec::new() };
+        let data = crate::reader::bars::BarData {
+            title: &entry.book.metadata.title,
+            author: &entry.book.metadata.authors,
+            progress: entry.status.progress,
+            battery,
+            l10n,
+            clock: self
+                .home_lines
+                .iter()
+                .any(|i| matches!(i, Some(BarItem::Clock12 | BarItem::Clock24)))
+                .then(crate::clock::LocalTime::now)
+                .flatten(),
+            ..Default::default()
+        };
+        self.home_lines
+            .into_iter()
+            .flatten()
+            .filter_map(|i| data.home_text(i, entry.status.reading_info.as_deref()))
+            .collect()
+    }
+
+    fn draw_info(cx: &mut DrawCx, rect: Rect, centered: bool, lines: Vec<crate::reader::bars::ItemText>) {
+        use crate::screens::reader::bars::{BarStyle, slots};
+        let style = BarStyle::page(cx.theme);
+        let h = cx.theme.mm(3.6);
+        for (i, line) in lines.into_iter().rev().enumerate() {
+            let y = rect.bottom() - (i as i32 + 1) * h;
+            if y < rect.y {
+                break;
+            }
+            let mut items = [None, None, None];
+            items[usize::from(centered)] = Some((line, INK2));
+            slots(cx, &items, Rect::new(rect.x, y, rect.w, h), &style);
+        }
+    }
+
     /// Home's Continue reading card: the cover, title, author and progress.
     pub(super) fn draw_continue(&mut self, cx: &mut DrawCx) {
         let Some(book) = self.home_view.continue_id.as_ref().and_then(|id| self.book(id)).cloned() else { return };
@@ -385,12 +427,19 @@ impl Books {
         let author_h = t.mm(3.8);
         let (_, measured_h) = cx.text.measure(&book.metadata.title, title_style, Some(w as f32));
         let needed_lines = ((measured_h / title_style.line_height()).round() as i32).clamp(1, 2);
-        let max_lines =
-            if title_y + 2 * lh + author_gap + author_h <= progress_top - t.mm(1.0) { needed_lines } else { 1 };
+        let lines = self.info_lines(cx.battery, cx.l10n);
+        let info_h = t.mm(3.6) * lines.len() as i32;
+        let max_lines = if title_y + 2 * lh + author_gap + author_h <= progress_top - info_h - t.mm(1.0) {
+            needed_lines
+        } else {
+            1
+        };
         let title_rect = Rect::new(x, title_y, w, max_lines * lh);
         cx.text.draw_lines(cx.canvas, &book.metadata.title, title_style, title_rect, HAlign::Left, max_lines as usize);
         let author_y = title_rect.bottom() + author_gap;
         cx.line(&book.metadata.authors, author_style, Rect::new(x, author_y, w, author_h), HAlign::Left);
+        let info_y = author_y + author_h;
+        Self::draw_info(cx, Rect::new(x, info_y, w, progress_top - info_y), false, lines);
         if let Some(div_y) = self.home_view.divider_y {
             cx.hline(div_y, r.x, r.right(), t.hairline, INK);
         }
@@ -452,7 +501,11 @@ impl Books {
         let pct_text = format!("{}%", progress / 100);
         let pct_w = cx.text.width(&pct_text, pct_style).ceil() as i32 + 2;
         let pct_gap = t.mm(2.0);
-        let progress_top = cover.bottom() + m.cover_bot_gap;
+        let info_y = cover.bottom() + m.cover_bot_gap;
+        let lines = self.info_lines(cx.battery, cx.l10n);
+        let info_h = t.mm(3.6) * lines.len() as i32;
+        Self::draw_info(cx, Rect::new(text_x, info_y, text_w, info_h), true, lines);
+        let progress_top = info_y + info_h;
         let bar_cy = progress_top + m.progress_h / 2;
         let bar = Rect::new(prog_x, bar_cy - bar_h / 2, (prog_w - pct_w - pct_gap).max(1), bar_h);
         cx.fill(bar, LINE);

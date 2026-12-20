@@ -8,10 +8,12 @@ use std::borrow::Cow;
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon};
 use crate::i18n::L10n;
+use crate::page_layout::BarItem;
 use crate::platform::Waker;
 use crate::screens::books::ConfirmDelete;
 use crate::screens::folder_choice::{FolderChoice, chosen_folders};
 use crate::screens::folders::FolderPicker;
+use crate::screens::format::bar_item_label;
 use crate::screens::koreader_import::{ImportSheet, Outcome};
 use crate::screens::stats::{reset_ended, start_reset};
 use crate::screens::{Action, EventCx, RelayoutState, Screen};
@@ -20,6 +22,7 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, ButtonKind, TopBar};
+use crate::ui::widgets::{MenuEvent, PopupMenu};
 
 use super::layout::CONTROL_MM;
 use super::model::{Page, Row, RowEvent, RowId, Section};
@@ -223,6 +226,7 @@ pub(super) fn home_summary(s: &Settings, l10n: L10n) -> String {
 /// Settings → Library → Home: what Home shows alongside Continue reading and
 /// the Library card. `Books` picks changes up when Settings closes.
 pub(super) struct HomePage {
+    picker: Option<(usize, PopupMenu)>,
     env: Env,
     /// "Reset all reading stats?"
     confirm_reset: Option<ConfirmDelete<()>>,
@@ -232,7 +236,7 @@ pub(super) struct HomePage {
 
 impl HomePage {
     pub(super) fn new(env: Env) -> Self {
-        Self { env, confirm_reset: None, resetting: None }
+        Self { env, picker: None, confirm_reset: None, resetting: None }
     }
 }
 
@@ -253,6 +257,17 @@ impl Page for HomePage {
                     .note(l10n.t("home-reading-stats-note"))
                     .keywords(l10n.keywords("home-kw-stats")),
             ]),
+            Section::labelled(
+                l10n.t("home-continue-reading"),
+                ["home-line-one", "home-line-two"]
+                    .into_iter()
+                    .zip(s.home_lines)
+                    .map(|(id, item)| {
+                        let value = item.map_or_else(|| l10n.t("layout-picker-nothing"), |i| bar_item_label(i, l10n));
+                        Row::link(id, l10n.t(id)).value(value)
+                    })
+                    .collect(),
+            ),
             Section::new(vec![
                 Row::button("reset_stats", l10n.t("library-reset-stats"), ButtonKind::Secondary)
                     .note(l10n.t("library-reset-stats-note"))
@@ -270,6 +285,20 @@ impl Page for HomePage {
             }
             ("home_reading_stats", RowEvent::Switch(on)) => {
                 save(store, cx, "settings-what-home", |s| s.home_reading_stats = on);
+            }
+            ("home-line-one" | "home-line-two", RowEvent::Tap) => {
+                let slot = usize::from(id == "home-line-two");
+                let current = store.settings().home_lines[slot];
+                let items = std::iter::once(cx.l10n.t("layout-picker-nothing"))
+                    .chain(BarItem::ALL.map(|i| bar_item_label(i, cx.l10n)))
+                    .map(|label| (None, label.into_owned()))
+                    .collect();
+                let mut menu = PopupMenu::open(items, cx.screen.center(), cx.screen, cx.theme);
+                menu.set_checked(Some(
+                    current.and_then(|c| BarItem::ALL.iter().position(|&i| i == c)).map_or(0, |i| i + 1),
+                ));
+                self.picker = Some((slot, menu));
+                cx.redraw();
             }
             ("reset_stats", RowEvent::Tap) if self.resetting.is_none() => {
                 self.confirm_reset = Some(ConfirmDelete::with_action(
@@ -289,16 +318,32 @@ impl Page for HomePage {
     }
 
     fn has_overlay(&self) -> bool {
-        self.confirm_reset.is_some()
+        self.picker.is_some() || self.confirm_reset.is_some()
     }
 
     fn draw_overlay(&mut self, cx: &mut DrawCx) {
+        if let Some((_, menu)) = &self.picker {
+            menu.draw(cx);
+        }
         if let Some(confirm) = &self.confirm_reset {
             confirm.draw(cx);
         }
     }
 
     fn overlay_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> Action {
+        if let Some((slot, menu)) = &mut self.picker {
+            match menu.on_gesture(g, cx.theme) {
+                Some(MenuEvent::Chosen(i)) => {
+                    save(&self.env.store, cx, "settings-what-home", |s| {
+                        s.home_lines[*slot] = i.checked_sub(1).map(|k| BarItem::ALL[k])
+                    });
+                    self.picker = None;
+                }
+                Some(MenuEvent::Dismissed) => self.picker = None,
+                _ => {}
+            }
+            cx.redraw();
+        }
         if let Some(confirm) = &mut self.confirm_reset {
             match confirm.on_gesture(g) {
                 Some(true) => {

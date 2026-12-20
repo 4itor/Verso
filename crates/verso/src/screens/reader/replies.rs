@@ -191,7 +191,7 @@ impl Reader {
                 // Left-out sections resolve against the Contents: after a
                 // relayout no text map follows to rebuild them, so a page
                 // already presented with an empty Contents must re-save.
-                if self.rebuild_hidden() || self.sections_pruned {
+                if self.rebuild_hidden() || self.sections_pruned || self.shown.is_some() {
                     self.save_pending = true;
                 }
                 if matches!(self.overlay, Overlay::Contents(_)) {
@@ -235,36 +235,10 @@ impl Reader {
                 {
                     cx.redraw();
                 }
-                let has_hidden = !self.bars.hidden.is_empty();
-                if has_hidden {
+                // Even with the bars off, after_present must update Home:
+                // the map supplies remaining time and generated page numbers.
+                if self.shown.is_some() {
                     self.save_pending = true;
-                }
-                // Time left, ticks, a generated Book page and (with hidden
-                // ranges) percentage can now show; the first page is often
-                // up already.
-                let layout = &self.settings.page_layout;
-                let uses = |bar: &crate::page_layout::Bar| {
-                    bar.on
-                        && bar.slots.iter().flatten().any(|i| {
-                            matches!(
-                                i,
-                                crate::page_layout::BarItem::TimeLeftChapter
-                                    | crate::page_layout::BarItem::TimeLeftBook
-                            ) || (has_hidden && *i == crate::page_layout::BarItem::Percent)
-                        })
-                };
-                // The bar redraws on the map's arrival whenever it would
-                // change: from blank while waiting to generated pages, or
-                // to screen pages for a book with no text.
-                let generated_bar = self.page_map.is_empty()
-                    && self.pdf.is_none()
-                    && self.settings.page_layout.shows(crate::page_layout::BarItem::BookPage);
-                let bars_need = uses(&layout.top)
-                    || uses(&layout.bottom)
-                    || layout.progress != crate::page_layout::ProgressLine::Off
-                    || generated_bar
-                    || (has_hidden && matches!(self.overlay, Overlay::Menu(_)));
-                if self.shown.is_some() && bars_need {
                     cx.redraw();
                 }
             }

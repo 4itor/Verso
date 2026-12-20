@@ -522,6 +522,7 @@ mod tests {
         let writer =
             crate::store::position::Writer::new(store.clone(), "11".into(), crate::platform::Waker::new(|| {}));
         writer.save(crate::store::position::Presented {
+            reading_info: Some(Box::default()),
             position: Position("latest exact anchor".into()),
             page: 7,
             progress: 3456,
@@ -543,6 +544,7 @@ mod tests {
         let summary = store.home_summary().unwrap();
         assert_eq!(summary.resume().unwrap().book.id, "11");
         assert_eq!(summary.resume().unwrap().status.progress, 3456);
+        assert!(summary.resume().unwrap().status.reading_info.is_some());
         // Mark finished ends the re-read; Mark unfinished brings it back. Each
         // status change is followed by the background reselection.
         let resume_after = |finished| -> Result<String> {

@@ -60,6 +60,8 @@ fn is_zero(n: &u64) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BookState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading_info: Option<Box<crate::reader::bars::ReadingInfo>>,
     pub position: Position,
     pub page: usize,
     pub progress: u32,
@@ -1416,6 +1418,7 @@ pub fn default_library_folders() -> Vec<PathBuf> {
 
 impl BookState {
     pub fn presented(&mut self, p: &position::Presented, fresh_open: bool) {
+        self.reading_info = p.reading_info.clone();
         self.position = p.position.clone();
         self.page = p.page;
         self.progress = p.progress;
@@ -1629,6 +1632,7 @@ mod tests {
         let mut state = old;
         state.presented(
             &position::Presented {
+                reading_info: None,
                 position: Position("/body/p[2]".into()),
                 page: 4,
                 progress: 4200,
@@ -1644,6 +1648,7 @@ mod tests {
 
         state.presented(
             &position::Presented {
+                reading_info: None,
                 position: Position("/body/p[2]".into()),
                 page: 4,
                 progress: 5000,

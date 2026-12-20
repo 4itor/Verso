@@ -811,6 +811,7 @@ mod tests {
                 .map(|(b, opened, progress, finished)| HomeEntry {
                     book: (*b).clone(),
                     status: Status {
+                        reading_info: None,
                         has_position: true,
                         progress: *progress,
                         last_opened: *opened,

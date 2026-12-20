@@ -297,6 +297,7 @@ pub struct Books {
     progress: progress::Look,
     /// Show Recent books / Start reading on Home (Settings → Library → Home).
     home_recent_books: bool,
+    home_lines: [Option<crate::page_layout::BarItem>; 2],
     /// Show the Reading stats card on Home (Settings → Library → Home).
     home_reading_stats: bool,
     /// Tiles or rows in Library and Search, chosen in the sort menu.
@@ -590,6 +591,7 @@ impl Books {
             format_tags: settings.format_tags,
             progress: progress::Look::of(&settings),
             home_recent_books: settings.home_recent_books,
+            home_lines: settings.home_lines,
             home_reading_stats: settings.home_reading_stats,
             view: settings.library_view,
             sort_keys: sort::Keys::default(),
