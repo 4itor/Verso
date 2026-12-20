@@ -110,13 +110,14 @@ fn main() {
 }
 
 fn emit_link_directives(out: &Path, arm: bool) {
+    let libcxx = arm || env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
     println!("cargo:rustc-link-search=native={}", out.display());
     for lib in LINK_ORDER {
         println!("cargo:rustc-link-lib=static={lib}");
     }
     // C++ runtime: Zig's libc++ (linked statically) on the Kindle, the system
-    // libstdc++ on the desktop.
-    println!("cargo:rustc-link-lib={}", if arm { "c++" } else { "stdc++" });
+    // libc++ on macOS and libstdc++ on Linux.
+    println!("cargo:rustc-link-lib={}", if libcxx { "c++" } else { "stdc++" });
 }
 
 /// Content-addressed cache directory under `VERSO_NATIVE_CACHE` so CI can reuse

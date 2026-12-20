@@ -761,14 +761,19 @@ impl Drop for Runner {
     }
 }
 
-/// Starts this same executable as the child, at the lowest CPU and I/O
-/// priority, killed by the kernel if the app dies without stopping it.
+/// Starts this executable as a child. Linux also lowers CPU and I/O priority
+/// and kills the child if the app dies.
 fn spawn(job: &Job) -> Result<Child> {
+    #[cfg(target_os = "linux")]
     let parent = std::process::id();
+    #[cfg(target_os = "linux")]
     let mut command = Command::new("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let mut command = Command::new(std::env::current_exe()?);
     command.arg(ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     // SAFETY: prctl, getppid, setpriority, syscall and _exit are
     // async-signal-safe, as required between fork and exec.
+    #[cfg(target_os = "linux")]
     unsafe {
         use std::os::unix::process::CommandExt;
         command.pre_exec(move || {

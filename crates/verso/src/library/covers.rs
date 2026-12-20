@@ -1083,6 +1083,7 @@ pub fn benchmark(store: &Store, index: &LibraryIndex) -> serde_json::Value {
         values.sort_by(f64::total_cmp);
         values.get((values.len() * p).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0.0)
     }
+    #[cfg(target_os = "linux")]
     fn drop_cached(path: &Path) {
         if let Ok(file) = std::fs::File::open(path) {
             use std::os::fd::AsRawFd;
@@ -1175,13 +1176,14 @@ pub fn benchmark(store: &Store, index: &LibraryIndex) -> serde_json::Value {
         small_bytes += bytes.get_ref().len() as u64;
         pairs.push((full, path));
     }
-    let run = |small: bool, cold: bool| {
+    let run = |small: bool, _cold: bool| {
         let times: Vec<_> = pairs
             .iter()
             .filter_map(|(full, path)| {
                 let (path, width, height) =
                     if small { (path, SMALL_WIDTH, SMALL_HEIGHT) } else { (full, WIDTH, HEIGHT) };
-                if cold {
+                #[cfg(target_os = "linux")]
+                if _cold {
                     drop_cached(path);
                 }
                 time(path, width, height, color)

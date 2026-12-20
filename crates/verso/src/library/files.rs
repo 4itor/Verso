@@ -442,6 +442,10 @@ pub(crate) fn rename_free(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    // SAFETY: both paths are live C strings for the duration of the call.
+    let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
     // SAFETY: both C strings live through the syscall; it retains no pointers.
     let result = unsafe {
         libc::syscall(
