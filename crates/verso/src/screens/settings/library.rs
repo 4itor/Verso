@@ -223,11 +223,18 @@ pub(super) fn home_summary(s: &Settings, l10n: L10n) -> String {
     if joined.is_empty() { l10n.t("home-continue-only").into_owned() } else { joined }
 }
 
+/// What a line on Home can show: the bars' items but the clocks (see
+/// `BarData::home_text`).
+fn home_items() -> impl Iterator<Item = BarItem> {
+    BarItem::ALL.into_iter().filter(|i| !matches!(i, BarItem::Clock12 | BarItem::Clock24))
+}
+
 /// Settings → Library → Home: what Home shows alongside Continue reading and
 /// the Library card. `Books` picks changes up when Settings closes.
 pub(super) struct HomePage {
-    picker: Option<(usize, PopupMenu)>,
     env: Env,
+    /// The line being chosen, and its choices.
+    picker: Option<(usize, PopupMenu)>,
     /// "Reset all reading stats?"
     confirm_reset: Option<ConfirmDelete<()>>,
     /// The reset running on its thread.
@@ -290,13 +297,11 @@ impl Page for HomePage {
                 let slot = usize::from(id == "home-line-two");
                 let current = store.settings().home_lines[slot];
                 let items = std::iter::once(cx.l10n.t("layout-picker-nothing"))
-                    .chain(BarItem::ALL.map(|i| bar_item_label(i, cx.l10n)))
+                    .chain(home_items().map(|i| bar_item_label(i, cx.l10n)))
                     .map(|label| (None, label.into_owned()))
                     .collect();
                 let mut menu = PopupMenu::open(items, cx.screen.center(), cx.screen, cx.theme);
-                menu.set_checked(Some(
-                    current.and_then(|c| BarItem::ALL.iter().position(|&i| i == c)).map_or(0, |i| i + 1),
-                ));
+                menu.set_checked(Some(current.and_then(|c| home_items().position(|i| i == c)).map_or(0, |i| i + 1)));
                 self.picker = Some((slot, menu));
                 cx.redraw();
             }
@@ -335,7 +340,7 @@ impl Page for HomePage {
             match menu.on_gesture(g, cx.theme) {
                 Some(MenuEvent::Chosen(i)) => {
                     save(&self.env.store, cx, "settings-what-home", |s| {
-                        s.home_lines[*slot] = i.checked_sub(1).map(|k| BarItem::ALL[k])
+                        s.home_lines[*slot] = i.checked_sub(1).and_then(|k| home_items().nth(k))
                     });
                     self.picker = None;
                 }

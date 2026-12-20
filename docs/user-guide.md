@@ -124,7 +124,7 @@ Verso opens on **Home**:
   Home**; your reading time is still recorded.
   In the same settings, you can choose up to two lines to show above the
   **Continue reading** progress bar. Each line offers the same choices as the
-  reader’s top and bottom bars. Both start at **Nothing**. For example, choose
+  reader's top and bottom bars, except the clocks. Both start at **Nothing**. For example, choose
   **Chapter and pages left** for the first line and **Time left in book** for
   the second. If a detail is unavailable, the line stays hidden. You may need
   to open the book once before chapter and time details appear.

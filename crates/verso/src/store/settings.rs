@@ -111,6 +111,9 @@ pub struct Settings {
     pub library_progress_by_length: bool,
     /// Show the Recent books (or Start reading) grid on Home. Settings → Library → Home.
     pub home_recent_books: bool,
+    /// What the two lines above Continue reading's progress bar show.
+    /// Settings → Library → Home.
+    #[serde(deserialize_with = "crate::page_layout::read_slots")]
     pub home_lines: [Option<BarItem>; 2],
     /// List `.txt` files as books. Settings → Library → Text files, like the one below.
     pub text_files: bool,
@@ -1393,6 +1396,9 @@ mod tests {
             (6, TapZones::Mirrored, false, false)
         );
         assert_eq!(restored.home_lines, settings.home_lines);
+        // An item from a newer build empties its line and keeps the other.
+        let newer: Settings = serde_json::from_str(r#"{"home_lines":["from_later","percent"]}"#)?;
+        assert_eq!(newer.home_lines, [None, Some(BarItem::Percent)]);
         assert_eq!((restored.home_recent_books, restored.home_reading_stats), (false, false));
         // The daily goal starts off, round-trips and stays within 8 hours.
         assert_eq!(restored.daily_reading_goal_mins, 0);

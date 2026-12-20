@@ -20,7 +20,7 @@ pub const MAX_BOOKS: usize = if RECENT_CANDIDATES > SHELF { RECENT_CANDIDATES + 
 #[serde(default)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reading_info: Option<Box<crate::reader::bars::ReadingInfo>>,
+    pub reading_info: Option<Box<crate::reader::reading_info::ReadingInfo>>,
     pub has_position: bool,
     pub progress: u32,
     pub last_opened: u64,

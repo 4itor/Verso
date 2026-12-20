@@ -2,6 +2,7 @@
 //! bar's width. Drawing lives in `screens::reader::bars`.
 use super::TextMap;
 use super::hidden::{Hidden, PageNumber};
+use super::reading_info::ReadingInfo;
 use crate::clock::LocalTime;
 use crate::document::{GeneratedPages, PageMap, TocEntry};
 use crate::i18n::L10n;
@@ -72,53 +73,49 @@ impl ItemText {
     }
 }
 
-/// Layout-dependent facts for Home. Translate durations and counts at draw
-/// time so changing language or slots doesn't require reopening the book.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReadingInfo {
-    chapter: String,
-    left: usize,
-    chapter_page: String,
-    page_total: String,
-    book_page: Option<String>,
-    percent: u32,
-    chapter_minutes: Option<u64>,
-    book_minutes: Option<u64>,
-    estimated: bool,
-}
-
 impl BarData<'_> {
+    /// What Home keeps of this page.
     pub fn reading_info(&self) -> ReadingInfo {
         let (chapter, _, end) = self.chapter();
+        let capped = |s: String| s.chars().take(ReadingInfo::MAX_CHARS).collect();
         ReadingInfo {
-            chapter: chapter.head + &chapter.tail,
+            chapter_head: capped(chapter.head),
+            chapter_tail: capped(chapter.tail),
             left: self.remaining_pages(end),
             chapter_page: self.text(BarItem::PageInChapter).map(|t| t.tail).unwrap_or_default(),
             page_total: self.hidden().label(self.page, self.pages),
             book_page: self.text(BarItem::BookPage).map(|t| t.tail),
-            percent: self.percent(),
             chapter_minutes: self.minutes_left(true),
             book_minutes: self.minutes_left(false),
             estimated: self.speed_estimated,
         }
     }
 
+    /// The text for `item` on Home, where `self` has only the book's names,
+    /// progress and the battery; the rest comes from `info`. No clocks: Home
+    /// has no page turns to keep one right. The percentage is the one beside
+    /// the progress bar.
     pub fn home_text(&self, item: BarItem, info: Option<&ReadingInfo>) -> Option<ItemText> {
         Some(match item {
-            BarItem::Author | BarItem::BookTitle | BarItem::Battery | BarItem::Clock12 | BarItem::Clock24 => {
-                return self.text(item);
+            BarItem::Author | BarItem::BookTitle | BarItem::Battery => return self.text(item),
+            BarItem::Clock12 | BarItem::Clock24 => return None,
+            BarItem::ChapterTitle => {
+                ItemText { head: info?.chapter_head.clone(), tail: info?.chapter_tail.clone(), battery: None }
             }
-            BarItem::ChapterTitle => ItemText::title(&info?.chapter),
             BarItem::ChapterPagesLeft => ItemText {
-                head: info?.chapter.clone(),
-                tail: format!(" · {}", self.l10n.count("reader-bar-chapter-pages-left", info?.left)),
+                head: info?.chapter_head.clone(),
+                tail: format!(
+                    "{} · {}",
+                    info?.chapter_tail,
+                    self.l10n.count("reader-bar-chapter-pages-left", info?.left)
+                ),
                 battery: None,
             },
             BarItem::PagesLeft => ItemText::short(self.l10n.count("reader-bar-pages-left", info?.left)),
             BarItem::PageInChapter => ItemText::short(info?.chapter_page.clone()),
             BarItem::PageTotal => ItemText::short(info?.page_total.clone()),
             BarItem::BookPage => ItemText::short(info?.book_page.clone()?),
-            BarItem::Percent => ItemText::short(format!("{}%", info.map_or(self.progress / 100, |i| i.percent))),
+            BarItem::Percent => ItemText::short(format!("{}%", (self.progress / 100).min(100))),
             BarItem::TimeLeftChapter | BarItem::TimeLeftBook => {
                 let info = info?;
                 let (minutes, key) = if item == BarItem::TimeLeftChapter {
@@ -130,6 +127,7 @@ impl BarData<'_> {
                 ItemText::short(self.l10n.fmt(key, &[("time", time.into())]))
             }
         })
+        .filter(|t| !t.head.is_empty() || !t.tail.is_empty())
     }
 
     /// The chapter around the page: (name, first page, end page). Before the
@@ -639,16 +637,23 @@ mod tests {
 
     #[test]
     fn home_matches_the_reader_without_the_open_book() {
-        let (toc, map) = (toc_with_positions(), text_map());
+        let (mut toc, map) = (toc_with_positions(), text_map());
+        // Numbered, so its part leads the name and gives way first.
+        toc[1].title = "IV".into();
         let d =
             BarData { offset: Some(7000), text: Some(&map), speed: Some(20.0), speed_estimated: true, ..data(&toc, 7) };
         let info = d.reading_info();
-        let home = BarData { title: d.title, author: d.author, ..Default::default() };
+        let home = BarData { title: d.title, author: d.author, progress: d.progress, ..Default::default() };
         for item in BarItem::ALL {
-            let line = home.home_text(item, Some(&info)).map(|t| t.head + &t.tail).unwrap_or_default();
-            assert_eq!(line, text(&d, item), "{item:?}");
+            assert_eq!(home.home_text(item, Some(&info)), d.text(item), "{item:?}");
         }
         assert_eq!(home.home_text(BarItem::ChapterPagesLeft, None), None);
+        // A clock would stand still on Home; an empty name takes no line.
+        let clock = BarData { clock: Some(LocalTime { hour: 14, minute: 41 }), ..home };
+        assert_eq!(clock.home_text(BarItem::Clock24, Some(&info)), None);
+        assert_eq!(clock.home_text(BarItem::ChapterTitle, Some(&ReadingInfo::default())), None);
+        toc[1].title = "x".repeat(5_000);
+        assert_eq!(data(&toc, 7).reading_info().chapter_head.len(), ReadingInfo::MAX_CHARS);
     }
 
     #[test]

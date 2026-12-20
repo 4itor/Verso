@@ -36,7 +36,10 @@ def capture(name, history, small=False, landscape=False, settings=None):
     for stem, opened, flags in history:
         record = dict(position="fixture-anchor", page=3, progress=1000 + 900 * opened,
                       last_opened=opened, finished="finished" in flags,
-                      hidden_from_continue="hidden" in flags)
+                      hidden_from_continue="hidden" in flags,
+                      reading_info=dict(chapter_head="Part One: The Harbour in Winter", chapter_tail=" · IV", left=12,
+                                        chapter_page="3 / 15", page_total="41 / 320",
+                                        chapter_minutes=14, book_minutes=260))
         (state / "books" / f"{ids[stem]}.json").write_text(json.dumps(record))
     (state / "home.json").unlink(missing_ok=True)  # Like an older installation.
     run(state, out / f"{name}-migrated.png", small=small, landscape=landscape)
@@ -52,6 +55,11 @@ capture("no-stats", populated, settings={"home_reading_stats": False})
 capture("minimal", populated, settings={"home_reading_stats": False, "home_recent_books": False})
 capture("minimal-landscape", populated, landscape=True,
         settings={"home_reading_stats": False, "home_recent_books": False})
+lines = {"home_lines": ["chapter_pages_left", "time_left_book"]}
+capture("lines", populated, settings=lines)
+capture("lines-landscape", populated, landscape=True, settings=lines)
+capture("lines-small", populated, small=True, settings=lines)
+capture("lines-minimal", populated, settings={**lines, "home_recent_books": False})
 capture("resume-only", [("Quiet Harbour", 1, ())])
 capture("recents-only", [("Quiet Harbour", 3, ("finished",)), ("The Long Way", 2, ("hidden",))])
 # The shelf of unopened books: alone, and (resume-only) under Continue reading.

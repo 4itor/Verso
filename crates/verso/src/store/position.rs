@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 
 #[derive(Clone)]
 pub struct Presented {
-    pub reading_info: Option<Box<crate::reader::bars::ReadingInfo>>,
+    pub reading_info: Option<Box<crate::reader::reading_info::ReadingInfo>>,
     pub position: Position,
     pub page: usize,
     pub progress: u32,

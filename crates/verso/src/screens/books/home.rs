@@ -340,8 +340,9 @@ impl Books {
         }
         specs
     }
+    /// The lines chosen in Settings → Library → Home that have something to
+    /// show for the Continue reading book.
     fn info_lines(&self, battery: Option<crate::platform::Battery>, l10n: L10n) -> Vec<crate::reader::bars::ItemText> {
-        use crate::page_layout::BarItem;
         if self.home_lines == [None, None] {
             return Vec::new();
         }
@@ -352,12 +353,6 @@ impl Books {
             progress: entry.status.progress,
             battery,
             l10n,
-            clock: self
-                .home_lines
-                .iter()
-                .any(|i| matches!(i, Some(BarItem::Clock12 | BarItem::Clock24)))
-                .then(crate::clock::LocalTime::now)
-                .flatten(),
             ..Default::default()
         };
         self.home_lines
