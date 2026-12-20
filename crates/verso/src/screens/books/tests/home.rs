@@ -74,8 +74,8 @@ fn home_portrait_layout_matches_mockup_dimensions_and_cover_outlines() -> anyhow
         store.save_book(
             &b.id,
             &BookState {
-                position: if i == 0 { crate::document::Position("p1".into()) } else { Default::default() },
-                progress: if i == 0 { 3400 } else { 0 },
+                position: if i < 2 { crate::document::Position("p1".into()) } else { Default::default() },
+                progress: if i < 2 { 3400 } else { 0 },
                 last_opened: 100 - i as u64,
                 ..Default::default()
             },
@@ -109,6 +109,12 @@ fn home_portrait_layout_matches_mockup_dimensions_and_cover_outlines() -> anyhow
     books.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, &t, &mut hints));
     let px = |canvas: &crate::gfx::Canvas, x: i32, y: i32| canvas.gray_data()[y as usize * 1272 + x as usize];
     assert_eq!(px(&canvas, t.margin + 100, div_y), INK);
+    // A started recent book has its bar under the cover; an unopened one none.
+    let under = |i: usize| {
+        let cover = books.cover_rect(cells[i].1, &t);
+        px(&canvas, cover.x + 1, cover.bottom() + crate::screens::books::progress::height(&t) - 2)
+    };
+    assert_eq!((under(0), under(1)), (INK, PAPER));
     // Pressing the Library card inverts it with a Fast hint.
     let card_pt = books.home_view.library_card.center();
     with_cx(&t, screen, |cx| {

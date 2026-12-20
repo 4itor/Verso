@@ -251,7 +251,8 @@ only such files is hidden.
     PDF, CBZ or FB2, in the bottom-left corner of its cover. In List view the
     format follows the author. EPUB books show no format, since most books are
     EPUBs. A book's **Details** always name its format.
-- **Progress bars** appear under covers, and under rows in List view. In
+- **Progress bars** appear under covers, and under rows in List view. **Recent
+  books** on Home show them too. In
   **Settings → Library → Progress bars**, choose a **Style**: *Solid* (default)
   or *Dotted*, where the read part shows as larger dots. **Bar length follows
   book length** (off by default) gives longer books longer bars, with about a
