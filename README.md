@@ -79,8 +79,8 @@ supported-devices list is at [verso-reader.app/install#devices](https://verso-re
 | Status | Models |
 | --- | --- |
 | **Tested** | Kindle Paperwhite 6 (12th gen, 2024), Kindle Colorsoft (2024), Kindle Scribe 2 (2024), Kindle Voyage (2014) |
-| **Reported working (beta)** | Paperwhite 4 (2018), Paperwhite 5 (2021), Basic 5 (2024), Oasis 2 (2017), Oasis 3 (2019) |
-| **Untested (device profiles included)** | Paperwhite 7 (2026), Colorsoft 2 (2026), Basic 3 (2019), Basic 4 (2022), Scribe (2022), Scribe 3 and Scribe Colorsoft (2025), Paperwhite 3 (2015), Basic 2 (2016), Oasis (2016), Paperwhite 2 (2013), Basic (2014) |
+| **Reported working (beta)** | Paperwhite 3 (2015), Paperwhite 4 (2018), Paperwhite 5 (2021), Basic 5 (2024), Oasis 2 (2017), Oasis 3 (2019) |
+| **Untested (device profiles included)** | Paperwhite 7 (2026), Colorsoft 2 (2026), Basic 3 (2019), Basic 4 (2022), Scribe (2022), Scribe 3 and Scribe Colorsoft (2025), Basic 2 (2016), Oasis (2016), Paperwhite 2 (2013), Basic (2014) |
 | **Not supported** | Kindle Touch (2011), Paperwhite (2012) and older |
 
 **Reported working** models passed beta testers' everyday checks but aren't
