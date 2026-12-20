@@ -1448,6 +1448,42 @@ mod tests {
         assert_eq!(fits(boxed, 1), fits(boxed, 0), "only plain text hangs");
     }
 
+    /// With the switch on, the book's `orphans` and `widows` don't push lines
+    /// to the next page, also when it is turned on in an open book.
+    #[test]
+    fn text_to_footer_ignores_orphans_and_widows() {
+        let _guard = CRE_LOCK.lock().unwrap();
+        init_cre();
+        let face = CString::new("Literata").unwrap();
+        let name = CString::new("a.html").unwrap();
+        let dir = CString::new(std::env::temp_dir().to_str().unwrap()).unwrap();
+        // Pages for 40 three-line paragraphs that keep `lines` together, with
+        // the switch off, then on.
+        let pages = |lines: c_int| unsafe {
+            let html = format!(
+                "<html><head><style>body {{ orphans: {lines}; widows: {lines} }} p {{ margin: 0; text-indent: 0 }}\
+                 </style></head><body>{}</body></html>",
+                "<p>One<br/>two<br/>three</p>".repeat(40)
+            );
+            let doc = verso_cre_new(600, 800, 300);
+            let typo = |on| VersoCreTypography { px: 40, text_to_footer: on, ..two_typo(face.as_ptr(), 0) };
+            assert_eq!(verso_cre_typography(doc, &typo(0)), 0);
+            let (data, len) = (html.as_ptr().cast(), html.len() as c_int);
+            assert_eq!(verso_cre_load_html(doc, data, len, dir.as_ptr(), name.as_ptr(), std::ptr::null()), 0);
+            verso_cre_render(doc);
+            let off = verso_cre_page_count(doc);
+            assert_eq!(verso_cre_typography(doc, &typo(1)), 0);
+            verso_cre_render(doc);
+            let on = verso_cre_page_count(doc);
+            verso_cre_free(doc);
+            (off, on)
+        };
+        let (kept, filled) = pages(3);
+        let (free_off, free_on) = pages(1);
+        assert!(kept > free_off, "the rule holds lines back with the switch off: {kept} and {free_off}");
+        assert_eq!(filled, free_on, "the switch fills those pages");
+    }
+
     /// One paragraph per internal page (page breaks), so the internal count
     /// is known exactly: screens are its ceiling half, and an odd count
     /// leaves the last screen with only its left page.

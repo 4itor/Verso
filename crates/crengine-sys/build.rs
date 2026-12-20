@@ -1346,6 +1346,14 @@ const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
                     }
 "#,
     ),
+    // The same switch fills a page with a paragraph's first or last line even
+    // when the book's CSS (`orphans`, `widows`) keeps single lines together:
+    // that rule leaves a gap a whole line tall. crengine's default is 1.
+    (
+        "crengine/src/lvrend.cpp",
+        "    UPDATE_STYLE_FIELD( orphans, css_orphans_widows_inherit );\n    UPDATE_STYLE_FIELD( widows, css_orphans_widows_inherit );",
+        "    UPDATE_STYLE_FIELD( orphans, css_orphans_widows_inherit );\n    UPDATE_STYLE_FIELD( widows, css_orphans_widows_inherit );\n    if ( doc->getDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER) ) {\n        pstyle->orphans = css_orphans_widows_1;\n        pstyle->widows = css_orphans_widows_1;\n    }",
+    ),
     // Dark mode: preserve hue and flip luma (255 - Y) for non-grayscale
     // colors so dark publisher blacks (#231f20) flip to light and colors keep
     // their designed contrast and hue after the final panel flip.

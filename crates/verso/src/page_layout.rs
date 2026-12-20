@@ -244,7 +244,8 @@ impl PageLayout {
     }
 
     /// Whether the half of the bottom margin above the footer is left out, and
-    /// the last line's blank line spacing doesn't count against it fitting.
+    /// the last line's blank line spacing doesn't count against it fitting, nor
+    /// does the book's CSS rule against single lines (`orphans`, `widows`).
     /// Without a footer the margin is the screen edge's and stays.
     pub fn text_reaches_footer(&self) -> bool {
         self.text_to_footer && self.has_footer()
