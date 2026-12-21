@@ -140,7 +140,8 @@ impl Books {
             return;
         } else if let Some(book) = self.grid_book(i) {
             self.draw_book_row(cx, book, inner, pressed, status, fg, sub);
-            selecting.then(|| Target::Book(book.id.clone()))
+            // Store books take no tick (see `draw_tick`).
+            (selecting && !crate::library::format::is_store_book(&book.path)).then(|| Target::Book(book.id.clone()))
         } else {
             return;
         };

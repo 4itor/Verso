@@ -192,9 +192,12 @@ impl Books {
             selection.items.insert(target);
         }
     }
+    /// Draws `target`'s tick while selecting. Callers skip store books
+    /// themselves: they hold the book, and finding it again by id here would
+    /// scan the shown books for every tile drawn.
     pub(super) fn draw_tick(&self, cx: &mut DrawCx, target: Target, cell: Rect, front: Rect) {
         let Some(selection) = &self.selection else { return };
-        if self.selection_protected(&target) {
+        if matches!(&target, Target::Folder(p) if self.folder_protected(p)) {
             return;
         }
         if selection.carrying {

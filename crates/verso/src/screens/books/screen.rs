@@ -401,7 +401,7 @@ impl Screen for Books {
             cx.line(&book.metadata.title, title_style, Rect::new(cell.x, y, cell.w, title_h), HAlign::Left);
             let authors = Rect::new(cell.x, y + title_h, cell.w, t.mm(3.2));
             cx.line(&book.metadata.authors, t.caption.gray(INK2), authors, HAlign::Left);
-            if !self.is_home() && self.selection.is_some() {
+            if !self.is_home() && self.selection.is_some() && !crate::library::format::is_store_book(&book.path) {
                 self.draw_tick(cx, Target::Book(book.id.clone()), cell, cover);
             }
         }
