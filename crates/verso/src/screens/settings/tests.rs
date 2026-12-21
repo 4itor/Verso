@@ -69,6 +69,7 @@ fn every_page_fits_every_screen() {
             errors.extend(fit(&t, screen, &store, interface::InterfacePage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::LibraryPage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::HomePage::new(env.clone())));
+            errors.extend(fit(&t, screen, &store, home_card::HomeCardPage::new(env.clone())));
             errors.extend(fit(&t, screen, &store, library::CoversPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, library::ProgressBarsPage::new(store.clone())));
             errors.extend(fit(&t, screen, &store, text_files::TextFilesPage::new(&t, screen, store.clone())));
@@ -290,6 +291,8 @@ fn every_page_opens_from_its_row_and_back_returns() {
     opens(&mut library, "covers", PageId::Covers, &t, screen);
     opens(&mut library, "progress_bars", PageId::ProgressBars, &t, screen);
     opens(&mut library, "text_files", PageId::TextFiles, &t, screen);
+    let mut home = SettingsPage::new(&t, screen, store.clone(), library::HomePage::new(env.clone()));
+    opens(&mut home, "home_card", PageId::HomeCard, &t, screen);
     store.update_settings(|s| s.progress_sync.on = true).unwrap();
     let mut sync = SettingsPage::new(&t, screen, store.clone(), progress_sync::ProgressSyncPage::new(env.clone()));
     opens(&mut sync, "server", PageId::SyncServer, &t, screen);

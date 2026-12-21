@@ -122,6 +122,15 @@ Verso opens on **Home**:
   reading** offers up to eight books you haven't opened yet, newest first. You
   can turn **Recent books** or **Reading stats** off in **Settings → Library →
   Home**; your reading time is still recorded.
+  You can also choose which details the **Continue reading** card shows, in
+  **Settings → Library → Home → Continue reading**. The page shows a sketch of
+  the card with five places: one under the author, and two rows of two above
+  the progress bar. Tap a place to choose what it shows, or **Nothing** to
+  leave it empty. The card starts with the chapter title and the time left in
+  the book. A place stays hidden when the book has nothing to show there.
+  Chapter, page and time details appear once you have opened the book.
+  **Synopsis** can only go under the author. It fills the free space on the
+  card, and stays hidden when fewer than two lines fit.
 - **No books yet:** when the first scan finds no books, Home offers **Send
   books over Wi-Fi** and **Choose folders**.
 - **Notice bar:** a bar above the bottom cards tells you when an update is

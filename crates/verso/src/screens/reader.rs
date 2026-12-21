@@ -7,7 +7,7 @@
 //! offering KOReader's or the server's newer position), `server_sync`
 //! (progress sync's triggers) and `lifecycle`; `rg -n '^//!'` lists the rest.
 mod annotations;
-mod bars;
+pub(super) mod bars;
 mod book_language;
 mod draw;
 mod end;

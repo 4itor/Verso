@@ -51,6 +51,8 @@ impl Books {
     pub(super) fn refresh(&mut self, t: &Theme) {
         if self.is_home() {
             self.refresh_home(t);
+            // Whatever changed Home may have changed its book or its card.
+            self.ensure_synopsis_read();
             return;
         }
         self.pending_opened = false;

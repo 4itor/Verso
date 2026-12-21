@@ -690,6 +690,8 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
+        // A synopsis read that finished while Settings was up lands here.
+        self.take_synopsis(cx);
         self.take_deletes(cx);
         let Some(reader) = &mut self.reader else { return };
         if self.reader_path.as_ref().is_none_or(|path| path.exists()) {
@@ -738,6 +740,7 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
+        self.take_synopsis(cx);
         self.take_deletes(cx);
         if let Some(warm) = self.library.take_warm() {
             let waiting = self.status_waiting();

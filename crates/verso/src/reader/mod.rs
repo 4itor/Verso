@@ -1,6 +1,7 @@
 //! Reader logic independent of widgets and crengine.
 pub mod bars;
 pub mod hidden;
+pub mod reading_info;
 pub mod speed;
 use crate::document::{
     TocEntry,

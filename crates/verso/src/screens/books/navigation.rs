@@ -153,10 +153,12 @@ impl Books {
             self.progress = progress::Look::of(&settings);
             cx.redraw();
         }
-        if settings.home_recent_books != self.home_recent_books
+        if settings.home_card != self.home_card
+            || settings.home_recent_books != self.home_recent_books
             || settings.home_reading_stats != self.home_reading_stats
         {
             let stats_turned_on = settings.home_reading_stats && !self.home_reading_stats;
+            self.home_card = settings.home_card;
             self.home_recent_books = settings.home_recent_books;
             self.home_reading_stats = settings.home_reading_stats;
             if stats_turned_on {
