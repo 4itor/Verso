@@ -2,8 +2,10 @@
 //! bar's width. Drawing lives in `screens::reader::bars`.
 use super::TextMap;
 use super::hidden::{Hidden, PageNumber};
+use super::reading_info::ReadingInfo;
 use crate::clock::LocalTime;
 use crate::document::{GeneratedPages, PageMap, TocEntry};
+use crate::home_card::HomeItem;
 use crate::i18n::L10n;
 use crate::page_layout::BarItem;
 use crate::platform::Battery;
@@ -72,56 +74,50 @@ impl ItemText {
     }
 }
 
-/// Layout-dependent facts for Home. Translate durations and counts at draw
-/// time so changing language or slots doesn't require reopening the book.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReadingInfo {
-    chapter: String,
-    left: usize,
-    chapter_page: String,
-    page_total: String,
-    book_page: Option<String>,
-    percent: u32,
-    chapter_minutes: Option<u64>,
-    book_minutes: Option<u64>,
-    estimated: bool,
-}
-
 impl BarData<'_> {
+    /// What Home keeps of this page.
     pub fn reading_info(&self) -> ReadingInfo {
         let (chapter, _, end) = self.chapter();
+        let capped = |s: String| s.chars().take(ReadingInfo::MAX_CHARS).collect();
         ReadingInfo {
-            chapter: chapter.head + &chapter.tail,
+            chapter_head: capped(chapter.head),
+            chapter_tail: capped(chapter.tail),
             left: self.remaining_pages(end),
             chapter_page: self.text(BarItem::PageInChapter).map(|t| t.tail).unwrap_or_default(),
             page_total: self.hidden().label(self.page, self.pages),
             book_page: self.text(BarItem::BookPage).map(|t| t.tail),
-            percent: self.percent(),
             chapter_minutes: self.minutes_left(true),
             book_minutes: self.minutes_left(false),
             estimated: self.speed_estimated,
         }
     }
 
-    pub fn home_text(&self, item: BarItem, info: Option<&ReadingInfo>) -> Option<ItemText> {
-        Some(match item {
-            BarItem::Author | BarItem::BookTitle | BarItem::Battery | BarItem::Clock12 | BarItem::Clock24 => {
-                return self.text(item);
+    /// The text for `item` on Home, where the bars have only the interface
+    /// language to work with: everything about the book comes from `info`,
+    /// saved with its last presented position. Series and Synopsis have no
+    /// bar wording, so Home words them in the screens layer
+    /// (`screens::books::continue_card`).
+    pub fn home_text(&self, item: HomeItem, info: Option<&ReadingInfo>) -> Option<ItemText> {
+        Some(match item.bar_item()? {
+            BarItem::ChapterTitle => {
+                ItemText { head: info?.chapter_head.clone(), tail: info?.chapter_tail.clone(), battery: None }
             }
-            BarItem::ChapterTitle => ItemText::title(&info?.chapter),
             BarItem::ChapterPagesLeft => ItemText {
-                head: info?.chapter.clone(),
-                tail: format!(" · {}", self.l10n.count("reader-bar-chapter-pages-left", info?.left)),
+                head: info?.chapter_head.clone(),
+                tail: format!(
+                    "{} · {}",
+                    info?.chapter_tail,
+                    self.l10n.count("reader-bar-chapter-pages-left", info?.left)
+                ),
                 battery: None,
             },
             BarItem::PagesLeft => ItemText::short(self.l10n.count("reader-bar-pages-left", info?.left)),
             BarItem::PageInChapter => ItemText::short(info?.chapter_page.clone()),
             BarItem::PageTotal => ItemText::short(info?.page_total.clone()),
             BarItem::BookPage => ItemText::short(info?.book_page.clone()?),
-            BarItem::Percent => ItemText::short(format!("{}%", info.map_or(self.progress / 100, |i| i.percent))),
             BarItem::TimeLeftChapter | BarItem::TimeLeftBook => {
                 let info = info?;
-                let (minutes, key) = if item == BarItem::TimeLeftChapter {
+                let (minutes, key) = if item == HomeItem::TimeLeftChapter {
                     (info.chapter_minutes?, "reader-bar-time-left-chapter")
                 } else {
                     (info.book_minutes?, "reader-bar-time-left-book")
@@ -129,7 +125,11 @@ impl BarData<'_> {
                 let time = self.duration(minutes, info.estimated);
                 ItemText::short(self.l10n.fmt(key, &[("time", time.into())]))
             }
+            // The other bar items (titles, percent, clocks, battery) are not
+            // offered on Home, and `bar_item` above never maps to them.
+            _ => return None,
         })
+        .filter(|t| !t.head.is_empty() || !t.tail.is_empty())
     }
 
     /// The chapter around the page: (name, first page, end page). Before the
@@ -639,16 +639,25 @@ mod tests {
 
     #[test]
     fn home_matches_the_reader_without_the_open_book() {
-        let (toc, map) = (toc_with_positions(), text_map());
+        let (mut toc, map) = (toc_with_positions(), text_map());
+        // Numbered, so its part leads the name and gives way first.
+        toc[1].title = "IV".into();
         let d =
             BarData { offset: Some(7000), text: Some(&map), speed: Some(20.0), speed_estimated: true, ..data(&toc, 7) };
         let info = d.reading_info();
-        let home = BarData { title: d.title, author: d.author, ..Default::default() };
-        for item in BarItem::ALL {
-            let line = home.home_text(item, Some(&info)).map(|t| t.head + &t.tail).unwrap_or_default();
-            assert_eq!(line, text(&d, item), "{item:?}");
+        let home = BarData::default();
+        for item in HomeItem::ALL {
+            let reader = item.bar_item().and_then(|i| d.text(i));
+            assert_eq!(home.home_text(item, Some(&info)), reader, "{item:?}");
         }
-        assert_eq!(home.home_text(BarItem::ChapterPagesLeft, None), None);
+        assert_eq!(home.home_text(HomeItem::ChapterPagesLeft, None), None);
+        // Home words Series and Synopsis itself; the bars have no text for them.
+        assert_eq!(home.home_text(HomeItem::Series, Some(&info)), None);
+        assert_eq!(home.home_text(HomeItem::Synopsis, Some(&info)), None);
+        // An empty name takes no line.
+        assert_eq!(home.home_text(HomeItem::ChapterTitle, Some(&ReadingInfo::default())), None);
+        toc[1].title = "x".repeat(5_000);
+        assert_eq!(data(&toc, 7).reading_info().chapter_head.len(), ReadingInfo::MAX_CHARS);
     }
 
     #[test]

@@ -19,8 +19,8 @@ behaviour on other models is **(to verify)**.
   the ELF.
 - **Firmware:** 5.16.3+ (hard-float), plus older models on their last
   soft-float firmware (library scriptlet via Universal Hotfix or KUAL; KPM
-  isn't built for them): PW3, Basic 2, Oasis 1 and 2 on 5.16.2.1.1 (Oasis 2
-  reported working; the rest emulator-checked only), Voyage on 5.13.6, PW2 and
+  isn't built for them): PW3, Basic 2, Oasis 1 and 2 on 5.16.2.1.1 (PW3 and
+  Oasis 2 reported working; the rest emulator-checked only), Voyage on 5.13.6, PW2 and
   Basic 1 on 5.12.2.2. The title bar clock redraws over Verso each
   minute on 5.13.6 (`verso-titlebar` shrinks it below 5.12.4).
 - **Tested device (measured):** Paperwhite 6 (*Sangria*, platform *Bellatrix4*,

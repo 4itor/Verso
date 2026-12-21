@@ -57,6 +57,7 @@ use verso_update::check::Offer;
 
 mod actions;
 mod browse;
+pub(crate) mod continue_card;
 mod cover_draw;
 mod folder_tile;
 mod gesture;
@@ -71,6 +72,7 @@ mod rows;
 mod screen;
 mod selection;
 mod sheets;
+mod synopsis;
 mod text;
 mod thumbnails;
 use browse::GroupTile;
@@ -297,7 +299,13 @@ pub struct Books {
     progress: progress::Look,
     /// Show Recent books / Start reading on Home (Settings → Library → Home).
     home_recent_books: bool,
-    home_lines: [Option<crate::page_layout::BarItem>; 2],
+    /// What the Continue reading card shows (Settings → Library → Home).
+    home_card: crate::home_card::HomeCard,
+    /// The saved synopsis excerpt for the card (`home-synopsis.json`),
+    /// loaded at startup so Home's first frame can show it.
+    home_synopsis: Option<crate::store::Synopsis>,
+    /// The synopsis read running on its thread; one at a time.
+    synopsis_read: Option<synopsis::Read>,
     /// Show the Reading stats card on Home (Settings → Library → Home).
     home_reading_stats: bool,
     /// Tiles or rows in Library and Search, chosen in the sort menu.
@@ -496,6 +504,9 @@ impl Books {
         let library = library.unwrap_or_else(|| store.library_worker(worker.waker()));
         let worker_us = t_lib.elapsed().as_micros();
         let navigation_writer = NavigationWriter::new(store.clone(), worker.waker());
+        // Loaded before the first layout: the stacked card reserves the
+        // excerpt's lines from the first frame.
+        let home_synopsis = store.home_synopsis();
         let cy = t.top_bar / 2;
         let narrow = screen.w < t.mm(100.0);
         // Read before the tray is placed: on a narrow screen the Catalogs
@@ -591,7 +602,9 @@ impl Books {
             format_tags: settings.format_tags,
             progress: progress::Look::of(&settings),
             home_recent_books: settings.home_recent_books,
-            home_lines: settings.home_lines,
+            home_card: settings.home_card,
+            home_synopsis,
+            synopsis_read: None,
             home_reading_stats: settings.home_reading_stats,
             view: settings.library_view,
             sort_keys: sort::Keys::default(),

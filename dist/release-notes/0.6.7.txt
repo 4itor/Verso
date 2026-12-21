@@ -1,0 +1,15 @@
+Verso 0.6.7 lets you choose what Home's Continue reading card shows, and
+adds progress bars under Recent books.
+
+## New
+- Home's Continue reading card now has five places you can set. Choose what
+  each shows, such as the chapter title, time left in the book, series or a
+  short synopsis, in Settings > Library > Home > Continue reading.
+- Recent books on Home now show a progress bar, following Settings > Library >
+  Progress bars.
+- Updated Spanish and Catalan translations.
+
+## Fixed
+- Wi-Fi transfer now lets phones pick FB2 files in the Books file picker.
+- A catalogue server that can't be reached now says so, instead of blaming
+  the network's internet access.

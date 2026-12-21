@@ -159,7 +159,11 @@ impl ClientError {
             ClientError::Fetch(FetchError::TooLarge(_)) => "too large".into(),
             ClientError::Fetch(FetchError::Status(code)) => code.to_string(),
             ClientError::Fetch(FetchError::Insecure(_)) => "not HTTPS".into(),
-            ClientError::Fetch(FetchError::Unreachable(_)) => "unreachable".into(),
+            // Refused, no route or DNS: `reason` names it without the URL.
+            ClientError::Fetch(e @ FetchError::Unreachable(_)) => match e.reason() {
+                reason if reason == "unreachable" => reason,
+                reason => format!("unreachable, {reason}"),
+            },
             ClientError::Fetch(FetchError::Tls(_)) => "TLS failed".into(),
             ClientError::Fetch(FetchError::Other(_)) => "bad response".into(),
             ClientError::Save(SaveError::Fetch(e)) => ClientError::Fetch(e.clone()).kind(),

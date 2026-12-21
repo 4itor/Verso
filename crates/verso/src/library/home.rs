@@ -20,7 +20,7 @@ pub const MAX_BOOKS: usize = if RECENT_CANDIDATES > SHELF { RECENT_CANDIDATES + 
 #[serde(default)]
 pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reading_info: Option<Box<crate::reader::bars::ReadingInfo>>,
+    pub reading_info: Option<Box<crate::reader::reading_info::ReadingInfo>>,
     pub has_position: bool,
     pub progress: u32,
     pub last_opened: u64,
@@ -98,8 +98,10 @@ fn stripped(book: &Book) -> Book {
             // different valid one.
             cover: m.cover.clone().filter(|c| c.chars().count() <= 512),
             synopsis: m.synopsis,
-            series: String::new(),
-            series_index: String::new(),
+            // The Continue reading card's Series slot reads these from Home,
+            // without opening the book; kept, capped like the title.
+            series: m.series.chars().take(128).collect(),
+            series_index: m.series_index.chars().take(32).collect(),
             author_sort: String::new(),
             creators: Vec::new(),
             subjects: Vec::new(),
@@ -694,8 +696,11 @@ mod tests {
         let entry = Entry::new(&b, &BookState::default());
         assert_eq!(entry.book.metadata.title, "Title 1");
         assert_eq!(entry.book.metadata.authors, "Brandon Sanderson");
-        assert!(entry.book.metadata.series.is_empty());
-        assert!(entry.book.metadata.series_index.is_empty());
+        // The card's series slot: kept, bounded like the other shown fields.
+        assert_eq!(
+            (entry.book.metadata.series.as_str(), entry.book.metadata.series_index.as_str()),
+            ("Mistborn", "3.0")
+        );
         assert!(entry.book.metadata.author_sort.is_empty());
         assert!(entry.book.metadata.creators.is_empty() && entry.book.metadata.subjects.is_empty());
         // Opening a Home book reads these two, so they stay, bounded.
@@ -712,5 +717,9 @@ mod tests {
         assert_ne!(key(&b), key(&Book { metadata: Metadata { cover: None, ..b.metadata.clone() }, ..b.clone() }));
         b.metadata.cover = Some("c".repeat(513));
         assert!(Entry::new(&b, &BookState::default()).book.metadata.cover.is_none());
+        b.metadata.series = "s".repeat(200);
+        b.metadata.series_index = "9".repeat(40);
+        let capped = Entry::new(&b, &BookState::default()).book;
+        assert_eq!((capped.metadata.series.chars().count(), capped.metadata.series_index.chars().count()), (128, 32));
     }
 }

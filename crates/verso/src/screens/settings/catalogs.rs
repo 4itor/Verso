@@ -68,7 +68,7 @@ impl TestError {
             TestError::NoConnection => l10n.t("online-err-no-connection").into_owned(),
             TestError::Fetch(F::Tls(_)) => l10n.fmt("online-err-tls", &[("device", dev.into())]),
             TestError::Fetch(F::Timeout) => l10n.t("online-err-timeout").into_owned(),
-            TestError::Fetch(F::Unreachable(_)) => l10n.t("online-err-unreachable").into_owned(),
+            TestError::Fetch(F::Unreachable(_)) => l10n.t("catalog-test-unreachable").into_owned(),
             TestError::Fetch(F::Status(429)) => l10n.t("online-err-busy").into_owned(),
             TestError::Fetch(F::Status(code)) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
             TestError::Fetch(F::TooLarge(_)) => l10n.t("online-err-too-large").into_owned(),
@@ -946,7 +946,10 @@ impl Page for CatalogPage {
         let note = match (self.testing, &self.tested) {
             (Some(_), _) => l10n.t("catalog-testing").into_owned(),
             (None, Some(Ok(()))) => l10n.t("catalog-test-ok").into_owned(),
-            (None, Some(Err(e))) => l10n.fmt("catalog-test-error", &[("error", e.message(l10n).into())]),
+            // Some of the messages end in a full stop, which the note adds.
+            (None, Some(Err(e))) => {
+                l10n.fmt("catalog-test-error", &[("error", e.message(l10n).trim_end_matches('.').into())])
+            }
             (None, None) => l10n.t("catalog-test-idle").into_owned(),
         };
         rows.push(

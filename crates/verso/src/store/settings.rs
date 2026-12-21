@@ -114,7 +114,10 @@ pub struct Settings {
     pub library_progress_by_length: bool,
     /// Show the Recent books (or Start reading) grid on Home. Settings → Library → Home.
     pub home_recent_books: bool,
-    pub home_lines: [Option<BarItem>; 2],
+    /// What Continue reading's card on Home shows: the item under the
+    /// author and the two rows above the progress bar.
+    /// Settings → Library → Home.
+    pub home_card: crate::home_card::HomeCard,
     /// List `.txt` files as books. Settings → Library → Text files, like the one below.
     pub text_files: bool,
     /// The smallest `.txt` listed, in KB; 0 lists every size, at most
@@ -323,7 +326,7 @@ impl Default for Settings {
             library_progress_style: ProgressStyle::default(),
             library_progress_by_length: false,
             home_recent_books: true,
-            home_lines: [None; 2],
+            home_card: crate::home_card::HomeCard::default(),
             text_files: true,
             text_files_min_kb: TextFiles::DEFAULT_MIN_KB,
             home_reading_stats: true,
@@ -1032,7 +1035,7 @@ mod tests {
                 "library_progress_style",
                 "library_progress_by_length",
                 "home_recent_books",
-                "home_lines",
+                "home_card",
                 "text_files",
                 "text_files_min_kb",
                 "home_reading_stats",
@@ -1398,8 +1401,12 @@ mod tests {
         settings.tap_zones = TapZones::Mirrored;
         settings.bookmark_corner = false;
         settings.rtl_page_turns = false;
-        assert_eq!(settings.home_lines, [None; 2]);
-        settings.home_lines = [Some(BarItem::ChapterPagesLeft), Some(BarItem::TimeLeftBook)];
+        assert_eq!(settings.home_card, crate::home_card::HomeCard::default());
+        settings.home_card.under_author = Some(crate::home_card::HomeItem::Series);
+        settings.home_card.rows = [
+            [Some(crate::home_card::HomeItem::ChapterPagesLeft), None],
+            [Some(crate::home_card::HomeItem::TimeLeftBook), Some(crate::home_card::HomeItem::BookPage)],
+        ];
         settings.home_recent_books = false;
         settings.home_reading_stats = false;
         let json = serde_json::to_string(&settings)?;
@@ -1409,7 +1416,7 @@ mod tests {
             (restored.page_flash, restored.tap_zones, restored.bookmark_corner, restored.rtl_page_turns),
             (6, TapZones::Mirrored, false, false)
         );
-        assert_eq!(restored.home_lines, settings.home_lines);
+        assert_eq!(restored.home_card, settings.home_card);
         assert_eq!((restored.home_recent_books, restored.home_reading_stats), (false, false));
         // The daily goal starts off, round-trips and stays within 8 hours.
         assert_eq!(restored.daily_reading_goal_mins, 0);

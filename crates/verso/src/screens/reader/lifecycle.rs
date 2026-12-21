@@ -30,7 +30,9 @@ impl Reader {
             self.store.l10n(),
         );
         let position = Presented {
-            reading_info: Some(Box::new(data.reading_info())),
+            // Without the Contents the chapter would read as the whole book;
+            // their arrival saves again.
+            reading_info: (!self.contents_pending).then(|| Box::new(data.reading_info())),
             position: page.position.clone(),
             page: page.number,
             progress,

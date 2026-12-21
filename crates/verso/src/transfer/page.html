@@ -441,7 +441,8 @@ footer a { color: inherit; }
         <div class="drop-main">
           <span data-i18n="web-books-drop">Drop books here, or</span>
           <button type="button" class="primary" id="book-pick" data-i18n="web-choose-files">Choose files</button>
-          <input type="file" id="book-input" accept=".epub,.pdf,.fb2,.fbz,.zip,.cbz,.cbt,.md,.markdown,.txt" multiple hidden>
+          <!-- No accept filter: phones grey out extensions they have no file type for (.fb2). queueFiles checks names. -->
+          <input type="file" id="book-input" multiple hidden>
         </div>
         <p class="drop-hint" data-i18n="web-books-formats">Accepts .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown, and .txt files.</p>
         <div class="drop-dest">

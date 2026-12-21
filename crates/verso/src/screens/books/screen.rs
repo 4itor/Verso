@@ -379,8 +379,12 @@ impl Screen for Books {
             } else {
                 t.small.weight(Weight::SemiBold)
             };
-            // Home shows no progress bars or ticks.
-            let fill = progress::Fill::of(self.states.get(&book.id), self.progress).filter(|_| !self.is_home());
+            // Home has no cached states, only its summary's statuses.
+            let fill = if self.is_home() {
+                home_entry.and_then(|e| progress::Fill::on_home(&e.status))
+            } else {
+                progress::Fill::of(state, self.progress)
+            };
             if let Some(fill) = fill {
                 // A solid bar being read sits flush under the cover; a
                 // finished one, and dots always, leave a paper gap the
@@ -686,6 +690,8 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
+        // A synopsis read that finished while Settings was up lands here.
+        self.take_synopsis(cx);
         self.take_deletes(cx);
         let Some(reader) = &mut self.reader else { return };
         if self.reader_path.as_ref().is_none_or(|path| path.exists()) {
@@ -734,6 +740,7 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
+        self.take_synopsis(cx);
         self.take_deletes(cx);
         if let Some(warm) = self.library.take_warm() {
             let waiting = self.status_waiting();

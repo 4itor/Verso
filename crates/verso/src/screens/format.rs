@@ -15,6 +15,7 @@ use crate::annotations::{Color, Style};
 use crate::clock::LocalDateTime;
 use crate::dictionary::downloads::InstallError;
 use crate::dictionary::languages::normalize_language;
+use crate::home_card::HomeItem;
 use crate::i18n::L10n;
 use crate::library::Metadata;
 use crate::library::groups::{Browse, Group, ReadingStatus};
@@ -161,6 +162,16 @@ pub fn bar_item_label(item: BarItem, l10n: L10n) -> Cow<'static, str> {
         BarItem::Battery => "bar-item-battery",
     };
     l10n.t(key)
+}
+
+/// Home card item name in Settings: the reader bar's own name where it has
+/// one, and Series and Synopsis their own.
+pub fn home_item_label(item: HomeItem, l10n: L10n) -> Cow<'static, str> {
+    match item.bar_item() {
+        Some(bar) => bar_item_label(bar, l10n),
+        None if item == HomeItem::Series => l10n.t("home-item-series"),
+        None => l10n.t("home-item-synopsis"),
+    }
 }
 
 /// Annotation style label.

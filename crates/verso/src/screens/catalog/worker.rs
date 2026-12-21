@@ -53,7 +53,7 @@ impl FetchFail {
             FetchFail::NoConnection => l10n.t("online-err-no-connection").into_owned(),
             FetchFail::Fetch(F::Tls(_)) => l10n.fmt("online-err-tls", &[("device", dev.into())]),
             FetchFail::Fetch(F::Timeout) => l10n.t("online-err-timeout").into_owned(),
-            FetchFail::Fetch(F::Unreachable(_)) => l10n.t("online-err-unreachable").into_owned(),
+            FetchFail::Fetch(F::Unreachable(_)) => l10n.t("catalog-test-unreachable").into_owned(),
             FetchFail::Fetch(F::Status(429)) => l10n.t("online-err-busy").into_owned(),
             FetchFail::Fetch(F::Status(code)) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
             FetchFail::Fetch(F::TooLarge(_)) => l10n.t("online-err-too-large").into_owned(),

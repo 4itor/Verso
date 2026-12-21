@@ -56,12 +56,12 @@ instead.
   permission or database error, run each one as
   `/var/local/kmc/bin/su -c "<command>"` instead.
 - **KPM without Wi-Fi:** this needs kTerm already installed, or SSH. Download
-  the `.kpkg` file from the release, such as `verso-0.6.6.kpkg`. Copy it over
+  the `.kpkg` file from the release, such as `verso-0.6.7.kpkg`. Copy it over
   USB to the top folder of the Kindle drive, next to the `documents` folder,
   not inside it. Keep its name exactly as it is; some browsers add `.gz` or
   `.tar` to it, so remove anything added. Eject the Kindle, open kTerm and run
   the command with the real file name, for example
-  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.6.kpkg`.
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.7.kpkg`.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
@@ -122,12 +122,15 @@ Verso opens on **Home**:
   reading** offers up to eight books you haven't opened yet, newest first. You
   can turn **Recent books** or **Reading stats** off in **Settings → Library →
   Home**; your reading time is still recorded.
-  In the same settings, you can choose up to two lines to show above the
-  **Continue reading** progress bar. Each line offers the same choices as the
-  reader’s top and bottom bars. Both start at **Nothing**. For example, choose
-  **Chapter and pages left** for the first line and **Time left in book** for
-  the second. If a detail is unavailable, the line stays hidden. You may need
-  to open the book once before chapter and time details appear.
+  You can also choose which details the **Continue reading** card shows, in
+  **Settings → Library → Home → Continue reading**. The page shows a sketch of
+  the card with five places: one under the author, and two rows of two above
+  the progress bar. Tap a place to choose what it shows, or **Nothing** to
+  leave it empty. The card starts with the chapter title and the time left in
+  the book. A place stays hidden when the book has nothing to show there.
+  Chapter, page and time details appear once you have opened the book.
+  **Synopsis** can only go under the author. It fills the free space on the
+  card, and stays hidden when fewer than two lines fit.
 - **No books yet:** when the first scan finds no books, Home offers **Send
   books over Wi-Fi** and **Choose folders**.
 - **Notice bar:** a bar above the bottom cards tells you when an update is
@@ -257,7 +260,8 @@ only such files is hidden.
     PDF, CBZ or FB2, in the bottom-left corner of its cover. In List view the
     format follows the author. EPUB books show no format, since most books are
     EPUBs. A book's **Details** always name its format.
-- **Progress bars** appear under covers, and under rows in List view. In
+- **Progress bars** appear under covers, and under rows in List view. **Recent
+  books** on Home show them too. In
   **Settings → Library → Progress bars**, choose a **Style**: *Solid* (default)
   or *Dotted*, where the read part shows as larger dots. **Bar length follows
   book length** (off by default) gives longer books longer bars, with about a
