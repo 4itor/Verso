@@ -244,11 +244,18 @@ impl Books {
                 && !self.in_groups()
                 && let Some(path) = &self.navigation.folder
             {
+                // The store folder's real path (.kobo/kepub) stays hidden:
+                // its localized name is the complete value shown.
+                let value = if files::is_store_books_folder(path) {
+                    folder_name(path, cx.l10n)
+                } else {
+                    path.display().to_string()
+                };
                 self.overlay = Some(Overlay::Details(Details::from_text(
                     cx.theme,
                     self.screen,
                     &cx.l10n.t("library-folder-path"),
-                    path.display().to_string(),
+                    value,
                 )));
                 return Action::None;
             }

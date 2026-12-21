@@ -25,13 +25,15 @@ fn multiple_folders_spaces_overlaps_and_partial_failure() -> Result<()> {
     fixture(&documents.join("same.epub"), "<package/>", &[])?;
     fixture(&library.join("same.epub"), "<package/>", &[])?;
     let roots = vec![root.clone(), documents, library.clone()];
-    let first = scan_roots(&roots, None, &TextFiles::default(), &Default::default(), false, &|| false, |_| {}).unwrap();
+    let first =
+        scan_roots(&roots, None, &TextFiles::default(), None, &Default::default(), false, &|| false, |_| {}).unwrap();
     assert_eq!(first.index.books.len(), 2);
     assert_ne!(first.index.books[0].id, first.index.books[1].id);
     assert!(first.missing.is_empty());
     std::fs::rename(&library, root.join("offline"))?;
     // Enumerate only the original roots: the inaccessible one retains its entry.
-    let next = scan_roots(&roots[1..], None, &TextFiles::default(), &first.index, false, &|| false, |_| {}).unwrap();
+    let next =
+        scan_roots(&roots[1..], None, &TextFiles::default(), None, &first.index, false, &|| false, |_| {}).unwrap();
     assert_eq!(next.index.books.iter().filter(|b| b.available).count(), 2);
     assert!(!next.errors.is_empty());
     assert_eq!(next.missing, [library], "a folder that's gone is reported as missing");
@@ -155,7 +157,7 @@ fn large_offline_index_retains_identities_and_cancels_before_publishing() {
         ..Default::default()
     };
     let scanned =
-        scan_roots(std::slice::from_ref(&root), None, &TextFiles::default(), &previous, false, &|| false, |_| {})
+        scan_roots(std::slice::from_ref(&root), None, &TextFiles::default(), None, &previous, false, &|| false, |_| {})
             .unwrap();
     assert_eq!(scanned.metadata_reads, 0);
     assert_eq!(scanned.index.books.len(), previous.books.len());
@@ -170,7 +172,7 @@ fn large_offline_index_retains_identities_and_cancels_before_publishing() {
         checks.get() > 20
     };
     assert!(
-        scan_roots(&[root], None, &TextFiles::default(), &previous, false, &cancelled, |_| published.set(true))
+        scan_roots(&[root], None, &TextFiles::default(), None, &previous, false, &cancelled, |_| published.set(true))
             .is_none()
     );
     assert!(!published.get(), "a cancelled retained-index rebuild must not publish a checkpoint");
@@ -350,7 +352,7 @@ fn unchanged_covers_skip_decoding_and_visible_failures_repair_once() -> Result<(
     finished(&worker);
     let (rebuilt, _) = worker.take_home().expect("a summary without a scope is rebuilt");
     assert!(rebuilt.library_scope.is_some());
-    assert!(!rebuilt.library_counts_stale(std::slice::from_ref(&books), store.settings().text_files()));
+    assert!(!rebuilt.library_counts_stale(&store.settings().library_scope(std::slice::from_ref(&books))));
     assert_eq!(store.home_summary(), Some(rebuilt));
     drop(worker);
     // Changing roots across a restart without changing the book list still
@@ -359,7 +361,7 @@ fn unchanged_covers_skip_decoding_and_visible_failures_repair_once() -> Result<(
     let worker = Worker::new(store.clone(), roots.clone(), Waker::new(|| {}));
     finished(&worker);
     let (rebuilt, _) = worker.take_home().expect("stale library_scope across restart is rebuilt");
-    assert!(!rebuilt.library_counts_stale(&roots, store.settings().text_files()));
+    assert!(!rebuilt.library_counts_stale(&store.settings().library_scope(&roots)));
     assert_eq!(rebuilt.library_scope.as_ref().map(|s| &s.roots), Some(&roots));
     assert_eq!(store.home_summary(), Some(rebuilt));
     drop(worker);
@@ -575,6 +577,8 @@ fn the_idle_cover_branch_finishes_the_startup_identity_work() -> Result<()> {
         store: store.clone(),
         roots: vec![books],
         text_files: store.settings().text_files(),
+        store_books: None,
+        show_store_books: true,
         stretch_covers: false,
         tile_sizes: Vec::new(),
         index,
@@ -700,4 +704,8 @@ fn yield_point_cancels_in_progress_scan_when_roots_change() {
     assert!(worker.set_roots(vec![PathBuf::from("/new-library")]));
     assert!(channel.yield_point(), "set_roots cancels an in-progress scan at the next yield point");
     assert!(worker.state().requested, "cancelled scan stays requested for the new roots");
+    let worker = Worker::stub();
+    let channel = Channel { shared: worker.inner.shared.clone(), waker: Waker::new(|| {}), waited: Default::default() };
+    assert!(worker.set_show_store_books(true));
+    assert!(channel.yield_point(), "so does showing or hiding store books");
 }

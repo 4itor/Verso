@@ -374,6 +374,23 @@ fn long_book_details_are_cut_at_a_character_boundary() {
     assert_eq!((details.title, details.authors), ("字".repeat(341), "Ann".into()));
 }
 
+/// Store books are extensionless EPUBs, so both the syncable formats and
+/// Readest (EPUB only) take them; a file with an extension in the same
+/// folder is not a store book.
+#[test]
+fn sync_takes_store_books_as_epubs() {
+    let store = Path::new("/mnt/onboard/.kobo/kepub");
+    let _store = crate::platform::storage::override_store_books(store);
+    let book = store.join("2edaaf40-6f9e-4f2e");
+    assert!(syncable(&book));
+    let config = Config { preset: Preset::Readest, ..Default::default() };
+    assert!(config.takes(&book));
+    assert!(!config.takes(&store.join("book.fb2")));
+    assert!(!syncable(&store.join("notes.txt")), "text files never sync");
+    assert!(!syncable(Path::new("/books/notes.txt")));
+    assert!(!config.takes(Path::new("/books/novel.fb2")), "Readest takes EPUB only");
+}
+
 #[test]
 fn book_details_follow_the_preset_across_restarts() -> anyhow::Result<()> {
     let mut config = Config::default();

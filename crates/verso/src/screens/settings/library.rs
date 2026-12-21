@@ -1,4 +1,5 @@
-//! Settings → Library: links to the library folders, text files, Home,
+//! Settings → Library: links to the library folders, text files, the
+//! Kobo/Tolino Store books switch with its hidden protected count, Home,
 //! Covers, Progress bars, Catalogs, Calibre and the KOReader import; the Home, Covers and
 //! Progress bars pages; and the Library folders screen, the one settings page
 //! that pages, since it's a list rather than settings. Home also has Reset
@@ -45,6 +46,13 @@ fn folders_note(l10n: L10n) -> String {
     l10n.fmt("library-folders-note", &[("device", dev.into())])
 }
 
+/// The DRM-protected store books the library hides, from the index the worker
+/// last published: read without touching the disk, and 0 while no worker runs
+/// (nothing has been scanned yet).
+fn hidden_store_books(store: &Store) -> usize {
+    store.running_library_worker().map_or(0, |worker| worker.hidden_store_books())
+}
+
 pub(super) fn folders_summary(count: usize, l10n: L10n) -> String {
     l10n.count("library-folders-count", count)
 }
@@ -83,11 +91,15 @@ pub(super) fn summary(s: &Settings, store: &Store) -> String {
 pub(super) struct LibraryPage {
     env: Env,
     import: Option<ImportSheet>,
+    /// The hidden store-book count the page last drew; a new one redraws the
+    /// note. The rows read the worker's current count.
+    hidden_store_books: usize,
 }
 
 impl LibraryPage {
     pub(super) fn new(env: Env) -> Self {
-        Self { env, import: None }
+        let hidden_store_books = hidden_store_books(&env.store);
+        Self { env, import: None, hidden_store_books }
     }
 
     fn import_closed(&mut self, outcome: Outcome, cx: &mut EventCx) {
@@ -107,21 +119,36 @@ impl Page for LibraryPage {
     fn sections(&self) -> Vec<Section> {
         let store = &self.env.store;
         let l10n = store.l10n();
+        let settings = store.settings();
+        let mut first = vec![
+            Row::link("folders", PageId::LibraryFolders.title(l10n))
+                .value(PageId::LibraryFolders.summary(store))
+                .keywords(l10n.keywords("library-kw-folders"))
+                .opens(PageId::LibraryFolders),
+            Row::link("text_files", PageId::TextFiles.title(l10n))
+                .value(PageId::TextFiles.summary(store))
+                .keywords(l10n.keywords("library-kw-text-files"))
+                .opens(PageId::TextFiles),
+        ];
+        // The device store's folder (Kobo's .kobo/kepub) exists only on
+        // devices with a store; the switch lists its books in the library.
+        if crate::platform::storage::store_books().is_some() {
+            let hidden = hidden_store_books(store);
+            let mut row = Row::switch("store_books", l10n.t("library-store-books"), settings.show_store_books)
+                .keywords(l10n.keywords("library-kw-store-books"));
+            if hidden > 0 {
+                row = row.note(l10n.count("library-store-books-note", hidden));
+            }
+            first.push(row);
+        }
+        first.push(
+            Row::link("home", PageId::Home.title(l10n))
+                .value(PageId::Home.summary(store))
+                .keywords(l10n.keywords("library-kw-home"))
+                .opens(PageId::Home),
+        );
         vec![
-            Section::new(vec![
-                Row::link("folders", PageId::LibraryFolders.title(l10n))
-                    .value(PageId::LibraryFolders.summary(store))
-                    .keywords(l10n.keywords("library-kw-folders"))
-                    .opens(PageId::LibraryFolders),
-                Row::link("text_files", PageId::TextFiles.title(l10n))
-                    .value(PageId::TextFiles.summary(store))
-                    .keywords(l10n.keywords("library-kw-text-files"))
-                    .opens(PageId::TextFiles),
-                Row::link("home", PageId::Home.title(l10n))
-                    .value(PageId::Home.summary(store))
-                    .keywords(l10n.keywords("library-kw-home"))
-                    .opens(PageId::Home),
-            ]),
+            Section::new(first),
             Section::new(vec![
                 Row::link("covers", PageId::Covers.title(l10n))
                     .value(PageId::Covers.summary(store))
@@ -171,6 +198,11 @@ impl Page for LibraryPage {
                 let (store, waker, open) = (store.clone(), self.env.waker.clone(), self.env.open_book.clone());
                 self.import = Some(ImportSheet::open(cx.theme, cx.screen, store, waker, open, cx.l10n));
             }
+            // Books picks the change up when Settings closes, as for the
+            // text-file rule.
+            ("store_books", RowEvent::Switch(on)) => {
+                save(store, cx, "settings-what-store-books", |s| s.show_store_books = on);
+            }
             _ => {}
         }
         Action::None
@@ -203,6 +235,11 @@ impl Page for LibraryPage {
             } else if changed {
                 cx.redraw();
             }
+        }
+        let hidden = hidden_store_books(&self.env.store);
+        if hidden != self.hidden_store_books {
+            self.hidden_store_books = hidden;
+            cx.redraw();
         }
     }
 
@@ -610,6 +647,7 @@ mod tests {
     use super::super::screen::SettingsPage;
     use super::super::screen::tests::{draw, env, settle, tap};
     use super::*;
+    use crate::library::worker::Worker;
     use crate::ui::theme::PAPER;
     use std::path::PathBuf;
 
@@ -662,6 +700,48 @@ mod tests {
             let pager = s.choice.pager();
             assert!(pager.pages > 1 && s.add.rect().bottom() < pager.rect().y, "{w}x{h}");
         }
+    }
+
+    /// The Store books switch: shown only where a store folder is configured,
+    /// with a note counting the DRM-protected store books the worker hides.
+    #[test]
+    fn store_books_switch_shows_the_hidden_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+        // No store folder (a Kindle, or desktop without one): no row.
+        let mut page = SettingsPage::new(&t, screen, store.clone(), LibraryPage::new(env(&store)));
+        draw(&mut page, &t, screen);
+        assert!(!page.row_ids().contains(&"store_books"));
+        // A store folder: the switch follows the setting, and the note counts
+        // what the worker hides.
+        let kepub = dir.path().join("kepub");
+        std::fs::create_dir_all(&kepub).unwrap();
+        let _kobo = crate::platform::storage::override_store_books(&kepub);
+        let worker = Worker::stub();
+        worker.post_hidden_store_books(2);
+        store.install_library_worker(&worker);
+        let note = |page: &SettingsPage<LibraryPage>| {
+            page.page
+                .sections()
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .find(|row| row.id == "store_books")
+                .and_then(|row| row.note)
+        };
+        let mut page = SettingsPage::new(&t, screen, store.clone(), LibraryPage::new(env(&store)));
+        draw(&mut page, &t, screen);
+        assert!(page.row_ids().contains(&"store_books"));
+        assert_eq!(note(&page).as_deref(), Some("2 DRM-protected books are hidden."));
+        // Toggling off saves the setting.
+        let switch = page.control("store_books");
+        tap(&mut page, &t, screen, switch);
+        assert!(!store.settings().show_store_books);
+        // Nothing hidden: the note goes, the switch stays.
+        worker.post_hidden_store_books(0);
+        draw(&mut page, &t, screen);
+        assert!(page.row_ids().contains(&"store_books"));
+        assert_eq!(note(&page), None);
     }
 
     /// The import from KOReader: Cancel writes nothing, Import leaves out

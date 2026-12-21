@@ -860,6 +860,107 @@ fn finishing_and_unfinishing_books_and_folders() -> anyhow::Result<()> {
 }
 
 #[test]
+fn folder_mark_all_picks_the_store_folders_books_by_the_tree() -> anyhow::Result<()> {
+    let (store, root) = store_books_fixture("mark-store")?;
+    let _kobo = crate::platform::storage::override_store_books("/store");
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    let mut ids = books.folder_book_ids("/books".as_ref());
+    ids.sort_by_key(|id| id.parse::<usize>().unwrap());
+    assert_eq!(
+        ids,
+        (0..22).map(|i| i.to_string()).collect::<Vec<_>>(),
+        "the root's counts include the store folder's books"
+    );
+    assert_eq!(books.folder_book_ids("/store".as_ref()), ["20", "21"]);
+    assert_eq!(books.folder_book_ids("/books/Fiction".as_ref()).len(), 10, "an ordinary folder stays prefix-only");
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn the_store_folder_shows_its_name_and_blocks_folder_actions() -> anyhow::Result<()> {
+    let (store, root) = store_books_fixture("store-folder")?;
+    let _kobo = crate::platform::storage::override_store_books("/store");
+    // Fiction's books hide, so the store folder leads the grid: `page_start`
+    // names a page's first item only.
+    let mut index = store.library();
+    index.books.retain(|b| !b.path.starts_with("/books/Fiction"));
+    store.save_library(&index)?;
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    let store_folder = PathBuf::from("/store");
+    with_cx(&t, screen, |cx| {
+        books.navigate(Some("/books".into()), cx);
+        assert_eq!(books.folders.first(), Some(&store_folder));
+        // Every render site takes its name from one helper: the tile, the
+        // top bar, the jump sheet, the details sheet and the mark prompt.
+        assert_eq!(folder_name(&store_folder, cx.l10n), "Store books");
+        assert_eq!(books.page_start(0), "Store books");
+        books.folder_details(&store_folder, &t);
+        let details = books.details().unwrap().content.clone();
+        assert!(details.starts_with("Store books"), "{details}");
+        assert!(!details.contains("kepub") && !details.contains(".kobo"), "the real path stays hidden: {details}");
+        books.overlay = None;
+        books.ask_mark_folder(store_folder.clone(), true, cx);
+        assert!(books.confirm().unwrap().message.contains("Store books"));
+        books.overlay = None;
+
+        // The folder menu's Select, Move, New folder, Rename and Delete are
+        // disabled, exactly like a library root's.
+        assert!(books.folder_protected(&store_folder) && !books.folder_creatable(&store_folder));
+        books.open_folder_menu(store_folder.clone(), Point::new(200, 600), &t);
+        let labels: Vec<String> = books.menu().unwrap().items.iter().map(|(_, l)| l.clone()).collect();
+        let rects = books.menu().unwrap().item_rects(&t);
+        for (i, label) in labels.iter().enumerate().skip(4) {
+            tap(&mut books, rects[i].center(), cx);
+            assert!(books.menu().is_some(), "tapping disabled {label} keeps the menu open");
+        }
+        assert!(
+            books.selection.is_none() && !books.carrying() && books.name_sheet().is_none() && books.confirm().is_none()
+        );
+        books.overlay = None;
+        books.start_selection(Target::Folder(store_folder.clone()), cx);
+        books.start_move(vec![Target::Folder(store_folder.clone())], cx);
+        assert!(books.selection.is_none() && !books.carrying(), "the folder cannot be selected or moved");
+
+        // Bulk selection leaves the store folder out: a tap cannot tick it
+        // and Select all skips it.
+        books.start_selection(Target::Book("0".into()), cx);
+        books.toggle_selection(0);
+        assert!(!books.selection.as_ref().unwrap().items.contains(&Target::Folder(store_folder.clone())));
+        let all = books.selection.as_ref().unwrap().all.rect().center();
+        tap(&mut books, all, cx);
+        assert!(!books.selection.as_ref().unwrap().items.contains(&Target::Folder(store_folder.clone())));
+        books.end_selection(cx);
+
+        // Paste is refused in the store folder, and no New folder is offered.
+        books.start_move(vec![Target::Book("0".into())], cx);
+        books.navigate(Some(store_folder.clone()), cx);
+        assert_eq!(books.paste_reason().as_deref(), Some("Choose a different folder"));
+        assert_eq!(books.library_subtitle(), "Choose a different folder");
+        assert!(!books.show_new_folder() && !books.new_folder.enabled);
+        // An ordinary folder still takes the same book.
+        books.navigate(Some("/books/Fiction".into()), cx);
+        assert!(books.paste_reason().is_none());
+        books.end_selection(cx);
+
+        // The "Folder path" sheet shows the name too, not .kobo/kepub.
+        books.navigate(Some(store_folder.clone()), cx);
+        let p = books.path_rect.center();
+        tap(&mut books, p, cx);
+        assert_eq!(books.details().unwrap().content, "Store books");
+        books.overlay = None;
+    });
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn pinning_books_respects_limit_and_status_rules() -> anyhow::Result<()> {
     let (store, root) = collection_fixture("pinning")?;
     let t = Theme::for_dpi(300);

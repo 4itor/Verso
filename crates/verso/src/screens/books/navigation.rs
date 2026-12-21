@@ -234,6 +234,15 @@ impl Books {
             self.library_counts_scanning = true;
             started_scan = true;
         }
+        // The store-books setting changed: the pass adds or hides the device
+        // store's books, like the text-file rule's.
+        if self.library.set_show_store_books(settings.show_store_books) {
+            log::info!("store books shown: {}", settings.show_store_books);
+            self.scanning = true;
+            self.working = true;
+            self.library_counts_scanning = true;
+            started_scan = true;
+        }
         if self.library.set_stretch_covers(settings.stretch_covers) {
             log::info!("stretch covers: {}", settings.stretch_covers);
             self.working = true;
@@ -270,8 +279,9 @@ impl Books {
         self.apply_update_status(cx);
         if let Some(mut home) = self.pending_home.take()
             && {
-                let text_files = self.store.settings().text_files();
-                let stale = home.library_counts_stale(&self.roots, text_files);
+                let settings = self.store.settings();
+                let text_files = settings.text_files();
+                let stale = home.library_counts_stale(&settings.library_scope(&self.roots));
                 if stale {
                     home.set_library_counts((0, 0, 0));
                 }
@@ -374,6 +384,13 @@ impl Books {
         }
         refreshed
     }
+    /// The search scope of `folder`: its path's subtree, plus the store
+    /// folder's books when the tree hangs the store folder from it (the
+    /// folder's counts include them, but they are not beneath it on disk).
+    pub(super) fn collection_scope(&self, folder: PathBuf) -> Scope {
+        let store_books = self.collections.store_books_under(&folder, &self.index);
+        Scope::Collection { folder, store_books }
+    }
     pub(super) fn toggle_search(&mut self, cx: &mut EventCx) {
         self.end_selection(cx);
         if let Some(search) = self.search.take() {
@@ -395,7 +412,7 @@ impl Books {
             } else if self.in_groups() {
                 self.group_scope()
             } else {
-                self.navigation.folder.clone().map(Scope::Collection)
+                self.navigation.folder.clone().map(|folder| self.collection_scope(folder))
             };
             let key = match self.navigation.browse {
                 _ if here.is_none() => "library-scope-folder",

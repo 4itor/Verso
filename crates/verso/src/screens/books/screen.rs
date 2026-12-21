@@ -221,11 +221,11 @@ impl Screen for Books {
             search.current.draw(cx);
             let label = match &search.scope {
                 Scope::All => counted(self.books.len(), CountNoun::Result, cx.l10n),
-                Scope::Collection(folder) => {
+                Scope::Collection { folder, .. } => {
                     format!(
                         "{} · {}",
                         counted(self.books.len(), CountNoun::Result, cx.l10n),
-                        crate::gfx::isolate_bidi(&collections::name(folder))
+                        crate::gfx::isolate_bidi(&folder_name(folder, cx.l10n))
                     )
                 }
                 Scope::Group(name, _) => {
@@ -258,7 +258,7 @@ impl Screen for Books {
                 self.navigation
                     .folder
                     .as_deref()
-                    .map(collections::name)
+                    .map(|p| folder_name(p, cx.l10n))
                     .unwrap_or_else(|| cx.l10n.t("library-title").into_owned())
             };
             cx.line(
@@ -305,8 +305,10 @@ impl Screen for Books {
             }
             if let Some(path) = self.folders.get(i) {
                 let folder = &self.collections.folders[path];
-                let name = collections::name(path);
-                let parent_line = self.shared_names.contains(&name);
+                let name = folder_name(path, cx.l10n);
+                // The collision check uses the folder's own name; shared_names
+                // never counts the store folder.
+                let parent_line = self.shared_names.contains(&collections::name(path));
                 let r = self.folder_rect(cell, parent_line, t);
                 // Fields, not preview_books, so the cache can be borrowed too.
                 let picks: Vec<&Book> = self
@@ -399,7 +401,7 @@ impl Screen for Books {
             cx.line(&book.metadata.title, title_style, Rect::new(cell.x, y, cell.w, title_h), HAlign::Left);
             let authors = Rect::new(cell.x, y + title_h, cell.w, t.mm(3.2));
             cx.line(&book.metadata.authors, t.caption.gray(INK2), authors, HAlign::Left);
-            if !self.is_home() && self.selection.is_some() {
+            if !self.is_home() && self.selection.is_some() && !crate::library::format::is_store_book(&book.path) {
                 self.draw_tick(cx, Target::Book(book.id.clone()), cell, cover);
             }
         }

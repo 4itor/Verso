@@ -713,6 +713,7 @@ pub fn library_book(target: &Path, mut metadata: Metadata, fingerprint: String) 
             worker::stamp(&m)
                 .map_err(|e| Error::Io { context: "Couldn't read the saved book.", error: io::Error::other(e) })
         })?;
+    let drm_protected = metadata.drm_protected;
     Ok(Book {
         path: collections::normalize(target),
         id: String::new(),
@@ -726,6 +727,7 @@ pub fn library_book(target: &Path, mut metadata: Metadata, fingerprint: String) 
         cover: Cover::Pending,
         available: true,
         metadata_pending: false,
+        drm_protected,
     })
 }
 

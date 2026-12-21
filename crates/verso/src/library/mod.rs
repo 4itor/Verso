@@ -88,6 +88,12 @@ pub struct Metadata {
     /// absent or in records older than metadata version 6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_progression: Option<PageProgression>,
+    /// Whether the book's content is DRM-encrypted, from the metadata read
+    /// (Kobo's store DRM scrambles EPUB entries; see `library::epub`).
+    /// Persisted on [`Book`], not in the metadata record: the scan's
+    /// decisions read it there, and old records aren't re-read for it.
+    #[serde(skip)]
+    pub drm_protected: bool,
     /// The `read_metadata` version that produced this record. The scan
     /// re-reads older records in the background while they stay shown.
     pub version: u32,
@@ -215,6 +221,12 @@ pub struct Book {
     pub available: bool,
     #[serde(default)]
     pub metadata_pending: bool,
+    /// Whether the book's content is DRM-encrypted (see [`Metadata`]).
+    /// Store books are hidden while this is true; elsewhere such a book is
+    /// shown and refused when it is opened. False in records from before
+    /// the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drm_protected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -579,6 +591,7 @@ pub(crate) mod selection_tests {
             cover: Cover::Pending,
             available: true,
             metadata_pending: false,
+            drm_protected: false,
         }
     }
 }
@@ -625,6 +638,20 @@ mod tests {
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
+
+    #[test]
+    fn books_round_trip_the_drm_flag_and_old_records_default_it() {
+        let book = selection_tests::book(0);
+        let json = serde_json::to_string(&book).unwrap();
+        assert!(!json.contains("drm_protected"), "false is left out: {json}");
+        let mut drm = book.clone();
+        drm.drm_protected = true;
+        let back: Book = serde_json::from_str(&serde_json::to_string(&drm).unwrap()).unwrap();
+        assert!(back.drm_protected);
+        // A record from before the field (serialized without it) loads as false.
+        let old: Book = serde_json::from_str(&json).unwrap();
+        assert!(!old.drm_protected);
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +672,7 @@ mod identity_tests {
             cover: Cover::Pending,
             available: true,
             metadata_pending: false,
+            drm_protected: false,
         }
     }
     #[test]
@@ -947,6 +975,7 @@ mod identity_tests {
                 cover: Cover::Pending,
                 available,
                 metadata_pending: false,
+                drm_protected: false,
             }
         }
         fn annotation_identity(b: &Book) -> &str {

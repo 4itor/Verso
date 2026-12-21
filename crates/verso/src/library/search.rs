@@ -5,9 +5,14 @@
 //! `sync` runs on the UI thread when Search opens, so it only rebuilds entries
 //! whose signature changed and cleans or folds each repeated subject, author,
 //! series or genre list once.
-use std::collections::HashMap;
+//!
+//! A folder scope matches the subtree of its path, plus the store folder's
+//! books when the tree hangs the store folder from the folder without it being
+//! beneath it on disk (see `Collections::store_books_under`).
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use caseless::Caseless;
 use unicode_normalization::UnicodeNormalization;
@@ -20,7 +25,12 @@ use super::{Book, LibraryIndex, genres};
 pub enum Scope {
     #[default]
     All,
-    Collection(PathBuf),
+    Collection {
+        folder: PathBuf,
+        /// The store folder's books, when the tree hangs the store folder
+        /// from `folder` without it being beneath it on disk.
+        store_books: Option<Arc<HashSet<PathBuf>>>,
+    },
     /// A group of Browse by: its name, and its books' paths.
     Group(String, std::sync::Arc<std::collections::HashSet<PathBuf>>),
 }
@@ -157,8 +167,9 @@ impl SearchCache {
             && self.entries.get(&book.path).is_some_and(|entry| {
                 (match scope {
                     Scope::All => true,
-                    Scope::Collection(folder) => {
+                    Scope::Collection { folder, store_books } => {
                         entry.normalized_path.as_deref().unwrap_or(&book.path).starts_with(folder)
+                            || store_books.as_ref().is_some_and(|paths| paths.contains(&book.path))
                     }
                     Scope::Group(_, paths) => paths.contains(&book.path),
                 }) && (query.is_empty() || entry.contains(query))
@@ -320,9 +331,9 @@ mod tests {
         let mut index = LibraryIndex { books: vec![b.clone()], ..Default::default() };
         let mut cache = SearchCache::default();
         cache.sync(&index);
-        let scope = Scope::Collection("/books/Fiction".into());
+        let scope = Scope::Collection { folder: "/books/Fiction".into(), store_books: None };
         assert!(cache.matches(&b, "", &scope));
-        assert!(!cache.matches(&b, "", &Scope::Collection("/books/Fict".into())));
+        assert!(!cache.matches(&b, "", &Scope::Collection { folder: "/books/Fict".into(), store_books: None }));
         index.books[0].metadata.title = "Changed".into();
         cache.sync(&index);
         assert!(cache.matches(&b, "changed", &scope));
@@ -337,6 +348,52 @@ mod tests {
         index.books[0].available = false;
         cache.sync(&index);
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn folder_scope_picks_the_store_folders_books_by_the_tree() {
+        use crate::library::collections::Collections;
+        use std::path::Path;
+        let index = LibraryIndex {
+            books: [
+                ("0", "/books/loose.epub"),
+                ("1", "/books/Fiction/nested.epub"),
+                ("2", "/store/extensionless"),
+                ("3", "/other/stray.epub"),
+            ]
+            .iter()
+            .map(|(id, path)| {
+                let mut b = book(0);
+                b.id = (*id).to_string();
+                b.path = (*path).into();
+                b
+            })
+            .collect(),
+            ..Default::default()
+        };
+        // The single root's tree hangs the store folder, outside it on disk.
+        let collections = Collections::with_store_books(&index, &["/books".into()], Some(Path::new("/store")));
+        assert_eq!(collections.book_count(Some(Path::new("/books"))), 3);
+        let mut cache = SearchCache::default();
+        cache.sync(&index);
+        let scope = |folder: &str| Scope::Collection {
+            folder: folder.into(),
+            store_books: collections.store_books_under(Path::new(folder), &index),
+        };
+        let find = |id: &str| index.books.iter().find(|b| b.id == id).unwrap();
+        // The root's scope picks what its counts include, store books too.
+        let root = scope("/books");
+        assert!(cache.matches(find("0"), "", &root) && cache.matches(find("1"), "", &root));
+        assert!(cache.matches(find("2"), "", &root), "the store folder's books count in the root");
+        assert!(!cache.matches(find("3"), "", &root), "a book outside every root stays out");
+        // The store folder itself holds exactly its books.
+        let store = scope("/store");
+        assert!(cache.matches(find("2"), "", &store));
+        assert!(!cache.matches(find("0"), "", &store) && !cache.matches(find("1"), "", &store));
+        // An ordinary folder stays prefix-only.
+        let fiction = scope("/books/Fiction");
+        assert!(cache.matches(find("1"), "", &fiction));
+        assert!(!cache.matches(find("0"), "", &fiction) && !cache.matches(find("2"), "", &fiction));
     }
 
     #[test]

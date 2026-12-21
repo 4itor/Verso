@@ -1,5 +1,7 @@
 //! Local folder operations. Symlinks are counted as other files and never
-//! traversed (the library scan skips them, as `discovery` does).
+//! traversed (the library scan skips them, as `discovery` does). The device
+//! store's folder and its books are read-only: edits refuse them as source or
+//! destination.
 use super::LibraryIndex;
 use super::format::{BookFormat, TextFiles};
 use crate::store::Store;
@@ -48,7 +50,41 @@ pub fn validate_name(parent: &Path, name: &str) -> Result<PathBuf> {
 /// app removed the folder meanwhile.
 const GONE: &str = "This folder no longer exists";
 
+/// Whether `folder` is exactly the device store's book folder
+/// ([`crate::platform::storage::store_books`]). The cheap rule for paths the
+/// library itself built (its index and folder tree); for edits that may name
+/// any path, see [`in_store_books`].
+pub fn is_store_books_folder(folder: &Path) -> bool {
+    crate::platform::storage::store_books()
+        .is_some_and(|store| super::collections::normalize(folder) == super::collections::normalize(&store))
+}
+
+/// Whether `path` names the store books folder ([`is_store_books_folder`]) or
+/// something inside it. Store books belong to the store's software: moving
+/// one out of its folder would strip its format, so every edit here refuses
+/// the folder and its contents, as a source or a destination. Paths are
+/// normalized before comparing (a request may spell a path differently) and
+/// resolved when both exist, so a link into the folder is refused too.
+pub fn in_store_books(path: &Path) -> bool {
+    let Some(store) = crate::platform::storage::store_books() else { return false };
+    let store = super::collections::normalize(&store);
+    if super::collections::normalize(path).starts_with(&store) {
+        return true;
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(&store)) {
+        (Ok(path), Ok(store)) => path.starts_with(store),
+        _ => false,
+    }
+}
+
+/// Refuses an edit at or inside the store books folder; see [`in_store_books`].
+fn ensure_editable(path: &Path) -> Result<()> {
+    ensure!(!in_store_books(path), "Store books are read-only");
+    Ok(())
+}
+
 pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf> {
+    ensure_editable(parent)?;
     let path = validate_name(parent, name)?;
     match std::fs::create_dir(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(GONE),
@@ -58,6 +94,7 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf> {
 }
 
 pub fn rename_folder(path: &Path, name: &str) -> Result<PathBuf> {
+    ensure_editable(path)?;
     let parent = path.parent().context("Cannot rename a library root")?;
     if path.file_name().is_some_and(|old| old == name.trim()) {
         return Ok(path.to_owned());
@@ -163,6 +200,7 @@ pub struct BookDeletion {
 /// stay in place. A missing book file still cleans up its sidecar, reading state
 /// and index entry.
 pub fn delete_book(id: &str, path: &Path, store: &Store) -> Result<BookDeletion> {
+    ensure_editable(path)?;
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -204,6 +242,9 @@ fn remove_folder_files(path: &Path, index: &LibraryIndex) -> Deletion {
 /// worker. Only books whose files are gone lose their reading state, so a book
 /// that a failed delete left in place keeps its progress.
 pub fn delete_folder(path: &Path, index: &LibraryIndex, store: &Store) -> Deletion {
+    if in_store_books(path) {
+        return Deletion { books: Vec::new(), error: Some(anyhow::anyhow!("Store books are read-only")) };
+    }
     let deletion = remove_folder_files(path, index);
     if let Err(e) = store.remove_books(deletion.books.iter().map(|(id, _)| id.as_str())) {
         log::warn!("removing deleted books' state: {e:#}");
@@ -264,6 +305,10 @@ pub fn delete_selection(items: &[DeleteItem], index: &LibraryIndex, store: &Stor
     let mut parents = std::collections::BTreeSet::new();
     for item in items {
         let path = item.path();
+        if in_store_books(path) {
+            result.errors.push(format!("{}: Store books are read-only", path.display()));
+            continue;
+        }
         if let Some(parent) = path.parent() {
             parents.insert(parent.to_owned());
         }
@@ -472,6 +517,8 @@ fn rename_checked(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 /// Move the book and KOReader data together. Never copy across filesystems.
 pub fn move_book(path: &Path, destination: &Path, choice: Option<ClashChoice>) -> Result<MoveOutcome> {
+    ensure_editable(path)?;
+    ensure_editable(destination)?;
     move_book_with(path, destination, choice, rename_free)
 }
 fn move_book_with(
@@ -559,6 +606,8 @@ fn move_files(
     Ok(())
 }
 pub fn move_folder(path: &Path, destination: &Path, choice: Option<ClashChoice>) -> Result<MoveOutcome> {
+    ensure_editable(path)?;
+    ensure_editable(destination)?;
     let outcome = move_target(path, destination, false, choice, |target| Ok(!occupied(target)?))?;
     if let MoveOutcome::Moved(target) = &outcome {
         rename_free(path, target).context("Couldn't move folder")?;
@@ -1074,6 +1123,65 @@ mod tests {
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
+    /// Store books belong to the device's store: every edit at or inside its
+    /// folder is refused, as a source or a destination.
+    #[test]
+    fn store_books_refuse_edits_as_source_and_destination() -> Result<()> {
+        let root = temp_root("verso-store-guards");
+        let kepub = root.join(".kobo/kepub");
+        let inside = kepub.join("Sub");
+        std::fs::create_dir_all(&inside)?;
+        let book = kepub.join("2edaaf40-6f9e-4f2e");
+        std::fs::write(&book, b"book")?;
+        let dest = root.join("Dest");
+        std::fs::create_dir(&dest)?;
+        std::fs::write(dest.join("Plain.epub"), b"plain")?;
+        let store = Store::at(root.join("state"));
+        let _store = crate::platform::storage::override_store_books(&kepub);
+
+        // Creating inside the folder (or at it) is refused; its parent is fine.
+        assert!(create_folder(&kepub, "New").is_err());
+        assert!(create_folder(&inside, "New").is_err());
+        assert!(create_folder(&root.join(".kobo"), "Other")?.is_dir());
+
+        // Renaming the folder or anything in it is refused.
+        assert!(rename_folder(&kepub, "Renamed").is_err());
+        assert!(rename_folder(&inside, "Renamed").is_err());
+
+        // Deleting a store book or folder is refused, and nothing changes.
+        assert!(delete_book("book", &book, &store).is_err());
+        let deletion = delete_folder(&inside, &LibraryIndex::default(), &store);
+        assert!(deletion.error.is_some() && deletion.books.is_empty());
+        assert!(book.exists() && inside.is_dir());
+
+        // Moving out of the folder is refused, and so is moving anything in.
+        assert!(move_book(&book, &dest, None).is_err());
+        assert!(move_book(&dest.join("Plain.epub"), &kepub, None).is_err());
+        assert!(move_folder(&inside, &dest, None).is_err());
+        assert!(move_folder(&dest, &kepub, None).is_err());
+        assert!(book.exists() && inside.is_dir() && dest.join("Plain.epub").exists());
+
+        // A link into the folder is refused too.
+        #[cfg(unix)]
+        {
+            let link = root.join("Link");
+            std::os::unix::fs::symlink(&kepub, &link)?;
+            assert!(create_folder(&link, "New").is_err());
+            assert!(move_book(&dest.join("Plain.epub"), &link, None).is_err());
+            assert!(dest.join("Plain.epub").exists());
+        }
+
+        // A selection delete refuses store items too.
+        let mut store_book = crate::library::selection_tests::book(0);
+        store_book.path = book.clone();
+        let items = vec![DeleteItem::book(&store_book), DeleteItem::Folder(inside.clone())];
+        let result = delete_selection(&items, &LibraryIndex::default(), &store);
+        assert_eq!((result.deleted, result.errors.len()), (0, 2));
+        assert!(book.exists() && inside.is_dir());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     fn names(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
         let mut names = std::fs::read_dir(dir)?.map(|e| Ok(e?.file_name())).collect::<Result<Vec<_>>>()?;
         names.sort();

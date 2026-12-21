@@ -188,6 +188,12 @@ pub(super) struct Shared {
     /// The rule last asked for (at start or by `set_text_files`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) wanted_text_files: TextFiles,
+    /// A new store-books setting from Settings, used from the next pass,
+    /// and the one last asked for (at start or by `set_show_store_books`).
+    pub(super) show_store_books: Option<bool>,
+    pub(super) wanted_show_store_books: bool,
+    /// DRM-protected store books the published index hides.
+    pub(super) hidden_store_books: usize,
     /// A new stretch-covers setting from Settings, used from the next cover pass.
     pub(super) stretch_covers: Option<bool>,
     /// The stretch-covers value last asked for (at start or by `set_stretch_covers`).
@@ -272,7 +278,8 @@ impl Channel {
         self.lock().stop
     }
     /// Scan reads block while a book is open; true on shutdown, queued edits or
-    /// deletes, a sleep cover to prepare, or changed library folders or rules.
+    /// deletes, a sleep cover to prepare, or changed library folders or rules
+    /// (text files, store books).
     pub(super) fn yield_point(&self) -> bool {
         let mut state = self.lock();
         while state.paused
@@ -283,6 +290,7 @@ impl Channel {
             && state.sleep_cover_request.is_none()
             && state.roots.is_none()
             && state.text_files.is_none()
+            && state.show_store_books.is_none()
         {
             state = self.wait(state);
         }
@@ -292,6 +300,7 @@ impl Channel {
             || state.sleep_cover_request.is_some()
             || state.roots.is_some()
             || state.text_files.is_some()
+            || state.show_store_books.is_some()
         {
             // A scan was interrupted before completing; run it again after the
             // queued work or new folder/text-file settings are applied.
@@ -304,6 +313,7 @@ impl Channel {
             || state.sleep_cover_request.is_some()
             || state.roots.is_some()
             || state.text_files.is_some()
+            || state.show_store_books.is_some()
     }
     /// Fingerprint reads also yield while cover work is paused (Wi-Fi transfer)
     /// and never escalate a non-scanning edit into a full scan pass.
@@ -410,6 +420,10 @@ impl Channel {
     }
     pub(super) fn take_sleep_cover_request(&self) -> Option<SleepCoverRequest> {
         self.lock().sleep_cover_request.take()
+    }
+    /// Publishes the hidden store-book count; see [`Worker::hidden_store_books`].
+    pub(super) fn hidden_store_books(&self, count: usize) {
+        self.lock().hidden_store_books = count;
     }
     pub(super) fn sleep_pictures(&self, pictures: sleep::Pictures) {
         let mut state = self.lock();
