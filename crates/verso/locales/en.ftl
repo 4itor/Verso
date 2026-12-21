@@ -921,6 +921,7 @@ settings-what-format-tags = format tags
 settings-what-settings = settings
 settings-what-skip-hidden = skipping hidden sections
 settings-what-sleep-screen = sleep screen
+settings-what-store-books = store books
 settings-what-stretch-covers = stretch covers
 settings-what-sync-address = the sync address
 settings-what-sync-options = sync options
@@ -1133,6 +1134,12 @@ library-folders-count =
         [one] { $count } folder
        *[other] { $count } folders
     }
+library-store-books = Store books
+library-store-books-note =
+    { $count ->
+        [one] { $count } DRM-protected book is hidden.
+       *[other] { $count } DRM-protected books are hidden.
+    }
 library-covers-grids = Cover grids
 library-covers-stacked = Stacked covers
 library-covers-latest = Latest covers
@@ -1147,6 +1154,7 @@ library-covers-formats = formats
 library-koreader-import = KOReader import
 library-kw-folders = books, location, add folder
 library-kw-text-files = txt, plain text
+library-kw-store-books = kobo, kepub, drm, protected, hidden
 library-kw-home = recent, stats, reading stats
 library-kw-covers = thumbnails, badges, stretch, aspect ratio, margins
 library-kw-koreader = progress, positions, koreader

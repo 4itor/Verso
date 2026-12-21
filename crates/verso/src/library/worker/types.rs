@@ -191,7 +191,6 @@ pub(super) struct Shared {
     /// A new store-books setting from Settings, used from the next pass,
     /// and the one last asked for (at start or by `set_show_store_books`).
     pub(super) show_store_books: Option<bool>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by `set_show_store_books`, not wired yet"))]
     pub(super) wanted_show_store_books: bool,
     /// DRM-protected store books the published index hides.
     pub(super) hidden_store_books: usize,

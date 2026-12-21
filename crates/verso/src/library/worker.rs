@@ -364,7 +364,6 @@ impl Worker {
     /// Scan with store books shown or hidden (`Settings::show_store_books`),
     /// like [`Self::set_text_files`]: hidden ones become unavailable but keep
     /// their entries and reading state. Returns whether a pass started.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the Settings → Library switch isn't wired yet"))]
     pub fn set_show_store_books(&self, show: bool) -> bool {
         let mut state = self.state();
         if state.wanted_show_store_books == show {
@@ -379,7 +378,6 @@ impl Worker {
     /// How many store books the library hides as DRM-protected, from the last
     /// index the worker published: Settings → Library reads it without
     /// touching the disk.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Settings → Library doesn't show it yet"))]
     pub fn hidden_store_books(&self) -> usize {
         self.state().hidden_store_books
     }
@@ -426,6 +424,11 @@ impl Worker {
     #[cfg(test)]
     pub fn post_status(&self, status: Status) {
         self.state().status = Some(status);
+    }
+    /// Leaves a hidden store-book count for the UI, as a finished pass does.
+    #[cfg(test)]
+    pub fn post_hidden_store_books(&self, count: usize) {
+        self.state().hidden_store_books = count;
     }
     /// Marks `roots` as the last finished scan, as a pass does.
     #[cfg(test)]

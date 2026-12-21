@@ -234,6 +234,15 @@ impl Books {
             self.library_counts_scanning = true;
             started_scan = true;
         }
+        // The store-books setting changed: the pass adds or hides the device
+        // store's books, like the text-file rule's.
+        if self.library.set_show_store_books(settings.show_store_books) {
+            log::info!("store books shown: {}", settings.show_store_books);
+            self.scanning = true;
+            self.working = true;
+            self.library_counts_scanning = true;
+            started_scan = true;
+        }
         if self.library.set_stretch_covers(settings.stretch_covers) {
             log::info!("stretch covers: {}", settings.stretch_covers);
             self.working = true;
