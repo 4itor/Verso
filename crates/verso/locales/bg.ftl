@@ -2421,6 +2421,7 @@ layout-margins-cap = ПОЛЕТА
 layout-margins-mm-cap = ПОЛЕТА (ММ)
 layout-reset = Нулиране
 layout-two-pages = Две страници (хор.)
+layout-text-to-footer = Разшири до долу
 layout-tap-slot-hint = Докоснете слот, за да промените какво показва
 reader-opening-book = Отваряне на книгата
 reader-laying-out = Оформяне…
