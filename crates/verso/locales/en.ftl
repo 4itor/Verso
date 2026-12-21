@@ -1181,6 +1181,7 @@ catalog-test-error = { $error }.
 catalog-test-login = Wrong username or password
 catalog-test-forbidden = The server refused this catalogue
 catalog-test-not-a-catalog = This address isn't an OPDS catalog
+catalog-test-unreachable = Couldn't reach the server at this address.
 catalog-connected-toast = Connected: the address and login work.
 catalog-enter-password = Enter a password
 catalog-not-set = Not set

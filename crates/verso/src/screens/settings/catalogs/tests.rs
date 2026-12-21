@@ -239,6 +239,21 @@ fn test_connection_answers_on_the_page() {
     assert_eq!(toast.as_deref(), Some("This address isn't an OPDS catalog"));
     assert_eq!(screen.page.tested, Some(Err(TestError::NotCatalog)));
 
+    // Nothing listens there (port 1): the server's fault, not the internet's,
+    // and the note under the button ends in one full stop.
+    let mut catalog = sample("home");
+    catalog.url = "http://127.0.0.1:1/opds".into();
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    let toast = settle(&mut screen, &t, SCREEN);
+    let unreachable = "Couldn't reach the server at this address.";
+    assert_eq!(toast.as_deref(), Some(unreachable));
+    let sections = screen.page.sections();
+    let note = sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "test").and_then(|r| r.note.as_deref());
+    assert_eq!(note, Some(unreachable));
+
     // A real feed mislabelled `text/html` (chitanka.info): the body
     // decides, so it connects.
     let server = Server::answering(|_| Http::Answer(200, "Content-Type: text/html; charset=UTF-8\r\n".into(), feed()));

@@ -262,6 +262,8 @@ fn logged_errors_carry_no_path_or_query() {
         ClientError::Fetch(FetchError::Unreachable("http://catalogue.example:8080/opds/search?q=secret".into()));
     let kind = error.kind();
     assert!(!kind.contains("secret") && !kind.contains("/opds") && !kind.contains("?"), "{kind}");
+    let error = ClientError::Fetch(FetchError::Unreachable("No route to host (os error 113)".into()));
+    assert_eq!(error.kind(), "unreachable, no route to the host");
     assert_eq!(log_host("http://catalogue.example:8080/opds/search?q=secret"), "catalogue.example");
     assert_eq!(log_host("https://user@example.com/feed?key=1"), "example.com");
 }
