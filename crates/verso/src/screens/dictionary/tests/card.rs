@@ -356,3 +356,54 @@ fn the_pager_shows_only_for_definitions_longer_than_a_page() {
     drop(worker);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn the_text_size_row_resizes_the_text_in_place() {
+    let (root, store) = fixture();
+    let worker = Rc::new(Worker::new(store, Waker::new(|| {})));
+    let mut text = TextRenderer::new();
+    for (w, h, dpi) in [(1272, 1696, 300), (600, 800, 167), (800, 600, 167)] {
+        let (t, screen) = (Theme::for_dpi(dpi), Rect::new(0, 0, w, h));
+        let tabs = Tabs::offline(Tab::Dictionary);
+        let mut lookup = Lookup::new("boxes", worker.clone(), &t, screen, None, Default::default(), tabs)
+            .with_text_size(TextSize { fixed: None, automatic: 14 });
+        wait(&mut lookup, &t, screen);
+        draw_hints(&mut lookup, &t, screen, &mut text);
+        while lookup.paginating() {
+            lookup.on_idle(&mut text);
+        }
+        for _ in 0..3 {
+            assert!(lookup.on_key(crate::platform::KeyAction::PageNext, &t));
+        }
+        draw_hints(&mut lookup, &t, screen, &mut text);
+        let start = |l: &Lookup, page| l.pages.as_ref().unwrap().page_start(page);
+        let at = start(&lookup, 3).unwrap();
+        let aa = lookup.size_points().0;
+        assert!(tap(&mut lookup, aa, &t, screen).is_none());
+        let [less, more, automatic] = lookup.size_points().1.unwrap();
+        // Up to the largest: every size lays out, with the same text showing.
+        for pt in 15..=32 {
+            let event = tap(&mut lookup, more, &t, screen);
+            assert!(matches!(event, Some(LookupEvent::TextSize(Some(size))) if size == pt), "{w}×{h} {pt}");
+            draw_hints(&mut lookup, &t, screen, &mut text);
+            assert_eq!(lookup.layout_error, None, "{w}×{h} {pt}");
+            let page = lookup.pager.page;
+            assert!(start(&lookup, page).unwrap() <= at, "{w}×{h} {pt}");
+            assert!(start(&lookup, page + 1).is_none_or(|next| next > at), "{w}×{h} {pt}");
+        }
+        assert!(tap(&mut lookup, more, &t, screen).is_none(), "the largest");
+        assert!(matches!(tap(&mut lookup, less, &t, screen), Some(LookupEvent::TextSize(Some(31)))));
+        // Automatic goes back to the book's size, and to the first page shown.
+        assert!(matches!(tap(&mut lookup, automatic, &t, screen), Some(LookupEvent::TextSize(None))));
+        assert!(tap(&mut lookup, automatic, &t, screen).is_none(), "already automatic");
+        draw_hints(&mut lookup, &t, screen, &mut text);
+        assert_eq!((lookup.text_size().pt(), start(&lookup, lookup.pager.page)), (14, Some(at)), "{w}×{h}");
+        // A touch elsewhere only closes the row.
+        let highlight = lookup.heading.center();
+        assert!(tap(&mut lookup, highlight, &t, screen).is_none());
+        assert!(lookup.size_points().1.is_none() && !lookup.keyboard.visible);
+    }
+    worker.flush().unwrap();
+    drop(worker);
+    let _ = fs::remove_dir_all(root);
+}

@@ -46,6 +46,19 @@ pub fn preset_index(key: &str) -> usize {
     PRESETS.iter().position(|p| p.key == key).unwrap_or(PRESETS.len() - 1)
 }
 
+/// `url` as saved under preset `key`: a Calibre address with no path,
+/// as a browser shows it (`http://host:8080`, or with a `#` part), opens
+/// Calibre's web page, so its catalogue's `/opds` is added. Any other
+/// address is kept as typed.
+pub fn complete_address(key: &str, url: &str) -> String {
+    let page = url.split('#').next().unwrap_or_default();
+    let base = page.strip_suffix('/').unwrap_or(page);
+    match base.split_once("://") {
+        Some((_, host)) if key == "calibre" && !host.is_empty() && !host.contains(['/', '?']) => format!("{base}/opds"),
+        _ => url.to_owned(),
+    }
+}
+
 /// A preset key's shown name: *Other* is translated, the rest are the
 /// servers' own names.
 pub fn preset_name(key: &str, l10n: L10n) -> String {
@@ -65,4 +78,25 @@ pub fn new_catalog_id() -> String {
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{nanos:x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_calibre_address_without_a_path_gets_opds() {
+        for (key, typed, saved) in [
+            ("calibre", "http://10.0.0.5:8080", "http://10.0.0.5:8080/opds"),
+            ("calibre", "http://10.0.0.5:8080/", "http://10.0.0.5:8080/opds"),
+            ("calibre", "http://pc:8080/#panel=book_list", "http://pc:8080/opds"),
+            ("calibre", "http://10.0.0.5:8080/opds", "http://10.0.0.5:8080/opds"),
+            ("calibre", "https://h/calibre/opds", "https://h/calibre/opds"),
+            ("calibre", "http://", "http://"),
+            ("calibre", "", ""),
+            ("", "http://10.0.0.5:8080", "http://10.0.0.5:8080"),
+        ] {
+            assert_eq!(complete_address(key, typed), saved, "{key} {typed}");
+        }
+    }
 }

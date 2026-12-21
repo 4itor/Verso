@@ -10,7 +10,7 @@ use crate::i18n::L10n;
 use crate::library::covers::{self, CoverImage};
 use crate::lock::MutexExt;
 use crate::net::FetchError;
-use crate::opds::atom::{self, FEED_LIMIT};
+use crate::opds::atom::FEED_LIMIT;
 use crate::opds::client::{Auth, CatalogueClient, ClientError, log_host};
 use crate::opds::feed::Feed;
 use crate::opds::opensearch::{DESCRIPTION_LIMIT, Template};
@@ -53,7 +53,7 @@ impl FetchFail {
             FetchFail::NoConnection => l10n.t("online-err-no-connection").into_owned(),
             FetchFail::Fetch(F::Tls(_)) => l10n.fmt("online-err-tls", &[("device", dev.into())]),
             FetchFail::Fetch(F::Timeout) => l10n.t("online-err-timeout").into_owned(),
-            FetchFail::Fetch(F::Unreachable(_)) => l10n.t("online-err-unreachable").into_owned(),
+            FetchFail::Fetch(F::Unreachable(_)) => l10n.t("catalog-test-unreachable").into_owned(),
             FetchFail::Fetch(F::Status(429)) => l10n.t("online-err-busy").into_owned(),
             FetchFail::Fetch(F::Status(code)) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
             FetchFail::Fetch(F::TooLarge(_)) => l10n.t("online-err-too-large").into_owned(),
@@ -303,12 +303,11 @@ impl Service {
             Ask::Feed(url) => {
                 let answer = client.get_feed(url, FEED_LIMIT).map_err(FetchFail::from)?;
                 let content_type = answer.content_type.as_deref().unwrap_or("");
-                if atom::looks_like_html(content_type, &answer.body) {
-                    log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
-                    return Err(FetchFail::NotCatalog);
-                }
-                let feed = crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type)
-                    .map_err(|_| FetchFail::NotCatalog)?;
+                let feed =
+                    crate::opds::json::parse_any(&answer.body, &answer.final_url, content_type).map_err(|_| {
+                        log::info!("catalogues: feed at {}: not a catalogue", log_host(url));
+                        FetchFail::NotCatalog
+                    })?;
                 Ok(Got::Feed(Box::new(feed)))
             }
             Ask::Description(url) => {

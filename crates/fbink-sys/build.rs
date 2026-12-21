@@ -1,7 +1,7 @@
 //! Compiles a minimal FBInk (with draw and built-in bitmap font support for
 //! the refusal screen on unsupported devices; we draw everything else
-//! ourselves) straight from the submodule, for the platform the `kindle` or
-//! `kobo` feature names. The Kobo build also compiles i2c-tools' `smbus.c`,
+//! ourselves) from the submodule, for the platform the `kindle` or `kobo`
+//! feature names, with `FBINK_FIXES` applied to a copy. The Kobo build also compiles i2c-tools' `smbus.c`,
 //! which FBInk's accelerometer code calls. Only meaningful for e-reader (ARM)
 //! targets.
 
@@ -29,7 +29,7 @@ fn main() {
     }
     let platform = if kobo { "FBINK_FOR_KOBO" } else { "FBINK_FOR_KINDLE" };
     println!("cargo:rerun-if-env-changed=VERSO_NATIVE_CACHE");
-    for f in ["fbink.c", "fbink.h", "cutef8/utf8.c", "cutef8/dfa.c", "font8x8/font8x8_basic.h", I2C_SMBUS] {
+    for f in ["fbink.c", DEVICE_ID, "fbink.h", "cutef8/utf8.c", "cutef8/dfa.c", "font8x8/font8x8_basic.h", I2C_SMBUS] {
         println!("cargo:rerun-if-changed={}", root.join(f).display());
     }
     if !root.join("font8x8/font8x8_basic.h").is_file() {
@@ -63,7 +63,7 @@ fn main() {
     }
 
     let mut build = cc::Build::new();
-    build.files([root.join("fbink.c"), root.join("cutef8/utf8.c"), root.join("cutef8/dfa.c")]).include(&root);
+    build.files([patched_fbink(&root, &out), root.join("cutef8/utf8.c"), root.join("cutef8/dfa.c")]).include(&root);
     if kobo {
         build.file(root.join(I2C_SMBUS)).include(root.join("i2c-tools/include"));
     }
@@ -125,6 +125,57 @@ fn native_cache_entry(manifest: &Path, fbink: &Path, version: &str, platform: &s
     h.field(&fs::read(manifest.join("build.rs")).ok()?);
     Some(PathBuf::from(root).join("fbink-sys").join(format!("{target}-{platform}-O{opt}-d{debug}-{}", h.finish_hex())))
 }
+
+const DEVICE_ID: &str = "fbink_device_id.c";
+
+/// Copies `fbink.c` and the model table it includes into `out` and applies
+/// `FBINK_FIXES` there, so the submodule stays untouched. The include finds
+/// the copy next to it; everything else comes from the include path. Returns
+/// the `fbink.c` to compile.
+fn patched_fbink(root: &Path, out: &Path) -> PathBuf {
+    let dir = out.join("fbink-src");
+    fs::create_dir_all(&dir).unwrap();
+    let mut table = fs::read_to_string(root.join(DEVICE_ID)).unwrap();
+    for (before, added) in FBINK_FIXES {
+        assert_eq!(table.matches(before).count(), 1, "FBInk fix no longer applies to {DEVICE_ID}: {before:?}");
+        table = table.replace(before, &format!("{added}{before}"));
+    }
+    fs::write(dir.join(DEVICE_ID), table).unwrap();
+    let main = dir.join("fbink.c");
+    fs::write(&main, fs::read(root.join("fbink.c")).unwrap()).unwrap();
+    main
+}
+
+/// Kindles our FBInk doesn't know: (line of `is_kindle_device_new`, cases to
+/// put before it). Without its id a MediaTek Kindle gets the i.MX refresh
+/// ioctl, which fails every time. Once the submodule has a model, the
+/// duplicate `case` stops the build: drop it here.
+const FBINK_FIXES: &[(&str, &str)] = &[
+    // Paperwhite 7 (2026), not in FBInk as of bab62e96. Ids from KindleTool
+    // and its issue 34 (65P is 0x18B7). Same MT8113 as the Paperwhite 6, so
+    // the same quirks.
+    (
+        "\t\tcase 0xFA0u:    // KS2\n",
+        r#"		case 0x1720u:    // PW7
+		case 0x1721u:
+		case 0x1722u:
+		case 0x1723u:
+		case 0x1724u:
+		case 0x1725u:
+		case 0x18B6u:
+		case 0x18B7u:
+		case 0x18B8u:
+			deviceQuirks.isMTK              = true;
+			deviceQuirks.isKindleBellatrix4 = true;
+			deviceQuirks.hasEclipseWfm      = true;
+			deviceQuirks.screenDPI          = 300U;
+			strtcpy(deviceQuirks.deviceName, "PaperWhite 7", sizeof(deviceQuirks.deviceName));
+			strtcpy(deviceQuirks.deviceCodename, "Amaro", sizeof(deviceQuirks.deviceCodename));
+			strtcpy(deviceQuirks.devicePlatform, "Amaro5", sizeof(deviceQuirks.devicePlatform));
+			return true;
+"#,
+    ),
+];
 
 /// i2c-tools' SMBus helpers, in the nested submodule.
 const I2C_SMBUS: &str = "i2c-tools/lib/smbus.c";

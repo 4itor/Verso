@@ -23,6 +23,7 @@ use crate::{
     screens::{
         Action, EventCx, Screen,
         books::{ConfirmDelete, Details},
+        dictionary::{SizeRow, TextSize},
         dictionary_folders::DictionaryFolders,
         downloads::ModuleSheet,
         format,
@@ -34,7 +35,7 @@ use crate::{
         gesture::Gesture,
         theme::{INK2, Theme},
         widget::DrawCx,
-        widgets::{Button, ButtonKind, Keyboard, KeyboardLayout, List, ListEvent, Pager, Row, TextField, TopBar},
+        widgets::{Button, ButtonKind, Keyboard, KeyboardLayout, List, ListEvent, Pager, Row, Step, TextField, TopBar},
     },
 };
 use verso_update::check::Module;
@@ -50,7 +51,7 @@ enum View {
     Dictionary(String, String),
     /// Word-form languages (built-in, pack, Hunspell).
     WordForms,
-    /// The lookup card's placement.
+    /// The lookup card's placement and text size.
     Card,
 }
 /// What the dictionary screen's confirmation sheet acts on.
@@ -141,6 +142,10 @@ pub struct Dictionaries {
     rescan: Button,
     folders: Button,
     note: Rect,
+    /// `View::Card`'s text size, with its caption and the hint below.
+    size_row: SizeRow,
+    size_caption: Rect,
+    size_hint: Rect,
     details: Option<Details>,
     editor: Option<Editor>,
     /// Asks before deleting a set or a dictionary.

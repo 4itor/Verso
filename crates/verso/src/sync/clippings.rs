@@ -1,6 +1,6 @@
-//! Highlights as CrossPoint Sync clippings: what a highlight becomes on the
-//! wire, how a book's items differ from what was sent, batching, and
-//! `sync-clippings.json` ([`ClippingsState`]), the file beside
+//! Highlights as CrossPoint Sync clippings, which Readest takes too: what a
+//! highlight becomes on the wire, how a book's items differ from what was
+//! sent, batching, and `sync-clippings.json` ([`ClippingsState`]), the file beside
 //! `sync-state.json` that the sync thread alone owns.
 //!
 //! An item's id hashes the highlight's `created` time and start position,
@@ -11,6 +11,11 @@
 //! the id is fresh. Only highlights with a quotation are built; bookmarks
 //! and empty quotations are skipped, and two records giving the same id
 //! (a KOReader re-import of a changed entry) keep the later one.
+//!
+//! Readest gets no note or colour, as it drops them. It finds the text by
+//! code-point offsets in the chapter's body (`library::epub::offsets`);
+//! they are attached to a new or changed upsert when the book file can
+//! resolve them, and stay out of the digest so a missing file doesn't make it look changed.
 use super::Key;
 use crate::annotations::{Annotation, Kind, digest as sha256_hex};
 use crate::opds::feed::cap_bytes;
@@ -22,10 +27,13 @@ use std::path::{Path, PathBuf};
 /// older self-hosted builds enforce 2048, and one too-long item fails its
 /// whole batch.
 const TEXT_BYTES: usize = 2048;
+/// The most bytes of an item's `text` for Readest, whose limit is 4096.
+const READEST_TEXT_BYTES: usize = 4096;
 /// The most bytes of an item's `note`.
 const NOTE_BYTES: usize = 4096;
-/// The most characters of an item's `chapter`.
-const CHAPTER_CHARS: usize = 64;
+/// The most UTF-16 units of an item's `chapter`: Readest cuts it there, and
+/// would split a character past 16 bits into halves its database can't store.
+const CHAPTER_UNITS: usize = 64;
 /// The most items in one batch.
 const MAX_BATCH_ITEMS: usize = 50;
 /// The most JSON bytes in one batch, wrapper included.
@@ -41,6 +49,10 @@ pub enum Item {
         id: String,
         /// The start XPointer's `DocFragment[N]` as `N - 1`, clamped at 0.
         spine: u32,
+        /// The annotation's start XPointer, off the wire: Readest's offsets
+        /// resolve it from the EPUB.
+        #[serde(skip)]
+        start: String,
         text: String,
         /// Always sent (null when there is none): an omitted note would
         /// keep the server's.
@@ -51,6 +63,12 @@ pub enum Item {
         /// `created` as Unix seconds; 0 is read by the server as "now". The
         /// server refuses the whole batch when it doesn't fit 32 bits.
         created_at: u64,
+        /// Readest's code-point offsets in the section's body, when the book
+        /// file resolved them; only Readest sends these.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_offset: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end_offset: Option<u32>,
     },
     Removal {
         id: String,
@@ -67,16 +85,32 @@ impl Item {
             Self::Upsert { id, .. } | Self::Removal { id, .. } => id,
         }
     }
+    /// The start XPointer and sent text of an upsert, for Readest's offsets.
+    pub fn offset_request(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Upsert { start, text, .. } => Some((start, text)),
+            Self::Removal { .. } => None,
+        }
+    }
+    /// Sets an upsert's Readest offsets, or leaves both out with `None`.
+    pub fn set_offsets(&mut self, offsets: Option<(u32, u32)>) {
+        if let Self::Upsert { start_offset, end_offset, .. } = self {
+            let (start, end) = offsets.map_or((None, None), |(start, end)| (Some(start), Some(end)));
+            *start_offset = start;
+            *end_offset = end;
+        }
+    }
 }
 
 /// The items for a book's annotations, in order, deduplicated by id with
 /// the later record winning. Ids in `removed` (deleted on the server) are
-/// never reused.
-pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>) -> Vec<Item> {
+/// never reused. `readest`: Readest takes longer text and drops notes and
+/// colours, so those stay here and changing them sends nothing.
+pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>>, readest: bool) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for annotation in annotations {
-        let Some(item) = build_item(annotation, removed) else { continue };
+        let Some(item) = build_item(annotation, removed, readest) else { continue };
         match positions.get(item.id()) {
             Some(&index) => items[index] = item,
             None => {
@@ -88,22 +122,36 @@ pub fn build_items(annotations: &[Annotation], removed: Option<&BTreeSet<String>
     items
 }
 
-fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>) -> Option<Item> {
+fn build_item(annotation: &Annotation, removed: Option<&BTreeSet<String>>, readest: bool) -> Option<Item> {
     if annotation.kind != Kind::Highlight || annotation.quotation.is_empty() {
         return None;
     }
     Some(Item::Upsert {
         id: clipping_id(&annotation.created, &annotation.range.start.0, removed),
         spine: spine_of(&annotation.range.start.0),
-        text: cap_bytes(&annotation.quotation, TEXT_BYTES).to_owned(),
-        note: annotation.note.as_deref().map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
-        color: annotation.color.name().to_lowercase(),
-        chapter: annotation.chapter.chars().take(CHAPTER_CHARS).collect(),
+        start: annotation.range.start.0.clone(),
+        text: cap_bytes(&annotation.quotation, if readest { READEST_TEXT_BYTES } else { TEXT_BYTES }).to_owned(),
+        note: (annotation.note.as_deref()).filter(|_| !readest).map(|note| cap_bytes(note, NOTE_BYTES).to_owned()),
+        color: if readest { "yellow".into() } else { annotation.color.name().to_lowercase() },
+        chapter: cap_utf16(&annotation.chapter, CHAPTER_UNITS),
         created_at: crate::clock::parse_utc(&annotation.created)
             .or_else(|| crate::clock::parse_local(&annotation.created))
             .filter(|&at| at <= u64::from(u32::MAX))
             .unwrap_or(0),
+        start_offset: None,
+        end_offset: None,
     })
+}
+
+/// The start of `text` that fits in `units` UTF-16 units.
+fn cap_utf16(text: &str, units: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= units
+        })
+        .collect()
 }
 
 /// `"verso-"` plus the first 16 hex of the SHA-256 of `created`, the start
@@ -140,10 +188,37 @@ fn short_hash(bytes: &[u8]) -> String {
     sha256_hex(bytes).chars().take(16).collect()
 }
 
+/// The fields of an upsert the digest covers: its wire JSON without the
+/// offsets (which depend on the book file and mustn't make it look changed
+/// when the file is unavailable), in the same order as `Item::Upsert`.
+#[derive(Serialize)]
+struct DigestUpsert<'a> {
+    id: &'a str,
+    spine: u32,
+    text: &'a str,
+    note: &'a Option<String>,
+    color: &'a str,
+    chapter: &'a str,
+    created_at: u64,
+}
+
 /// The digest stored in [`Sent`] for an item: the first 16 hex of the
-/// SHA-256 of its JSON.
+/// SHA-256 of its JSON, without the offsets. Items of other presets have no
+/// offsets, so their digests stay byte-identical.
 fn digest(item: &Item) -> String {
-    short_hash(&serde_json::to_vec(item).unwrap_or_default())
+    let bytes = match item {
+        Item::Upsert { id, spine, text, note, color, chapter, created_at, .. } => serde_json::to_vec(&DigestUpsert {
+            id: id.as_str(),
+            spine: *spine,
+            text: text.as_str(),
+            note,
+            color: color.as_str(),
+            chapter: chapter.as_str(),
+            created_at: *created_at,
+        }),
+        Item::Removal { .. } => serde_json::to_vec(item),
+    };
+    short_hash(&bytes.unwrap_or_default())
 }
 
 /// What a book's send still owes the server.
@@ -222,8 +297,9 @@ pub struct ClippingsState {
     pub removed: BTreeMap<String, BTreeSet<String>>,
     /// Books whose highlights changed since their last send.
     pub due: BTreeSet<String>,
-    /// Books that left `due` because the server refused a batch (403): due
-    /// again when they change or at the next *Sync now*.
+    /// Books that left `due` because the server refused a batch (403, or
+    /// 400 from Readest): due again when they change or at the next
+    /// *Sync now*.
     pub refused: BTreeSet<String>,
     /// The server has no usable clippings API.
     pub unsupported: bool,

@@ -1,7 +1,8 @@
 //! The Page layout screen: a sketch of the page with the bars' real values,
 //! and compact controls for the bars (2-up), progress line (`Chapter marks`
 //! beside the heading), and 3-column margins with `Reset` and the
-//! `Two pages in landscape` switch in their header. It edits a copy of
+//! `Two pages in landscape` switch in their header and `Extend text to the
+//! footer` below them. It edits a copy of
 //! the layout; the reader applies it when the screen closes, so the book is
 //! laid out at most once per visit.
 //!
@@ -39,6 +40,8 @@ const LINES: [ProgressLine; 3] = [ProgressLine::Off, ProgressLine::Top, Progress
 const SKETCH_SPARE_MM: f32 = 2.0;
 /// Space between the sketch's top and bottom pieces, where the caption goes.
 const SKETCH_GAP_MM: f32 = 5.0;
+/// The same in landscape, where the controls leave the sketch little height.
+const SKETCH_GAP_WIDE_MM: f32 = 4.2;
 /// Margin cell width from which steppers show `" mm"` instead of `(MM)` in the header.
 const MARGIN_UNIT_MIN_MM: f32 = 35.0;
 /// Width reserved for the `MARGINS` heading in its header row, beside the
@@ -162,6 +165,11 @@ pub(crate) struct LayoutView {
     two_hit: Rect,
     two_toggle: Toggle,
     two_press: Press,
+    /// `Extend text to the footer`, the row under the margins. Empty
+    /// without them; greyed out when the page has no footer.
+    footer_row: Rect,
+    footer_toggle: Toggle,
+    footer_press: Press,
     press: Press,
     pressed: Option<(usize, usize)>,
     picker: Option<Picker>,
@@ -272,7 +280,10 @@ impl LayoutView {
         let margins_hdr_gap = t.mm(1.0);
         let margin_lbl_h = (t.small.size * 1.2).ceil() as i32;
         let margin_lbl_gap = t.mm(0.7);
-        let margins_block_h = margins_hdr_h + margins_hdr_gap + margin_lbl_h + margin_lbl_gap + ctl_h;
+        let footer_gap = if wide { 0 } else { t.mm(1.0) };
+        let footer_row_h = t.target;
+        let margins_block_h =
+            margins_hdr_h + margins_hdr_gap + margin_lbl_h + margin_lbl_gap + ctl_h + footer_gap + footer_row_h;
 
         let controls_h = if wide {
             prog_block_h + if show_margins { row_gap + margins_block_h } else { 0 }
@@ -280,7 +291,10 @@ impl LayoutView {
             bars_h + gap_above_prog + prog_block_h + if show_margins { gap_above_margins + margins_block_h } else { 0 }
         };
 
-        let controls = Rect::new(frame.x + inset, frame.bottom() - edge - controls_h, inner_w, controls_h);
+        // The footer row is a touch target, taller than its toggle: let its
+        // blank part use some of the edge.
+        let bottom_edge = if show_margins { edge - t.mm(3.0) } else { edge };
+        let controls = Rect::new(frame.x + inset, frame.bottom() - bottom_edge - controls_h, inner_w, controls_h);
         let area_y = frame.y + edge;
         let area = Rect::new(controls.x, area_y, inner_w, controls.y - pad - area_y);
 
@@ -290,7 +304,7 @@ impl LayoutView {
         let scale = (inner_w as f32 / screen.w as f32).min(1.0);
         let around_bar = t.mm(BAR_MM + TICK_MM + SKETCH_SPARE_MM) as f32;
         let outer_margin = t.mm(MAX_MARGIN_MM as f32 / 2.0) as f32;
-        let half = (area.h - t.mm(SKETCH_GAP_MM)) / 2;
+        let half = (area.h - t.mm(if wide { SKETCH_GAP_WIDE_MM } else { SKETCH_GAP_MM })) / 2;
         let caption = Rect::new(area.x, area.y + half, inner_w, area.h - 2 * half);
         // Where a half is too short for that, margins are drawn shorter, all by
         // the same factor, so stepping a margin still moves the bar.
@@ -380,6 +394,14 @@ impl LayoutView {
                 )
             };
 
+        let footer_row = if show_margins {
+            Rect::new(controls.x, controls.bottom() - footer_row_h, controls.w, footer_row_h)
+        } else {
+            Rect::default()
+        };
+        let mut footer_toggle = Toggle::new(layout.text_to_footer);
+        footer_toggle.place(footer_row.right(), footer_row.center().y, t);
+
         let spacing = typography.line_spacing as f32 / 100.0;
         let font_px = typography.font_px(t.dpi);
         let mut view = Self {
@@ -424,6 +446,9 @@ impl LayoutView {
             two_hit,
             two_toggle,
             two_press: Press::default(),
+            footer_row,
+            footer_toggle,
+            footer_press: Press::default(),
             press: Press::default(),
             pressed: None,
             picker: None,
@@ -452,6 +477,8 @@ impl LayoutView {
         self.marks.on = self.layout.chapter_marks;
         self.marks.enabled = self.layout.progress != ProgressLine::Off;
         self.two_toggle.on = self.layout.two_pages;
+        self.footer_toggle.on = self.layout.text_to_footer;
+        self.footer_toggle.enabled = self.layout.has_footer();
         self.progress.selected = line_index(self.layout.progress);
         let show_unit = self.show_unit;
         for k in 0..self.margins.len() {
@@ -524,7 +551,8 @@ impl LayoutView {
         });
         let shift = |r: Rect| r.moved(0, if r.center().y < self.screen.h / 2 { -top } else { bottom });
         g.top -= 2 * top;
-        g.bottom -= 2 * bottom;
+        // With the text reaching the footer, only the outer half is left.
+        g.bottom -= if self.layout.text_reaches_footer() { bottom } else { 2 * bottom };
         [g.top_bar, g.bottom_bar, g.progress_line] = [g.top_bar, g.bottom_bar, g.progress_line].map(|r| r.map(shift));
         g
     }
@@ -652,6 +680,17 @@ impl LayoutView {
         } else {
             self.two_press = Press::default();
         }
+        if !self.footer_row.is_empty() && self.footer_toggle.enabled {
+            if matches!(
+                self.footer_press.on_gesture(g, self.footer_row),
+                Some(PressEvent::Tap | PressEvent::LongPressEnd)
+            ) {
+                self.layout.text_to_footer = !self.layout.text_to_footer;
+                self.sync();
+            }
+        } else {
+            self.footer_press = Press::default();
+        }
         if self.can_reset() {
             if matches!(
                 self.reset_press.on_gesture(g, self.reset_hit),
@@ -772,6 +811,13 @@ impl LayoutView {
                 cx.line(label.as_ref(), t.small.gray(INK2), *rect, HAlign::Center);
             }
             self.margins.iter().for_each(|stepper| stepper.draw(cx));
+            let label = cx.l10n.t("layout-text-to-footer");
+            let row = self.footer_row;
+            let label_rect = Rect::new(row.x, row.y, (self.footer_toggle.rect().x - row.x - t.mm(1.6)).max(0), row.h);
+            let style = if cx.text.width(&label, t.body) <= label_rect.w as f32 { t.body } else { t.small };
+            let gray = if self.footer_toggle.enabled { INK } else { INK3 };
+            cx.line(&label, style.gray(gray), label_rect, HAlign::Left);
+            self.footer_toggle.draw(cx);
         }
 
         if let Some(picker) = &self.picker {
@@ -1104,6 +1150,9 @@ mod tests {
                 for stepper in &view.margins {
                     assert!(view.reset_hit.intersect(&stepper.rect()).is_none(), "{size:?}: reset hits stepper");
                 }
+                // The footer row: a full touch target below the steppers.
+                assert!(view.footer_row.h >= t.target, "{size:?}: footer row");
+                assert!(view.margins.iter().all(|s| s.rect().bottom() <= view.footer_row.y), "{size:?}: footer row");
                 // The two-pages switch in the header: a full touch target clear
                 // of its neighbours.
                 assert!(view.two_hit.h >= t.target && view.two_hit.w >= t.target, "{size:?}: two-pages hit");
@@ -1271,6 +1320,20 @@ mod tests {
         assert!(!view.can_reset(), "Reset disables once back at defaults");
         tap(&mut view, two_pt, &t, &d);
         assert!(!view.layout.two_pages && !view.two_toggle.on);
+        // The footer switch flips anywhere on its row, and only with a footer.
+        let footer_pt = Point::new(view.footer_row.x + t.mm(2.0), view.footer_row.center().y);
+        tap(&mut view, footer_pt, &t, &d);
+        assert!(view.layout.text_to_footer && view.footer_toggle.on);
+        let (bar_on, line) = (view.layout.bottom.on, view.layout.progress);
+        view.set_bar(1, false);
+        assert!(view.footer_toggle.enabled, "the progress line alone is a footer");
+        view.set_line(ProgressLine::Off);
+        tap(&mut view, footer_pt, &t, &d);
+        assert!(view.layout.text_to_footer && !view.footer_toggle.enabled);
+        view.set_bar(1, bar_on);
+        view.set_line(line);
+        tap(&mut view, footer_pt, &t, &d);
+        assert!(!view.layout.text_to_footer && !view.footer_toggle.on);
         // Limits hold, and the stepper side greys out there.
         for _ in 0..30 {
             let p = less(&view, 1);

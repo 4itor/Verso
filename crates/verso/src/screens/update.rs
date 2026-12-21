@@ -789,6 +789,11 @@ impl WhatsNewSheet {
         self.notes.on_key(key)
     }
 
+    #[cfg(test)]
+    pub fn page(&self) -> usize {
+        self.notes.pager.page
+    }
+
     /// True when OK was tapped (or the sheet closed). Swipes turn the pages.
     pub fn on_gesture(&mut self, g: &Gesture) -> bool {
         if self.sheet.on_gesture(g) || self.ok.on_gesture(g) {
@@ -871,7 +876,7 @@ pub(crate) fn sample_file(
 /// Release notes too long for one page of the offer sheet on any screen.
 /// A keeper with Automatic mode off, for an `Updates` in tests.
 #[cfg(test)]
-fn test_keeper() -> Arc<crate::platform::wifi::Keeper> {
+pub(crate) fn test_keeper() -> Arc<crate::platform::wifi::Keeper> {
     Arc::new(crate::platform::wifi::Keeper::new(Arc::new(crate::platform::wifi::DeviceRadio), false))
 }
 

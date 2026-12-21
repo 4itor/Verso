@@ -488,7 +488,8 @@ no_status_bar() {
 fresh() {
     rm -rf "${R}" "${W}/tmp" "${W}/runs" "${W}/calls" "${W}/protocol" "${W}/steps" "${W}/rules" "${W}/rules.new" "${W}/sh-active" "${W}/ssh-running" "${W}/verso-running" "${W}/wifi-launch-state" "${W}"/prop-* "${W}/fake-dmesg" "${W}/deny-docs-rename" "${W}"/queue-* \
         "${W}"/default-* "${W}/tmp-free" "${W}/sysfs" "${W}/prettyversion" "${W}/no-unlock" "${W}/no-status-bar" "${W}/block-unlock" "${W}/waiting" \
-        "${W}/upstart" "${W}/jobs" "${W}"/hang-stop-* "${W}"/fail-start-* "${W}/stop-hung" "${W}/wait-services" "${W}/verso-gone"
+        "${W}/upstart" "${W}/jobs" "${W}"/hang-stop-* "${W}"/fail-start-* "${W}/stop-hung" "${W}/wait-services" "${W}/verso-gone" \
+        "${W}/input-devices"
     mkdir -p "${R}" "${W}/tmp" "${W}/sysfs" "${W}/upstart"
     for job in ${UPSTART_JOBS}; do
         : >"${W}/upstart/${job}.conf"
@@ -514,7 +515,7 @@ launch() {
         COUNT_STEPS="${COUNT_STEPS:-}" CRASH_AT="${1:-}" VERSO_TEST_DIR="${W}" VERSO_TEST_SCRIPT="${SELF}" VERSO_TEST_SHELL="${SH}" \
             VERSO_STORAGE_ROOT="${R}" VERSO_TMP="${W}/tmp" VERSO_FB="${W}/fb" VERSO_FB_SYSFS="${W}/sysfs" VERSO_LAUNCHER_BIN="${W}/bin" \
             VERSO_UPSTART_DIR="${W}/upstart" VERSO_LAUNCHER_SHELL="${SH}" VERSO_START_TIMEOUT=2 VERSO_REFUSAL_WAIT=0 \
-            VERSO_BOOT_ID="${W}/boot-id" VERSO_PRETTYVERSION="${W}/prettyversion" \
+            VERSO_BOOT_ID="${W}/boot-id" VERSO_PRETTYVERSION="${W}/prettyversion" VERSO_INPUT_DEVICES="${W}/input-devices" \
             setsid ${SH} "${R}/verso/verso.sh" </dev/null >/dev/null 2>&1 &
         wait $!
     ) 2>/dev/null
@@ -785,6 +786,24 @@ rm -f "${W}"/prop-fsrkeypad*
 : >"${W}/calls"
 launch
 ! grep -q deviced "${W}/calls" || fail "touched deviced on a model without page-press buttons"
+# Values with spaces around them still read as the launch state.
+printf ' 1 \n' >"${W}/prop-fsrkeypadEnable"
+printf '0\r\n' >"${W}/prop-fsrkeypadPrevEnable"
+printf '1 \n' >"${W}/prop-fsrkeypadNextEnable"
+: >"${W}/calls"
+launch
+got="$(grep deviced "${W}/calls" | tail -n 3 | sed 's/.* fsrkeypad//' | tr '\n' '|')"
+[ "${got}" = "Enable 1|PrevEnable 0|NextEnable 1|" ] || fail "page-press values with spaces weren't put back: ${got}"
+# A Voyage whose settings don't read: turned on anyway, left on, and why logged.
+rm -f "${W}"/prop-fsrkeypad*
+printf 'I: Bus=0018\nN: Name="fsr_keypad"\nH: Handlers=kbd event2\n' >"${W}/input-devices"
+: >"${W}/calls"
+launch
+got="$(grep deviced "${W}/calls" | sed 's/lipc-set-prop -i com.lab126.deviced fsrkeypad//' | tr '\n' '|')"
+[ "${got}" = "Enable 1|PrevEnable 1|NextEnable 1|" ] || fail "unreadable Voyage page-press calls: ${got}"
+grep -q 'launch state unknown (fsrkeypadEnable unreadable (exit 1))' "${R}/verso/verso.log" ||
+    fail "didn't log why the page-press launch state is unknown"
+absent "${W}/tmp/verso-page-keys"
 
 begin "title bar shrunk below firmware 5.12.4"
 fresh
@@ -1188,16 +1207,29 @@ launch
 runs_are "0.1.0"
 ! grep -q flAuto "${W}/calls" || fail "flAuto touched: $(cat "${W}/calls")"
 
-begin "Amazon's auto brightness: a killed launcher's marker still turns it back on"
+begin "Amazon's auto brightness: off at launch, back off after Verso's Auto turned it on"
 fresh
-echo 0 >"${W}/prop-flAuto"
-: >"${W}/tmp/verso-auto-light"
+printf '0\n1\n' >"${W}/prop-flAuto"
 launch
 runs_are "0.1.0"
 absent "${W}/tmp/verso-auto-light"
-[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = \
-    "lipc-set-prop com.lab126.powerd flAuto 0|lipc-set-prop com.lab126.powerd flAuto 1|" ] ||
-    fail "flAuto not restored from the marker: $(cat "${W}/calls")"
+[ "$(grep flAuto "${W}/calls" | tr '\n' '|')" = "lipc-set-prop com.lab126.powerd flAuto 0|" ] ||
+    fail "flAuto not turned back off: $(cat "${W}/calls")"
+
+# A killed launch left Verso's own flAuto and its marker: the marker wins.
+# An empty one, from a launcher up to 0.6.1, means on.
+begin "Amazon's auto brightness: a killed launcher's marker still has the launch state"
+for case in "0:1:0 0" ":0:1" "1:1:0 1"; do
+    marker="${case%%:*}" rest="${case#*:}"
+    fresh
+    echo "${rest%%:*}" >"${W}/prop-flAuto"
+    printf '%s' "${marker}" >"${W}/tmp/verso-auto-light"
+    launch
+    runs_are "0.1.0"
+    absent "${W}/tmp/verso-auto-light"
+    got="$(sed -n 's/^lipc-set-prop com.lab126.powerd flAuto //p' "${W}/calls" | tr '\n' ' ')"
+    [ "${got% }" = "${rest#*:}" ] || fail "marker '${marker}': flAuto set to '${got}', not '${rest#*:}'"
+done
 
 begin "Automatic Wi-Fi: a crash restores the launch state"
 fresh

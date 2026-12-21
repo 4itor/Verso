@@ -70,6 +70,8 @@ fn main() {
             hyphenate: 1,
             book_styles: 1,
             book_margins: 1,
+            book_line_spacing: 1,
+            text_to_footer: 0,
         };
         assert_eq!(verso_cre_typography(doc, &settings), 0);
         let t = Instant::now();

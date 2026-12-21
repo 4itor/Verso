@@ -43,14 +43,20 @@ impl PowerFiles {
             .cloned();
         let udc = std::fs::read_dir(udc).ok().and_then(|mut e| Some(e.next()?.ok()?.path()));
         let files = Self { battery, cable, udc };
-        files.battery().is_some().then_some(files)
+        files.capacity().is_some().then_some(files)
     }
+    fn capacity(&self) -> Option<i64> {
+        std::fs::read_to_string(self.battery.join("capacity")).ok()?.trim().parse().ok()
+    }
+    /// `None` when powerd has to say: the Paperwhite 7 has no `status`, and
+    /// its `capacity` isn't a percentage (1900 at powerd's 95%, in a report).
+    /// The missing `status` counts on its own: on that scale a nearly empty
+    /// battery would read below 100 too.
     pub fn battery(&self) -> Option<Battery> {
-        let read = |name| std::fs::read_to_string(self.battery.join(name)).ok();
-        let percent: i64 = read("capacity")?.trim().parse().ok()?;
+        let percent = self.capacity().filter(|p| (0..=100).contains(p))?;
         // "Charging", "Discharging", "Full" or "Not charging".
-        let charging = read("status").is_some_and(|s| s.trim() == "Charging");
-        Some(Battery { percent: percent.clamp(0, 100) as u8, charging })
+        let status = std::fs::read_to_string(self.battery.join("status")).ok()?;
+        Some(Battery { percent: percent as u8, charging: status.trim() == "Charging" })
     }
     pub fn charge_now(&self) -> Option<u64> {
         std::fs::read_to_string(self.battery.join("charge_now")).ok()?.trim().parse().ok()
@@ -424,6 +430,14 @@ mod tests {
         let files = PowerFiles::find(&root, &udc).unwrap();
         assert_eq!(files.cable, Some(root.join("bd71827_ac")));
         assert_eq!(files.link(), Some(Link::Charger), "wall charger is not a USB data connection");
+        // The Paperwhite 7's battery: powerd's to read, the cable still ours.
+        std::fs::write(root.join("bd71827_bat/capacity"), "1900\n").unwrap();
+        assert_eq!(files.battery(), None);
+        std::fs::write(root.join("bd71827_bat/capacity"), "80\n").unwrap();
+        std::fs::remove_file(root.join("bd71827_bat/status")).unwrap();
+        assert_eq!(files.battery(), None, "4% on that scale, not 80%");
+        let files = PowerFiles::find(&root, &udc).unwrap();
+        assert_eq!(files.link(), Some(Link::Charger));
         // No cable supply: the cable state comes from powerd instead.
         std::fs::remove_dir_all(root.join("bd71827_ac")).unwrap();
         let files = PowerFiles::find(&root, &udc).unwrap();

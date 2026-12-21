@@ -309,6 +309,8 @@ fn text_sheet_previews_keep_the_anchor_refresh_calmly_and_save_nothing() {
     test_cx(&theme, |cx| {
         r.receive(Reply::TextMap { generation: 1, map: Arc::new(TextMap { length: 40_000, ..Default::default() }) }, cx)
     });
+    // Present the newly available Home details before starting a preview.
+    r.after_present();
     let ui = |r: &Reader| vec![crate::platform::Update { rect: r.screen, mode: RefreshMode::Ui }];
     for generation in [2, 3] {
         let layout = step_size(&mut r, &theme, &commands);

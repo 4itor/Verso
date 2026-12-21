@@ -108,6 +108,13 @@ impl Lookup {
             Rect::default()
         });
         let end = if expandable { self.expand.rect().x } else { self.close.rect().x };
+        let sizable = !self.picking() && !self.tabs.needs_target() && !typing;
+        self.text_button.place(if sizable {
+            Rect::new(end - side, cy - side / 2, side, side)
+        } else {
+            Rect::default()
+        });
+        let end = if sizable { self.text_button.rect().x } else { end };
         let mut start = c.x;
         if !self.history.is_empty() && !self.picking() && !typing {
             // Inset like the mockup's bordered square, so its edge lines up
@@ -192,7 +199,11 @@ impl Lookup {
         if !self.actions_shown() {
             self.style_picker = None;
         }
-        if self.actions_shown() {
+        if !sizable {
+            self.size_row = None;
+        }
+        // Deeper in a chain the strip shows only for the size row.
+        if self.actions_shown() || self.size_row.is_some() {
             // One row, or two in a side panel too narrow for "Highlight".
             let gap = t.mm(if landscape { 1.2 } else { 1.7 });
             let cols = if (c.w - 3 * gap) / 4 < t.mm(17.0) { 2 } else { 4 };
@@ -205,6 +216,9 @@ impl Lookup {
             }
             if let Some(picker) = &mut self.style_picker {
                 picker.place(t, strip);
+            }
+            if let Some(row) = &mut self.size_row {
+                row.place(strip, t);
             }
             let line = strip.y - t.mm(1.4) - t.hairline;
             self.actions_divider = Some(line);

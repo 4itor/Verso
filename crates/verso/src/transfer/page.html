@@ -217,11 +217,26 @@ details.group[open] summary::before { content: "▾"; }
 .shortcuts button { font-size: .9rem; padding: .35rem .7rem; }
 .shortcuts button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
 .readonly-note { display: flex; gap: .45rem; align-items: center; color: var(--ink2); font-size: .92rem; margin: 0 0 .5rem; }
-.readonly-note svg, .lock svg { width: 1rem; height: 1rem; stroke: currentColor; fill: none; stroke-width: 1.8; }
-.lock { display: inline-flex; color: var(--ink2); }
+.readonly-note svg { flex: none; width: 1rem; height: 1rem; stroke: currentColor; fill: none; stroke-width: 1.8; }
+/* Every Files row is as tall as one with icon buttons, whatever it shows. */
+#files-list .book-meta { min-height: 2rem; }
+@media (pointer: coarse) {
+  #files-list .book-meta { min-height: 2.75rem; }
+}
+/* A lock or info icon: not a button, it only says why on hover, focus or tap. */
+.why { cursor: help; }
+.why:hover { background: none; border-color: transparent; }
+.why-tip {
+  position: absolute; z-index: 10; width: max-content; max-width: min(20rem, calc(100vw - 2rem));
+  padding: .5rem .7rem; border-radius: .4rem; background: var(--ink); color: #fff;
+  font-size: .85rem; line-height: 1.4; pointer-events: none;
+}
+/* A read-only folder keeps its upload controls, greyed out. */
+.drop.off { border-style: solid; border-color: var(--line); color: var(--ink2); }
 .file-name { display: flex; gap: .5rem; align-items: center; min-width: 0; }
 .file-name svg { flex: none; width: 1.1rem; height: 1.1rem; stroke: var(--ink2); fill: none; stroke-width: 1.7; stroke-linejoin: round; }
-.file-name button { border: 0; background: none; padding: 0; text-align: left; font-weight: 500; word-break: break-word; }
+/* 600, not 500: a system font without a medium face draws 500 as regular, like the files. */
+.file-name button { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; word-break: break-word; line-height: inherit; }
 .file-name button:hover { text-decoration: underline; }
 .file-name span { word-break: break-word; }
 .switch { display: inline-flex; gap: .4rem; align-items: center; color: var(--ink2); font-size: .92rem; cursor: pointer; }
@@ -241,6 +256,14 @@ details.group[open] summary::before { content: "▾"; }
 .settings-group + .settings-group {
   margin-top: 1.15rem; padding-top: 1.15rem; border-top: 1px solid var(--line);
 }
+/* The card already pads its rows; the pencil, not its button, meets the edge. */
+#catalog-list .book-row { flex-wrap: nowrap; padding-left: 0; padding-right: 0; }
+#catalog-list .book-row:first-child { border-top: 0; padding-top: 0; }
+#catalog-list .icon-btn { flex: none; margin-right: -.475rem; }
+@media (pointer: coarse) {
+  #catalog-list .icon-btn { margin-right: -.85rem; }
+}
+.catalog-url { color: var(--ink2); font-size: .88rem; word-break: break-word; }
 .settings-label { display: block; font-weight: 600; margin-bottom: .45rem; }
 .settings-hint { margin: .5rem 0 0; color: var(--ink2); font-size: .9rem; }
 .key-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .55rem; }
@@ -418,7 +441,8 @@ footer a { color: inherit; }
         <div class="drop-main">
           <span data-i18n="web-books-drop">Drop books here, or</span>
           <button type="button" class="primary" id="book-pick" data-i18n="web-choose-files">Choose files</button>
-          <input type="file" id="book-input" accept=".epub,.pdf,.fb2,.fbz,.zip,.cbz,.cbt,.md,.markdown,.txt" multiple hidden>
+          <!-- No accept filter: phones grey out extensions they have no file type for (.fb2). queueFiles checks names. -->
+          <input type="file" id="book-input" multiple hidden>
         </div>
         <p class="drop-hint" data-i18n="web-books-formats">Accepts .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown, and .txt files.</p>
         <div class="drop-dest">
@@ -588,6 +612,7 @@ footer a { color: inherit; }
       </div>
 
       <div id="files-list"><p class="empty" data-i18n="web-loading">Loading…</p></div>
+      <div id="files-why" class="why-tip" aria-hidden="true" hidden></div>
     </section>
     <section role="tabpanel" id="settings" aria-labelledby="tab-settings" hidden>
       <h2 class="settings-title" data-i18n="web-settings-translation">Translation</h2>
@@ -760,6 +785,9 @@ footer a { color: inherit; }
 </template>
 <template id="icon-lock">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+</template>
+<template id="icon-info">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5v.01"/></svg>
 </template>
 <template id="icon-download">
   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -3090,6 +3118,43 @@ function iconButton(icon, label, onClick) {
   return b;
 }
 
+// A lock or info icon that says why in a tip beside it. The tip is the page's
+// own, not a `title`, since a phone shows none; it sits outside the list,
+// which would clip it.
+function whyIcon(icon, text) {
+  const el = document.createElement("span");
+  el.className = "icon-btn why";
+  el.tabIndex = 0;
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", text);
+  el.appendChild(svgIcon(icon));
+  const show = () => {
+    const tip = $("files-why");
+    tip.textContent = text;
+    tip.hidden = false;
+    const at = el.getBoundingClientRect();
+    const box = tip.getBoundingClientRect();
+    const below = at.bottom + 4 + box.height <= window.innerHeight;
+    tip.style.left = Math.max(8, at.right - box.width) + window.scrollX + "px";
+    tip.style.top = (below ? at.bottom + 4 : at.top - 4 - box.height) + window.scrollY + "px";
+  };
+  for (const event of ["mouseenter", "focus", "click"]) el.addEventListener(event, show);
+  for (const event of ["mouseleave", "blur"]) el.addEventListener(event, hideWhy);
+  return el;
+}
+
+function hideWhy() {
+  $("files-why").hidden = true;
+}
+
+// A tap elsewhere doesn't always take the focus off the icon.
+document.addEventListener("pointerdown", (ev) => {
+  if (!ev.target.closest(".why")) hideWhy();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") hideWhy();
+});
+
 function renderFiles() {
   const data = filesData;
   const shortcuts = $("files-shortcuts");
@@ -3103,10 +3168,21 @@ function renderFiles() {
     shortcuts.appendChild(b);
   }
   crumbButtons($("files-crumbs"), data.crumbs || [], (path) => loadFiles(path, "push").catch(() => {}));
-  $("files-drop").hidden = !data.writable;
+  // In developer mode only the system's own files stay read-only.
+  const locked = tr(data.developer ? "web-files-locked-system" : "web-files-locked");
+  // A read-only folder greys out its upload controls instead of hiding
+  // them, and says why.
+  const drop = $("files-drop");
+  drop.classList.toggle("off", !data.writable);
+  drop.title = data.writable ? "" : locked;
+  for (const id of ["files-pick", "files-mkdir-toggle"]) $(id).disabled = !data.writable;
+  if (!data.writable) {
+    $("files-mkdir-form").hidden = true;
+    $("files-mkdir-name").value = "";
+  }
   const note = $("files-readonly");
   note.hidden = data.writable;
-  note.replaceChildren(svgIcon("icon-lock"), document.createTextNode(tr("web-folder-readonly")));
+  note.replaceChildren(svgIcon("icon-lock"), document.createTextNode(locked));
   $("files-live").hidden = !(data.live && data.writable);
 
   const entries = data.entries || [];
@@ -3118,6 +3194,7 @@ function renderFiles() {
   $("files-count").textContent = parts.join(", ");
 
   const list = $("files-list");
+  hideWhy();
   list.replaceChildren();
   if (entries.length === 0) {
     const p = document.createElement("p");
@@ -3175,11 +3252,9 @@ function renderFiles() {
         () => warnBeforeChange(entry, "move").then((go) => go && moveEntry(entry))));
       meta.appendChild(iconButton("icon-trash", tr("web-delete-label", { name: entry.name }), () => deleteEntry(entry).catch(() => {})));
     } else if (entry.readonly) {
-      const lock = document.createElement("span");
-      lock.className = "lock";
-      lock.title = tr("web-readonly");
-      lock.appendChild(svgIcon("icon-lock"));
-      meta.appendChild(lock);
+      meta.appendChild(whyIcon("icon-lock", locked));
+    } else if (entry.protected) {
+      meta.appendChild(whyIcon("icon-info", tr("web-files-protected")));
     }
     li.append(info, meta);
     ul.appendChild(li);
@@ -3508,6 +3583,10 @@ $("files-input").addEventListener("change", () => {
 const filesDrop = $("files-drop");
 filesDrop.addEventListener("dragover", (ev) => {
   ev.preventDefault();
+  if (filesData && !filesData.writable) {
+    ev.dataTransfer.dropEffect = "none";
+    return;
+  }
   filesDrop.classList.add("over");
 });
 filesDrop.addEventListener("dragleave", (ev) => {
@@ -3516,6 +3595,7 @@ filesDrop.addEventListener("dragleave", (ev) => {
 filesDrop.addEventListener("drop", (ev) => {
   ev.preventDefault();
   filesDrop.classList.remove("over");
+  if (filesData && !filesData.writable) return;
   if (ev.dataTransfer && ev.dataTransfer.files.length > 0) queueFilesUpload(ev.dataTransfer.files);
 });
 $("files-hidden").addEventListener("change", () => loadFiles().catch(() => {}));
@@ -3674,7 +3754,7 @@ $("deepl-remove").addEventListener("click", async () => {
 
 // ---- Settings tab: Sync ----
 
-let syncData = { on: false, preset: "book_orbit", address: "", username: "", has_password: false, restart: false };
+let syncData = { on: false, preset: "book_orbit", address: "", username: "", has_password: false, readest_signed_in: false, restart: false };
 
 function addSyncNotice(text, isError) {
   addNoticeTo("sync-notices", text, isError);
@@ -3701,6 +3781,8 @@ function renderSyncAddressHint() {
     hint.textContent = tr("web-sync-koreader-hint");
   } else if (syncData.preset === "crosspoint") {
     hint.textContent = tr("web-sync-crosspoint-hint");
+  } else if (syncData.preset === "readest") {
+    hint.textContent = tr(syncData.readest_signed_in ? "web-sync-readest-signed-in-hint" : "web-sync-readest-hint");
   } else if (isPlainHttp($("sync-address").value)) {
     hint.textContent = tr("web-sync-http-hint");
   } else {
@@ -3829,11 +3911,15 @@ function renderCatalogs() {
       title.className = "book-title";
       title.textContent = catalogDisplayName(catalog);
       info.appendChild(title);
-      const meta = document.createElement("div");
-      meta.className = "book-meta";
-      const sub = document.createElement("span");
-      sub.textContent = catalog.url || catalogPresetName(catalog.preset);
-      meta.appendChild(sub);
+      // A catalogue without a name already has this as its title.
+      const address = catalog.url || catalogPresetName(catalog.preset);
+      if (address !== title.textContent) {
+        const sub = document.createElement("div");
+        sub.className = "catalog-url";
+        sub.textContent = address;
+        info.appendChild(sub);
+      }
+      li.appendChild(info);
       if (!locked) {
         const edit = document.createElement("button");
         edit.type = "button";
@@ -3842,9 +3928,8 @@ function renderCatalogs() {
         edit.setAttribute("aria-label", tr("web-catalog-edit", { name: catalogDisplayName(catalog) }));
         edit.appendChild(svgIcon("icon-edit"));
         edit.addEventListener("click", () => openCatalogForm(catalog));
-        meta.appendChild(edit);
+        li.appendChild(edit);
       }
-      li.append(info, meta);
       ul.appendChild(li);
     }
     list.appendChild(ul);

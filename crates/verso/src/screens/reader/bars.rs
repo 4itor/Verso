@@ -12,7 +12,7 @@ const GAP_MM: f32 = 3.0;
 
 /// Sizes for drawing a bar: the page's own, or the sketch's smaller ones.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct BarStyle {
+pub(crate) struct BarStyle {
     pub text: TextStyle,
     pub gap: i32,
     pub line: i32,
@@ -60,7 +60,7 @@ fn texts(bar: &Bar, data: &BarData, gray: u8) -> [Option<(ItemText, u8)>; 3] {
 
 /// Draws three slot texts across `rect`, fitted as on the page. Text is
 /// centred on `rect` vertically and clipped to it.
-pub(super) fn slots(cx: &mut DrawCx, texts: &[Option<(ItemText, u8)>; 3], rect: Rect, style: &BarStyle) {
+pub(crate) fn slots(cx: &mut DrawCx, texts: &[Option<(ItemText, u8)>; 3], rect: Rect, style: &BarStyle) {
     let mut widths = [(0, 0); 3];
     let icon = battery_icon_size(style);
     let lead = |text: &ItemText| if text.battery.is_some() { icon + style.text.size.round() as i32 / 4 } else { 0 };

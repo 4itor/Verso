@@ -2,7 +2,8 @@
 """Contents with folding sections: a long three-level table opened inside a
 part (folded to the top level, the current part unfolded and marked), another
 part unfolded with its ▸, and the same on a 6" screen; a part left out of
-progress (dimmed) with its long-press menu open.
+progress (dimmed) with its long-press menu open; the back pill with its ×
+after a jump.
 
 Run cargo build first. Outputs go to gitignored screenshots/contents/.
 
@@ -46,6 +47,9 @@ def main():
         # Part 1's chapters fill the first page: the second page starts with Part 2's.
         sim.run(OUT / f'{device}-unfold.png', [*opened, *s.tap(s.mm(5), row(1))], state('unfold'), library,
                 device=device)
+        # Jump to Part 2: the back pill, its × at the right end.
+        jumped = [*opened, *s.tap(s.w / 2, row(1))]
+        sim.run(OUT / f'{device}-back-pill.png', jumped, state('back-pill'), library, device=device)
         if device == 'pw6':
             # Leave Part 3 out (the menu's one item sits just under the finger),
             # then long-press it again: dimmed, with Count in progress offered.

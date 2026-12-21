@@ -17,7 +17,8 @@
 # /sys/class/graphics folder), VERSO_LAUNCHER_BIN holds fake Kindle commands
 # and counting file tools, VERSO_PRETTYVERSION replaces
 # /etc/prettyversion.txt (the firmware version) and VERSO_UPSTART_DIR
-# replaces /etc/upstart (the jobs that exist); shared.sh lists its own.
+# replaces /etc/upstart (the jobs that exist), VERSO_INPUT_DEVICES replaces
+# /proc/bus/input/devices; shared.sh lists its own.
 
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 if [ -n "${VERSO_LAUNCHER_BIN}" ]; then
@@ -35,6 +36,7 @@ ROOT="${VERSO_STORAGE_ROOT:-/mnt/us}"
 TMP="${VERSO_TMP:-/tmp}"
 FB="${VERSO_FB:-/dev/fb0}"
 FB_SYSFS="${VERSO_FB_SYSFS:-/sys/class/graphics/fb0}"
+INPUT_DEVICES="${VERSO_INPUT_DEVICES:-/proc/bus/input/devices}"
 DEVICE=Kindle
 
 # @include shared.sh
@@ -230,22 +232,45 @@ restore_wifi() {
 # The Voyage's page-press buttons answer only while deviced's fsrkeypad
 # settings are on, and outside Amazon's reader the back ones are usually off.
 # Turns them all on, as KOReader does, after noting the launch values (once:
-# a marker left by a killed launch already holds them). Other models don't
-# have the settings, so the first read fails and nothing changes.
+# a marker left by a killed launch already holds them). When a Voyage's
+# values can't be read (a 5.13.6 report, #42), turns them on anyway and
+# leaves them on at exit, as KOReader's patch for them does. Other models
+# have neither the settings nor the fsr_keypad device: nothing changes.
 enable_page_keys() {
     if [ ! -f "${PAGE_KEYS_MARKER}" ]; then
         values=""
+        why=""
         for prop in ${PAGE_KEYS}; do
-            v="$(lipc-get-prop com.lab126.deviced "${prop}" 2>/dev/null)" || return 0
-            case "${v}" in 0 | 1) ;; *) return 0 ;; esac
-            values="${values}${values:+ }${v}"
+            raw="$(lipc-get-prop com.lab126.deviced "${prop}" 2>/dev/null)" || {
+                why="${prop} unreadable (exit $?)"
+                break
+            }
+            v="$(printf '%s' "${raw}" | tr -d ' \t\r\n')"
+            case "${v}" in
+                0 | 1) values="${values}${values:+ }${v}" ;;
+                *)
+                    why="${prop} reads '$(printf '%s' "${raw}" | tr '\n' ' ' | cut -c 1-60)'"
+                    break
+                    ;;
+            esac
         done
-        echo "${values}" >"${PAGE_KEYS_MARKER}"
+        if [ -z "${why}" ]; then
+            echo "${values}" >"${PAGE_KEYS_MARKER}"
+        elif grep -q 'Name="fsr_keypad"' "${INPUT_DEVICES}" 2>/dev/null; then
+            log "page-press buttons: launch state unknown (${why}); they stay on after Verso"
+        else
+            return 0
+        fi
     fi
+    failed=""
     for prop in ${PAGE_KEYS}; do
-        lipc-set-prop -i com.lab126.deviced "${prop}" 1 2>>"${LOG}" || true
+        lipc-set-prop -i com.lab126.deviced "${prop}" 1 2>>"${LOG}" || failed="${failed} ${prop}"
     done
-    log "turned on the page-press buttons (launch state: $(cat "${PAGE_KEYS_MARKER}" 2>/dev/null))"
+    if [ -n "${failed}" ]; then
+        log "couldn't turn on the page-press buttons:${failed}"
+    else
+        log "turned on the page-press buttons (launch state: $(cat "${PAGE_KEYS_MARKER}" 2>/dev/null || echo unknown))"
+    fi
 }
 
 # Puts back the page-press settings enable_page_keys noted.
@@ -271,22 +296,34 @@ restore_page_keys() {
 
 # Amazon's auto brightness (powerd's flAuto, on Kindles with a light sensor)
 # keeps moving the light while the Kindle UI is paused, against the level
-# Verso sets, its own Auto on or off. Off while Verso runs, after noting it
-# was on (once: a marker left by a killed launch already says so). Without a
-# sensor flAuto reads 0 or nothing, and nothing changes.
+# Verso sets. Off at launch; Verso turns it on while its own Auto is on
+# (crates/verso/src/platform/ambient.rs). The launch state, 0 or 1, is noted
+# once: a marker left by a killed launch already has it. Without a sensor
+# flAuto reads 0 or nothing, and nothing changes.
 pause_auto_light() {
-    if [ ! -f "${AUTO_LIGHT_MARKER}" ]; then
-        [ "$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)" = 1 ] || return 0
-        : >"${AUTO_LIGHT_MARKER}"
-    fi
+    launch="$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)"
+    case "${launch}" in
+        0 | 1) ;;
+        *) return 0 ;;
+    esac
+    [ -f "${AUTO_LIGHT_MARKER}" ] || echo "${launch}" >"${AUTO_LIGHT_MARKER}"
+    [ "${launch}" = 1 ] || return 0
     lipc-set-prop com.lab126.powerd flAuto 0 2>>"${LOG}" || true
     log "paused Amazon's auto brightness"
 }
 
-# Turns Amazon's auto brightness back on if pause_auto_light turned it off.
+# Puts Amazon's auto brightness back to its launch state. An empty marker, as
+# launchers up to 0.6.1 left, means it was on.
 restore_auto_light() {
     [ -f "${AUTO_LIGHT_MARKER}" ] || return 0
+    launch="$(cat "${AUTO_LIGHT_MARKER}" 2>/dev/null)"
     rm -f "${AUTO_LIGHT_MARKER}"
+    if [ "${launch}" = 0 ]; then
+        [ "$(lipc-get-prop com.lab126.powerd flAuto 2>/dev/null)" = 1 ] || return 0
+        lipc-set-prop com.lab126.powerd flAuto 0 2>>"${LOG}" || true
+        log "turned Amazon's auto brightness back off"
+        return 0
+    fi
     lipc-set-prop com.lab126.powerd flAuto 1 2>>"${LOG}" || true
     log "turned Amazon's auto brightness back on"
 }

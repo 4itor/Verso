@@ -73,6 +73,8 @@ fn typography(face: &CStr, weight: i32, s: &Screen) -> VersoCreTypography {
         hyphenate: 1,
         book_styles: 1,
         book_margins: 1,
+        book_line_spacing: 1,
+        text_to_footer: 0,
     }
 }
 

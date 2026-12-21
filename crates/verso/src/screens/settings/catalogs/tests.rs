@@ -239,6 +239,33 @@ fn test_connection_answers_on_the_page() {
     assert_eq!(toast.as_deref(), Some("This address isn't an OPDS catalog"));
     assert_eq!(screen.page.tested, Some(Err(TestError::NotCatalog)));
 
+    // Nothing listens there (port 1): the server's fault, not the internet's,
+    // and the note under the button ends in one full stop.
+    let mut catalog = sample("home");
+    catalog.url = "http://127.0.0.1:1/opds".into();
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    let toast = settle(&mut screen, &t, SCREEN);
+    let unreachable = "Couldn't reach the server at this address.";
+    assert_eq!(toast.as_deref(), Some(unreachable));
+    let sections = screen.page.sections();
+    let note = sections.iter().flat_map(|s| &s.rows).find(|r| r.id == "test").and_then(|r| r.note.as_deref());
+    assert_eq!(note, Some(unreachable));
+
+    // A real feed mislabelled `text/html` (chitanka.info): the body
+    // decides, so it connects.
+    let server = Server::answering(|_| Http::Answer(200, "Content-Type: text/html; charset=UTF-8\r\n".into(), feed()));
+    let mut catalog = sample("home");
+    catalog.url = server.url("/opds");
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    settle(&mut screen, &t, SCREEN);
+    assert_eq!(screen.page.tested, Some(Ok(())));
+
     // Wi-Fi off in manual mode: nothing is asked.
     let server = Server::answering(|_| Http::Ok(feed()));
     let mut catalog = sample("home");
@@ -426,6 +453,10 @@ fn a_scheme_only_address_cannot_be_tested_and_saves_empty() {
     screen.page.catalog.name = "Named".into();
     assert!(screen.page.persist(&mut cx));
     assert_eq!(find_catalog(&screen.page.env.store, "home").unwrap().url, "", "saved empty, not the pattern");
+    // With a host typed, the preset's path is added and shown.
+    screen.page.catalog.url = "http://10.0.0.5:8080".into();
+    assert!(screen.page.persist(&mut cx));
+    assert_eq!(screen.page.address_value(), "http://10.0.0.5:8080/opds");
     assert!(server.paths().is_empty(), "nothing was asked");
 }
 

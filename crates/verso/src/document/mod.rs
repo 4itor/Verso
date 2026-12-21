@@ -187,7 +187,8 @@ pub struct Typography {
     pub weight: i32,
     /// Steps of glyph gamma from none (0); higher is darker. Only redraws.
     pub contrast: i32,
-    /// Line height, percent of the font's.
+    /// Line height, percent of the font's or of the book's own (see
+    /// `book_line_spacing`).
     pub line_spacing: i32,
     /// Width of spaces, percent of the font's.
     pub word_spacing: i32,
@@ -206,6 +207,9 @@ pub struct Typography {
     pub book_styles: bool,
     /// The book's own page margins (on `body`); off leaves only Verso's.
     pub book_margins: bool,
+    /// The book's own line heights, which `line_spacing` then scales; off
+    /// scales only the font's, so every book is spaced alike.
+    pub book_line_spacing: bool,
     /// The old Narrow/Normal/Wide preset, read once to migrate settings into
     /// `PageLayout` and never written again.
     #[serde(rename = "margins", skip_serializing)]
@@ -236,6 +240,7 @@ impl Default for Typography {
             hyphenate: true,
             book_styles: true,
             book_margins: true,
+            book_line_spacing: true,
             legacy_margins: None,
             legacy_spacing: None,
             legacy_justify: None,
@@ -324,6 +329,12 @@ impl Typography {
         self.line_spacing = Self::LINE_SPACING.clamp(self.line_spacing);
         self.word_spacing = Self::WORD_SPACING.clamp(self.word_spacing);
         self.paragraph_spacing = Self::PARAGRAPH_SPACING.clamp(self.paragraph_spacing);
+    }
+    /// The automatic size, in whole points, of text read beside the book:
+    /// nine tenths of the book's, so the default 10 pt gives the interface's
+    /// 9 pt, and at most 14 pt, so a small card still holds a few lines.
+    pub fn companion_pt(&self) -> i32 {
+        ((self.clamped_size() * 0.9).round() as i32).clamp(9, 14)
     }
     /// The engine's font size in pixels.
     pub fn font_px(&self, dpi: f32) -> i32 {

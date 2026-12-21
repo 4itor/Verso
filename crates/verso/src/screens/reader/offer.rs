@@ -5,8 +5,9 @@
 //! come up on the next open. The book thread finds the page without moving
 //! the reader; a position that isn't in the book falls back to its
 //! percentage. A position on another page gets a card over the page the book
-//! opened at, while the reader is still there; one on the same page is
-//! recorded silently. Anything other than *Go there* counts as *Stay here*.
+//! opened at, while the reader is still there; one on the same page
+//! (or just behind it, from Readest: `sync::elsewhere`) is recorded
+//! silently. Anything other than *Go there* counts as *Stay here*.
 //! The reader's side: `koreader_checked`, `offer_server`, `offer_locate`,
 //! `offer_located`, `card_visible`, `offer_answer`.
 use super::*;
@@ -247,9 +248,13 @@ impl Check {
         let Some(here) = here.filter(|&h| request.generation == generation && Some(h) == self.opened) else {
             return Located::Late(source);
         };
+        let remote = match &source {
+            Source::Server(remote, _) => Some(remote),
+            Source::Koreader(_) => None,
+        };
         let by_progress = found.is_none();
         match found.or_else(|| source.percent().map(|p| page_by_progress(p, pages))) {
-            Some((page, page_progress)) if page != here.1 => {
+            Some((page, page_progress)) if crate::sync::elsewhere(remote, page, here.1) => {
                 Located::Offer { source, page, page_progress, by_progress, here }
             }
             _ => Located::Record(source),
@@ -552,6 +557,19 @@ mod tests {
     fn koreader(position: &str) -> Source {
         Source::Koreader(progress(position))
     }
+    fn server(device_id: &str) -> Source {
+        Source::Server(
+            Remote {
+                position: Some(Position("/s".into())),
+                percent: Some(0.6),
+                device: if device_id == "readest" { "Readest" } else { "Phone" }.into(),
+                device_id: device_id.into(),
+                timestamp: 100,
+                ..Default::default()
+            },
+            0,
+        )
+    }
 
     #[test]
     fn a_found_position_is_located_once_and_answered_by_page() {
@@ -602,6 +620,48 @@ mod tests {
             (koreader("/k"), Some((9, 0)), Some((1, 1)), 1, Located::Late(koreader("/k"))),
             (koreader("/k"), Some((9, 0)), None, 1, Located::Late(koreader("/k"))),
             (koreader("/k"), Some((9, 0)), Some((1, 0)), 2, Located::Late(koreader("/k"))),
+            // Readest's page a little behind is recorded; further behind,
+            // ahead, and other devices are offered.
+            (server("readest"), Some((9, 4500)), Some((1, 12)), 1, Located::Record(server("readest"))),
+            (
+                server("readest"),
+                Some((8, 4500)),
+                Some((1, 12)),
+                1,
+                Located::Offer {
+                    source: server("readest"),
+                    page: 8,
+                    page_progress: 4500,
+                    by_progress: false,
+                    here: (1, 12),
+                },
+            ),
+            (
+                server("readest"),
+                Some((13, 4500)),
+                Some((1, 12)),
+                1,
+                Located::Offer {
+                    source: server("readest"),
+                    page: 13,
+                    page_progress: 4500,
+                    by_progress: false,
+                    here: (1, 12),
+                },
+            ),
+            (
+                server("PHONE"),
+                Some((9, 4500)),
+                Some((1, 12)),
+                1,
+                Located::Offer {
+                    source: server("PHONE"),
+                    page: 9,
+                    page_progress: 4500,
+                    by_progress: false,
+                    here: (1, 12),
+                },
+            ),
         ] {
             let mut check = Check::default();
             assert!(check.offer(source));

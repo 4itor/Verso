@@ -46,7 +46,7 @@ pub struct Kindle {
     model: DeviceModel,
     /// The model's lights and their range.
     lights: Lights,
-    /// Coalescing `verso-light` writer, started on the first `set_frontlight`.
+    /// Coalescing `verso-light` writer, started on first use (`light_writer`).
     light_writer: Option<FrontlightWriter>,
     /// The profile's facts for the session header.
     profile_line: String,
@@ -67,6 +67,8 @@ pub struct Kindle {
     /// flight finishes on its own.
     ambient_stop: Option<(std::sync::Arc<AtomicBool>, std::thread::Thread)>,
     ambient_rx: Option<std::sync::mpsc::Receiver<super::ambient::Sample>>,
+    /// The Light slider is on screen (`set_auto_light_shown`), for the reader.
+    ambient_shown: std::sync::Arc<AtomicBool>,
     /// The light readings after the last wake; dropped at sleep, which ends them.
     wake_light: Option<super::light_trace::WakeReadings>,
     opening: Option<std::thread::JoinHandle<Result<Inputs>>>,
@@ -77,8 +79,9 @@ pub struct Kindle {
     pfds: Vec<libc::pollfd>,
     power: Listener,
     power_rx: std::sync::mpsc::Receiver<Event>,
-    /// Into `power_rx`: what `request_sleep`'s thread found.
-    sleep_tx: std::sync::mpsc::Sender<Event>,
+    /// Into `power_rx`: what `request_sleep`'s thread and the light writer
+    /// found.
+    sent_tx: std::sync::mpsc::Sender<Event>,
     /// `None` from the channel: the hal listener stopped. Logged on every
     /// firmware, used only where `Cable::use_hal`.
     _hal: Option<Listener>,
@@ -287,7 +290,7 @@ impl Kindle {
         };
         let t_pw = Instant::now();
         let (tx, power_rx) = std::sync::mpsc::channel();
-        let sleep_tx = tx.clone();
+        let sent_tx = tx.clone();
         let power = Listener::start(
             "verso-power",
             "com.lab126.powerd",
@@ -351,6 +354,7 @@ impl Kindle {
             light_sensor: None,
             ambient_stop: None,
             ambient_rx: None,
+            ambient_shown: std::sync::Arc::default(),
             wake_light: None,
             opening: Some(opening),
             queue: VecDeque::new(),
@@ -358,7 +362,7 @@ impl Kindle {
             pfds: Vec::new(),
             power,
             power_rx,
-            sleep_tx,
+            sent_tx,
             _hal: hal,
             hal_rx,
             frontlight_rx,
@@ -427,8 +431,51 @@ impl Kindle {
         }
     }
 
-    /// Follows the ambient light sensor while auto brightness is on, the
-    /// probe found one and the Kindle is awake. Stopping sets the flag
+    /// The light writer, started on first use.
+    fn light_writer(&mut self) -> Result<&FrontlightWriter> {
+        if self.light_writer.is_none() {
+            let (tx, waker) = (self.sent_tx.clone(), self.waker());
+            let write = move |name: &'static str, value: u8| {
+                let written = set_property(name, value);
+                if name != "flAuto" {
+                    return written;
+                }
+                // A Kindle may take the write and go back to 0, as the base
+                // PW6 does. Turned off, powerd leaves the light where it is.
+                let refused = value == 1 && (written.is_err() || property("flAuto") == Some(0));
+                let level = || property("flIntensity").and_then(|v| u8::try_from(v).ok()).map(Event::LightLevel);
+                let event = match value {
+                    0 => level(),
+                    _ => refused.then_some(Event::AutoBrightnessRefused),
+                };
+                if let Some(event) = event {
+                    let _ = tx.send(event);
+                    waker.wake();
+                }
+                written?;
+                anyhow::ensure!(!refused, "powerd's flAuto went back to 0");
+                Ok(())
+            };
+            let writer = FrontlightWriter::start(self.lights, write).context("couldn't start frontlight writer")?;
+            self.light_writer = Some(writer);
+        }
+        Ok(self.light_writer.as_ref().expect("just started"))
+    }
+
+    /// Turns powerd's auto brightness on or off, once the probe found a sensor.
+    fn write_auto_brightness(&mut self) {
+        if self.light_sensor != Some(true) {
+            return;
+        }
+        let on = self.auto_brightness;
+        match self.light_writer() {
+            Ok(writer) => writer.set_auto(on),
+            Err(e) => log::error!("{e:#}"),
+        }
+    }
+
+    /// Follows the light powerd sets while auto brightness is on, the
+    /// probe found a sensor and the Kindle is awake. Stopping sets the flag
     /// only: a read in flight finishes on its own (its result goes to a
     /// dropped receiver).
     fn sync_ambient(&mut self) {
@@ -442,23 +489,18 @@ impl Kindle {
         } else if self.ambient_stop.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             let stop = std::sync::Arc::new(AtomicBool::new(false));
-            let (thread_stop, waker) = (stop.clone(), self.waker());
+            let (thread_stop, waker, shown) = (stop.clone(), self.waker(), self.ambient_shown.clone());
             let spawned = std::thread::Builder::new().name("verso-ambient".into()).spawn(move || {
-                super::ambient::run(
-                    tx,
-                    waker,
-                    thread_stop,
-                    super::ambient::POLL,
-                    super::ambient::read_lux,
-                    super::ambient::read_light,
-                );
+                use super::ambient::{POLL, POLL_SHOWN, read_sample, run};
+                let poll = || if shown.load(Ordering::Relaxed) { POLL_SHOWN } else { POLL };
+                run(tx, waker, thread_stop, poll, read_sample);
             });
             match spawned {
                 Ok(handle) => {
                     self.ambient_stop = Some((stop, handle.thread().clone()));
                     self.ambient_rx = Some(rx);
                 }
-                Err(e) => log::warn!("couldn't start following the light sensor: {e}"),
+                Err(e) => log::warn!("couldn't start following auto brightness: {e}"),
             }
         }
     }
@@ -493,10 +535,7 @@ impl Kindle {
             return Some(Some(self.system_event(e)));
         }
         if let Some(sample) = self.ambient_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            return Some(Some(match sample {
-                super::ambient::Sample::Lux(lux) => Event::Ambient(lux),
-                super::ambient::Sample::Light(level) => Event::LightLevel(level),
-            }));
+            return Some(Some(Event::AutoLight(sample)));
         }
         if let Some(turn) = self.motion_watcher.as_ref().and_then(|w| w.turns.try_recv().ok()) {
             return Some(Some(Event::Turned(turn)));
@@ -510,8 +549,8 @@ impl Kindle {
 
     /// The startup reading, once: as `Event::Frontlight` or, when ready
     /// before the first frame, through `initial_frontlight`. Either way the
-    /// probe result may start the ambient reader (auto brightness was
-    /// already on when Verso opened).
+    /// probe result may start auto brightness (already on when Verso opened;
+    /// the launcher turned powerd's off).
     fn take_frontlight(&mut self) -> Option<StartupLight> {
         let rx = self.frontlight_rx.as_ref()?;
         let reading = match rx.try_recv() {
@@ -521,6 +560,9 @@ impl Kindle {
         };
         self.frontlight_rx = None;
         self.light_sensor = Some(reading.sensor);
+        if self.auto_brightness {
+            self.write_auto_brightness();
+        }
         self.sync_ambient();
         Some(reading)
     }
@@ -605,11 +647,17 @@ impl Platform for Kindle {
         self.sync_ambient();
         self.queue.clear();
         if let Some(writer) = &self.light_writer {
-            // A level still pending (a drag, or an auto reading) must not
-            // reach powerd after the screensaver turned the light off.
+            // A level still pending (a drag) must not reach powerd after the
+            // screensaver turned the light off.
             writer.reset();
         }
         Ok(())
+    }
+
+    fn before_report(&mut self) {
+        if let Some(inputs) = &self.inputs {
+            inputs.touch.log_wake_trace();
+        }
     }
 
     fn resume(&mut self) -> Result<()> {
@@ -636,7 +684,7 @@ impl Platform for Kindle {
     /// `preventScreenSaver` is set powerd would ignore it, so that's
     /// refused instead. `lipc` runs on a one-shot `verso-sleep` thread.
     fn request_sleep(&mut self) {
-        let (tx, waker) = (self.sleep_tx.clone(), self.waker());
+        let (tx, waker) = (self.sent_tx.clone(), self.waker());
         let spawned = std::thread::Builder::new().name("verso-sleep".into()).spawn(move || {
             let refusal = match super::awake::kept_awake() {
                 Ok(true) => Some(super::SleepRefusal::KeptAwake),
@@ -665,7 +713,21 @@ impl Platform for Kindle {
     }
     fn set_auto_brightness(&mut self, on: bool) {
         self.auto_brightness = on;
+        self.write_auto_brightness();
         self.sync_ambient();
+    }
+    fn set_auto_level(&mut self, level: u8) {
+        match self.light_writer() {
+            Ok(writer) => writer.set_auto_level(level),
+            Err(e) => log::error!("{e:#}"),
+        }
+    }
+    fn set_auto_light_shown(&mut self, shown: bool) {
+        if self.ambient_shown.swap(shown, Ordering::Relaxed) != shown
+            && let Some((_, thread)) = &self.ambient_stop
+        {
+            thread.unpark();
+        }
     }
     fn log_sleep_light(&mut self, known: Option<Frontlight>) {
         super::light_trace::log_sleep(known, self.auto_brightness);
@@ -676,13 +738,7 @@ impl Platform for Kindle {
             .ok();
     }
     fn set_frontlight(&mut self, value: Frontlight) -> Result<()> {
-        let writer = match &self.light_writer {
-            Some(writer) => writer,
-            None => self.light_writer.insert(
-                FrontlightWriter::start(self.lights, set_property).context("couldn't start frontlight writer")?,
-            ),
-        };
-        writer.set(value);
+        self.light_writer()?.set(value);
         Ok(())
     }
 
@@ -726,7 +782,7 @@ impl Platform for Kindle {
             self.motion.describe(),
             format!(
                 "battery: {}, computer: {}",
-                if self.power_files.is_some() { "sysfs" } else { "powerd" },
+                if self.power_files.as_ref().is_some_and(|f| f.battery().is_some()) { "sysfs" } else { "powerd" },
                 if self.cable.uses_hal() { "hal usbConfigured" } else { "powerd usb" },
             ),
         ]
@@ -887,10 +943,6 @@ fn spawn_frontlight_read(waker: Waker, lights: Lights) -> Option<std::sync::mpsc
         log::debug!("frontlight read off-thread in {} us: {light:?}", started.elapsed().as_micros());
         let _ = tx.send(StartupLight { light, sensor });
         waker.wake();
-        // Only logged, so read after the reading went out.
-        if sensor {
-            log::info!("session flAuto: {}", property("flAuto").map_or_else(|| "unknown".into(), |v| v.to_string()));
-        }
     }) {
         Ok(_) => Some(rx),
         Err(e) => {

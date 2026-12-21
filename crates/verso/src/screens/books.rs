@@ -57,6 +57,7 @@ use verso_update::check::Offer;
 
 mod actions;
 mod browse;
+pub(crate) mod continue_card;
 mod cover_draw;
 mod folder_tile;
 mod gesture;
@@ -71,6 +72,7 @@ mod rows;
 mod screen;
 mod selection;
 mod sheets;
+mod synopsis;
 mod text;
 mod thumbnails;
 use browse::GroupTile;
@@ -102,6 +104,11 @@ const PRELAYOUT_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
 const WARM_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Below this charge, unless charging, nothing is laid out in the background.
 const PRELAYOUT_MIN_BATTERY: u8 = 20;
+/// How long a "Counting…" sheet stays before the count replaces it, even when
+/// the count takes a few milliseconds. The sheet is drawn over the cleanup of
+/// the menu row or button just pressed; a third refresh of that area while
+/// those two run can leave the sheet's grayed-out Delete button on the panel.
+const COUNT_SETTLE: std::time::Duration = std::time::Duration::from_millis(750);
 /// Sort menu rows: tighter than the 9 mm touch target for a compact list; the
 /// rows touch, so every tap still lands on one.
 const SORT_ROW_MM: f32 = 6.0;
@@ -292,6 +299,13 @@ pub struct Books {
     progress: progress::Look,
     /// Show Recent books / Start reading on Home (Settings → Library → Home).
     home_recent_books: bool,
+    /// What the Continue reading card shows (Settings → Library → Home).
+    home_card: crate::home_card::HomeCard,
+    /// The saved synopsis excerpt for the card (`home-synopsis.json`),
+    /// loaded at startup so Home's first frame can show it.
+    home_synopsis: Option<crate::store::Synopsis>,
+    /// The synopsis read running on its thread; one at a time.
+    synopsis_read: Option<synopsis::Read>,
     /// Show the Reading stats card on Home (Settings → Library → Home).
     home_reading_stats: bool,
     /// Tiles or rows in Library and Search, chosen in the sort menu.
@@ -444,6 +458,8 @@ pub struct Books {
     /// Sequence for recursive counts and deletes, and the requests awaiting replies.
     delete_seq: u64,
     pending_deletes: VecDeque<u64>,
+    /// Until when a count's reply waits in the queue (`COUNT_SETTLE`).
+    count_held_until: Option<std::time::Instant>,
     /// Book ids whose reading state changed or was deleted since the last warm
     /// request, so off-thread reads never overwrite newer writes.
     warm_touched: HashSet<String>,
@@ -488,6 +504,9 @@ impl Books {
         let library = library.unwrap_or_else(|| store.library_worker(worker.waker()));
         let worker_us = t_lib.elapsed().as_micros();
         let navigation_writer = NavigationWriter::new(store.clone(), worker.waker());
+        // Loaded before the first layout: the stacked card reserves the
+        // excerpt's lines from the first frame.
+        let home_synopsis = store.home_synopsis();
         let cy = t.top_bar / 2;
         let narrow = screen.w < t.mm(100.0);
         // Read before the tray is placed: on a narrow screen the Catalogs
@@ -522,7 +541,7 @@ impl Books {
         // flows one button wider when a catalogue exists. On a narrow
         // screen the title is already as wide as it gets, so there the
         // gaps the icon adds are taken from the wider inter-group gaps and
-        // the battery slot instead (see `layout_catalogs_action`).
+        // the battery slot instead (see `navigation::battery_slot`).
         let mut catalogs_action = IconButton::new(Icon::Library);
         catalogs_action.enabled = has_catalogs;
         if has_catalogs && !narrow {
@@ -544,31 +563,7 @@ impl Books {
         }
         let mut home_action = IconButton::new(Icon::Home);
         home_action.place_at(Point::new(t.margin + t.icon / 2, cy), t);
-        let search_left = search_action.rect().x;
-        // On a narrow screen with the Catalogs icon, the battery slot
-        // gives up the room the icon took from the title, down to its
-        // icon, so the titles keep the width they have without it.
-        let battery_rect = if narrow_catalogs {
-            // The title keeps its width by starting the battery slot
-            // 1.5 mm later; the slot itself (capped by what's left, and
-            // down to its icon) gives that room up, and Exit's tighter
-            // gap above buys some of it back.
-            let title_end = t.margin + t.mm(18.0);
-            let avail = (search_left - title_end - t.mm(0.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail).max(t.icon).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else if narrow {
-            let title_end = t.margin + t.mm(16.5);
-            let avail = (search_left - title_end - t.mm(1.5)).max(0);
-            let slot_w = t.mm(14.5).min(avail);
-            let x = title_end + (avail - slot_w) / 2;
-            Rect::new(x, 0, slot_w, t.top_bar)
-        } else {
-            let x = search_left - t.mm(16.2);
-            let w = (search_left - x - t.mm(1.5)).max(0);
-            Rect::new(x, 0, w, t.top_bar)
-        };
+        let battery_rect = navigation::battery_slot(t, narrow, has_catalogs, search_action.rect());
         let title_rect = Rect::new(t.margin, 0, (battery_rect.x - t.margin - t.mm(2.0)).max(0), t.top_bar);
         let mut pager = Pager::new(1);
         pager.jump = true;
@@ -607,6 +602,9 @@ impl Books {
             format_tags: settings.format_tags,
             progress: progress::Look::of(&settings),
             home_recent_books: settings.home_recent_books,
+            home_card: settings.home_card,
+            home_synopsis,
+            synopsis_read: None,
             home_reading_stats: settings.home_reading_stats,
             view: settings.library_view,
             sort_keys: sort::Keys::default(),
@@ -692,6 +690,7 @@ impl Books {
             stats_reset_book: String::new(),
             delete_seq: 0,
             pending_deletes: VecDeque::new(),
+            count_held_until: None,
             warm_touched: HashSet::new(),
             opened_touched: false,
         };

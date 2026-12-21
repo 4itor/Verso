@@ -19,8 +19,8 @@ behaviour on other models is **(to verify)**.
   the ELF.
 - **Firmware:** 5.16.3+ (hard-float), plus older models on their last
   soft-float firmware (library scriptlet via Universal Hotfix or KUAL; KPM
-  isn't built for them): PW3, Basic 2, Oasis 1 and 2 on 5.16.2.1.1 (Oasis 2
-  reported working; the rest emulator-checked only), Voyage on 5.13.6, PW2 and
+  isn't built for them): PW3, Basic 2, Oasis 1 and 2 on 5.16.2.1.1 (PW3 and
+  Oasis 2 reported working; the rest emulator-checked only), Voyage on 5.13.6, PW2 and
   Basic 1 on 5.12.2.2. The title bar clock redraws over Verso each
   minute on 5.13.6 (`verso-titlebar` shrinks it below 5.12.4).
 - **Tested device (measured):** Paperwhite 6 (*Sangria*, platform *Bellatrix4*,
@@ -29,7 +29,7 @@ behaviour on other models is **(to verify)**.
   600 MHz–2 GHz; a page turn's burst mostly runs at 600–1000 MHz, so timings
   swing between sessions: compare builds in one session.
 - **Model table ([kindle_profiles.rs](../crates/verso/src/platform/kindle_profiles.rs)):**
-  19 models keyed by `FBInkState.device_id` with lights, ranges, page buttons and
+  21 models keyed by `FBInkState.device_id` with lights, ranges, page buttons and
   EPDC (`Imx` up to 2019, `Mtk` 2021+). Untested or unknown models run with a
   one-time notice (unknown IDs probe `flIntensity` / `currentAmberLevel`).
   Unsupported framebuffers or missing touchscreens draw a centred FBInk message
@@ -109,7 +109,10 @@ behaviour on other models is **(to verify)**.
 - **Voyage page-press buttons (report, #42):** they send keys only while
   `com.lab126.deviced`'s `fsrkeypadEnable`, `fsrkeypadPrevEnable` and
   `fsrkeypadNextEnable` are 1; outside Amazon's reader the back ones are off.
-  The launcher turns them on and restores them at exit, as KOReader does.
+  The launcher turns them on and restores them at exit, as KOReader does. On
+  one Voyage (5.13.6) they didn't read as 0 or 1 (cause unknown): it then
+  turns them on when `/proc/bus/input/devices` lists `fsr_keypad` and
+  leaves them on.
 - **Motion sensor (Oasis 3 report):** `bma2x2` is silent (sysfs `enable` 0; wrong
   evdev range), but its sysfs `value` reads live x y z (1 g ≈ 1024).
   `bma_interrupt` sends `ABS_PRESSURE` 15–22 (15 + orientation, bit 2 face down),
@@ -244,10 +247,13 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
 - **Light sensor:** the `verso-frontlight` thread probes `alsLux` after the
   light reading; any integer (0 included) means a sensor. The base PW6 has
   none **(measured)**. The PW6 SE has one, reading lux: 5 at night, 37–262
-  under lamps (a tester's log). Auto brightness polls `alsLux`. Rust never
-  writes `flAuto`; the launcher sets it to 0 while Verso runs if it was 1
-  (a tester's PW6 SE had it on) and back on exit. Whether powerd moves the
-  light by `flAuto` while the framework is paused is **(to verify)**.
+  under lamps, 52,760 in very bright light (testers' logs). With `flAuto` at
+  0 the reading freezes **(measured)**. So Verso's Auto sets `flAuto` to 1 and
+  follows `flIntensity`. The launcher sets it to 0 at launch and back to its
+  launch state on exit. powerd moves the light while Verso runs **(measured)**
+  around a level of its own: the same from 19 to 63 lux, lower at 2 lux, 0
+  from about 13,000. A level written with `flAuto` at 0 doesn't change that
+  level **(measured)**; whether one written at 1 does is **(to verify)**.
 - **Keep-awake gotcha (measured):** `preventScreenSaver=1` (update downloads,
   guarded by `update/awake`, and `scripts/kindle-awake.sh on`) makes `powerd`
   ignore the power button. Wi-Fi drops while the Kindle is suspended, so SSH

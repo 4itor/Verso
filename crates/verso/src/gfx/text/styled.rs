@@ -200,6 +200,14 @@ impl StyledPagination {
         (self.width, self.height)
     }
 
+    /// Where a finished page's text starts: its block and the byte in it.
+    /// Holds for the same blocks at any text size.
+    pub fn page_start(&self, page: usize) -> Option<(usize, usize)> {
+        let first = self.pages.get(page)?.paragraphs.first()?;
+        let piece = &self.paragraphs[first.paragraph];
+        Some((piece.block, piece.source_bytes.start + piece.lines.get(first.lines.start)?.bytes.start))
+    }
+
     /// Gives a complete one-page pagination a new `height` that its page
     /// still fits, keeping the page. False, leaving it unchanged, otherwise.
     /// Breaking afresh at that height can differ: a heading's room for the
@@ -481,6 +489,19 @@ impl TextRenderer {
     pub fn paginate_styled_until(&mut self, pagination: &mut StyledPagination, pages: usize) -> Result<()> {
         while pagination.pages.len() < pages && self.paginate_styled_step(pagination)? {}
         Ok(())
+    }
+
+    /// Paginate as far as the page that shows `at` (a `page_start`), and
+    /// return that page.
+    pub fn paginate_styled_to(&mut self, pagination: &mut StyledPagination, at: (usize, usize)) -> Result<usize> {
+        let mut page = 0;
+        loop {
+            self.paginate_styled_until(pagination, page + 2)?;
+            match pagination.page_start(page + 1) {
+                Some(next) if next <= at => page += 1,
+                _ => return Ok(page),
+            }
+        }
     }
 
     /// Shape and place the next piece of at most 16 KiB, holding one

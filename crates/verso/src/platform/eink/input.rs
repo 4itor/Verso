@@ -28,7 +28,7 @@ use crate::platform::input_scan::{self, Caps, KEY_BYTES, KEY_F1, KEY_H, KEY_POWE
 use crate::platform::remote::{self, Gate, Kind};
 use crate::platform::touch::{
     ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, BTN_TOUCH, Decoder, MAX_SLOTS, Mapping,
-    Protocol, WakeTrace,
+    Protocol, WakeTrace, interrupt_count, interrupt_line,
 };
 use crate::platform::{Event, KeyAction, KeyFrom, Orientation, PageButtons, Unsupported};
 
@@ -99,8 +99,10 @@ pub struct TouchInput {
     device_name: String,
     touches: Decoder,
     buf: Vec<InputEvent>,
-    /// Counts what came in and out after the last wake, until it's logged.
+    /// Counts what came in and out from the last wake to the next sleep.
     wake: Option<WakeTrace>,
+    /// The panel's interrupt in `/proc/interrupts` (its number, like `263`).
+    irq: Option<String>,
 }
 
 impl TouchInput {
@@ -124,9 +126,43 @@ impl TouchInput {
             touches: Decoder::new(map, (x.minimum, x.maximum), (y.minimum, y.maximum), protocol),
             buf: vec![InputEvent::default(); 64],
             wake: None,
+            irq: None,
         };
         input.reset_contacts();
+        input.irq = input.log_driver(path);
         Ok(input)
+    }
+
+    /// Logs the panel's interrupt line and the names of its driver's sysfs
+    /// files (a power or mode setting may be among them), for problem
+    /// reports; returns the interrupt's number.
+    fn log_driver(&self, path: &Path) -> Option<String> {
+        let event = path.file_name()?.to_str()?;
+        let device = PathBuf::from(format!("/sys/class/input/{event}/device/device"));
+        let driver = std::fs::read_link(device.join("driver")).ok();
+        let driver = driver.as_ref().and_then(|d| d.file_name()).and_then(|d| d.to_str());
+        let table = std::fs::read_to_string("/proc/interrupts").unwrap_or_default();
+        let names: Vec<&str> = [Some(self.device_name.as_str()), driver].into_iter().flatten().collect();
+        let line = interrupt_line(&table, &names);
+        match line {
+            Some(line) => log::info!("touch interrupt: {}", line.split_whitespace().collect::<Vec<_>>().join(" ")),
+            None => {
+                let all: Vec<_> = table.lines().skip(1).filter_map(|l| l.split_whitespace().last()).collect();
+                log::info!("touch interrupt: none named {} among: {}", names.join(" or "), all.join(" "));
+            }
+        }
+        let mut files: Vec<String> = std::fs::read_dir(&device)
+            .map(|dir| {
+                let files = dir.filter_map(|e| e.ok()).filter_map(|e| {
+                    let dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    e.file_name().to_str().map(|n| if dir { format!("{n}/") } else { n.to_owned() })
+                });
+                files.collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        log::info!("touch driver {} files: {}", driver.unwrap_or("?"), files.join(" "));
+        line.and_then(|l| l.split(':').next()).map(|n| n.trim().to_owned())
     }
 
     pub fn summary(&self) -> String {
@@ -163,14 +199,23 @@ impl TouchInput {
         self.end_wake_trace("next wake");
         self.read(&mut VecDeque::new())?;
         let kernel = self.reset_contacts();
-        self.wake = Some(WakeTrace::new(Instant::now(), kernel));
+        self.wake = Some(WakeTrace::new(Instant::now(), kernel, interrupts(self.irq.as_deref())));
         Ok(())
     }
 
     /// Logs the wake trace, if one is running.
     pub fn end_wake_trace(&mut self, why: &str) {
         if let Some(trace) = self.wake.take() {
-            log::info!("{}", trace.summary(why, &self.touches, Instant::now()));
+            log::info!("{}", trace.summary(why, &self.touches, Instant::now(), interrupts(self.irq.as_deref())));
+        }
+    }
+
+    /// Logs the wake trace so far and keeps it running: a problem report is
+    /// about to read the log.
+    pub fn log_wake_trace(&self) {
+        if let Some(trace) = &self.wake {
+            let irqs = interrupts(self.irq.as_deref());
+            log::info!("{}", trace.summary("report", &self.touches, Instant::now(), irqs));
         }
     }
 
@@ -220,11 +265,16 @@ impl TouchInput {
                 bail!("{} closed", self.path);
             }
             let now = Instant::now();
+            if let Some(trace) = &mut self.wake {
+                let irqs = if trace.pausing(now) { interrupts(self.irq.as_deref()) } else { None };
+                trace.batch(now, irqs);
+            }
             for i in 0..n / event_size {
                 let ev = self.buf[i];
                 let before = out.len();
                 if let Some(trace) = &mut self.wake {
-                    trace.note(ev.kind, ev.code, ev.value, now);
+                    let stamp = Duration::new(ev.sec as u64, ev.usec as u32 * 1000);
+                    trace.note(ev.kind, ev.code, ev.value, stamp);
                 }
                 if self.touches.handle(ev.kind, ev.code, ev.value, now, out) {
                     self.reset_contacts();
@@ -233,8 +283,10 @@ impl TouchInput {
                     out.range(before..).for_each(|e| trace.out(e));
                 }
             }
-            if self.wake.as_ref().is_some_and(|trace| trace.due(now)) {
-                self.end_wake_trace("2 min");
+            if let Some(trace) = &mut self.wake
+                && trace.lifted()
+            {
+                trace.at_rest(interrupts(self.irq.as_deref()));
             }
         }
     }
@@ -833,8 +885,17 @@ fn read_keys(fd: RawFd, request: u32) -> Option<KeyBits> {
     (rc >= 0).then_some(bits)
 }
 
+/// The count of interrupt `irq` now; `None` when it's unknown.
+fn interrupts(irq: Option<&str>) -> Option<u64> {
+    let irq = irq?;
+    let table = std::fs::read_to_string("/proc/interrupts").ok()?;
+    let line = table.lines().find(|l| l.trim_start().split_once(':').is_some_and(|(n, _)| n == irq))?;
+    interrupt_count(line)
+}
+
 impl Drop for TouchInput {
     fn drop(&mut self) {
+        self.end_wake_trace("exit");
         // SAFETY: EVIOCGRAB takes an int argument by value.
         unsafe { libc::ioctl(self.file.as_raw_fd(), EVIOCGRAB as _, 0 as libc::c_int) };
     }

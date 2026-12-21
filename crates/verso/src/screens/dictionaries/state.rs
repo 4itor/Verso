@@ -2,12 +2,19 @@
 
 use super::*;
 
+/// The lookup card's text size as saved.
+pub(super) fn card_text_size(store: &Store) -> TextSize {
+    let settings = store.settings();
+    TextSize { fixed: settings.dictionary_size_pt, automatic: settings.typography.companion_pt() }
+}
+
 impl Dictionaries {
     /// `set` opens that set directly (from a lookup); Back then shows all sets.
     pub fn new(t: &Theme, screen: Rect, store: Store, waker: Waker, set: Option<&str>) -> Self {
         let l10n = store.l10n();
         let worker = Worker::new(store.clone(), waker.clone());
         let request = worker.catalog_in(set.unwrap_or(DEFAULT), false);
+        let size_row = SizeRow::new(card_text_size(&store), t, l10n);
         let mut this = Self {
             store,
             waker,
@@ -36,6 +43,9 @@ impl Dictionaries {
             rescan: Button::new(l10n.t("dicts-rescan"), ButtonKind::Secondary),
             folders: Button::new(l10n.t("dicts-folders"), ButtonKind::Secondary),
             note: Rect::default(),
+            size_row,
+            size_caption: Rect::default(),
+            size_hint: Rect::default(),
             details: None,
             editor: None,
             confirm: None,

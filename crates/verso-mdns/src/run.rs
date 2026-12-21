@@ -91,7 +91,10 @@ pub fn run(options: Options) -> i32 {
     if let Some(interface) = &options.firewall {
         firewall(interface, true);
     }
-    say!("started for {}.local", options.label);
+    // The wall clock too, so a problem report can line this log up with
+    // verso.log (the other lines count seconds from here).
+    let utc = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) % 86_400;
+    say!("started at {:02}:{:02}:{:02} UTC for {}.local", utc / 3600, utc / 60 % 60, utc % 60, options.label);
     let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
         ^ u64::from(std::process::id());
     let mut responder = Responder::new(&options.label, seed, Instant::now());

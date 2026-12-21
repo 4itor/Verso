@@ -3,7 +3,8 @@
 //! model has several).
 //!
 //! Sources: the ids are FBInk's `fbink_device_id.c` (submodule at
-//! 886f25f1); lights, page buttons and screen controllers are KOReader's
+//! bab62e96, plus `FBINK_FIXES` in `fbink-sys`'s build.rs); lights, page
+//! buttons and screen controllers are KOReader's
 //! `frontend/device/kindle/device.lua` and `powerd.lua` (master at
 //! 1294bb3d, 2026-11-21). KOReader drives every Kindle's light through
 //! powerd's `flIntensity` and `currentAmberLevel` with 0..=24 steps.
@@ -80,6 +81,18 @@ use Light::{White, WhiteWarm};
 
 pub const PROFILES: &[Profile] = &[
     // MediaTek, 2021 on.
+    profile(
+        &[0x1720, 0x1721, 0x1722, 0x1723, 0x1724, 0x1725, 0x18B6, 0x18B7, 0x18B8],
+        "Kindle Paperwhite 7 (2026)",
+        WhiteWarm,
+        Mtk,
+    ),
+    profile(
+        &[0x1726, 0x1727, 0x1728, 0x1729, 0x172A, 0x172B, 0x18B9, 0x18BA, 0x18BB],
+        "Kindle Colorsoft 2 (2026)",
+        WhiteWarm,
+        Mtk,
+    ),
     Profile {
         tested: true,
         upright: Some(0),
@@ -276,6 +289,8 @@ mod tests {
         assert_eq!(lookup(0xC89).map(|p| p.model), Some("Kindle Paperwhite 6 (2024)"));
         assert_eq!(lookup(0xE5A).map(|p| p.model), Some("Kindle Paperwhite 6 (2024)"));
         assert_eq!(lookup(0x10A6).map(|p| p.model), Some("Kindle Colorsoft (2024)"));
+        assert_eq!(lookup(0x1720).map(|p| p.model), Some("Kindle Paperwhite 7 (2026)"));
+        assert_eq!(lookup(0x1726).map(|p| p.model), Some("Kindle Colorsoft 2 (2026)"));
         assert_eq!(lookup(0x414).map(|p| p.model), Some("Kindle Basic 3 (2019)"));
         assert!(lookup(0x434).is_some_and(|p| p.page_buttons == Some(PageButtons::Oasis)
             && p.light == Light::WhiteWarm

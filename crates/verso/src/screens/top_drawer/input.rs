@@ -35,7 +35,7 @@ impl TopDrawer {
             moved |= event.is_some();
         }
         if moved {
-            return Some(self.light_event());
+            return Some(DrawerEvent::Light(self.light_levels()));
         }
         if self.light.as_ref().is_some_and(Slider::is_dragging) || self.warmth.as_ref().is_some_and(Slider::is_dragging)
         {
@@ -111,11 +111,11 @@ impl TopDrawer {
         self.activate(tapped?)
     }
 
-    fn light_event(&self) -> DrawerEvent {
-        DrawerEvent::Light(Frontlight {
+    fn light_levels(&self) -> Frontlight {
+        Frontlight {
             brightness: self.light.as_ref().map_or(0, |s| s.value as u8),
             warmth: self.warmth.as_ref().map(|s| s.value as u8),
-        })
+        }
     }
 
     /// Light (`row` 0) or Warmth (1) to 0, remembering where it was, or
@@ -133,7 +133,8 @@ impl TopDrawer {
         } else {
             slider.value = on.unwrap_or(max.div_ceil(2)).min(max) as f32;
         }
-        Some(self.light_event())
+        let light = self.light_levels();
+        Some(if row == 0 { DrawerEvent::LightSwitch(light) } else { DrawerEvent::Light(light) })
     }
 
     fn activate(&mut self, tile: Tile) -> Option<DrawerEvent> {

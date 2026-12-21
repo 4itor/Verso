@@ -201,15 +201,12 @@ fn hinting_mode(hinting: FontHinting) -> c_int {
 /// Chinese → STSongTC, else STBShusong (with simulator Noto CJK fallbacks).
 pub(crate) fn fallback_faces_for(available: &HashSet<String>, language: &str) -> String {
     let lang = language.trim().to_ascii_lowercase().replace('_', "-");
-    let han: &[&str] = if lang == "ja" || lang.starts_with("ja-") {
+    // Declared tags may be ISO 639-2 ("jpn", "zho"): compare the normalized primary subtag.
+    let primary = crate::dictionary::languages::normalize_language(&lang);
+    let han: &[&str] = if primary == "ja" {
         &["TBMincho", "TBGothic", "Noto Serif CJK JP", "Noto Sans CJK JP"]
     } else if lang.contains("hant")
-        || lang == "zh-tw"
-        || lang.starts_with("zh-tw-")
-        || lang == "zh-hk"
-        || lang.starts_with("zh-hk-")
-        || lang == "zh-mo"
-        || lang.starts_with("zh-mo-")
+        || (primary == "zh" && !lang.contains("hans") && crate::gfx::is_traditional_chinese(&lang))
     {
         &["STSongTC", "STHeitiTC", "Noto Serif CJK TC", "Noto Sans CJK TC"]
     } else {
@@ -588,6 +585,8 @@ impl CreDocument {
             hyphenate: t.hyphenate as c_int,
             book_styles: t.book_styles as c_int,
             book_margins: t.book_margins as c_int,
+            book_line_spacing: t.book_line_spacing as c_int,
+            text_to_footer: layout.text_reaches_footer() as c_int,
         };
         let rc = f(self.raw, &settings);
         if rc == 0 {
@@ -1479,6 +1478,15 @@ mod tests {
         let first = |lang: &str| fallback_faces_for(&kindle, lang).split('|').next().unwrap_or("").to_string();
         assert_eq!(first("ja"), "TBMincho");
         assert_eq!(first("ja-JP"), "TBMincho");
+        assert_eq!(first("jpn"), "TBMincho");
+        assert_eq!(first("jpn-JP"), "TBMincho");
+        assert_eq!(first("zho-TW"), "STSongTC");
+        assert_eq!(first("chi-HK"), "STSongTC");
+        assert_eq!(first("zh_Hant"), "STSongTC");
+        assert_eq!(first("zh-Hant-TW"), "STSongTC");
+        assert_eq!(first("zho"), "STBShusong");
+        assert_eq!(first("zh-Hans-HK"), "STBShusong");
+        assert_eq!(first("en-HK"), "STBShusong");
         assert_eq!(first("zh-Hant"), "STSongTC");
         assert_eq!(first("zh-TW"), "STSongTC");
         assert_eq!(first("zh-HK"), "STSongTC");

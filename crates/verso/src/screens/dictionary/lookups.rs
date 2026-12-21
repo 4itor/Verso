@@ -69,8 +69,30 @@ impl Lookup {
         self.list = None;
         self.layout_error = None;
         self.text_height = None;
+        self.restore_at = None;
+        self.size_anchor = None;
         self.pager.set(0, 1);
         self.pager.incomplete = true;
+    }
+    /// Lays the text out at `size`, on the page with the text now shown.
+    /// False when it already has that size.
+    pub fn set_text_size(&mut self, size: TextSize) -> bool {
+        if size == self.text_size {
+            return false;
+        }
+        let relayout = size.pt() != self.text_size.pt() && self.list.is_none();
+        self.text_size = size;
+        if let Some(row) = &mut self.size_row {
+            row.set(size);
+        }
+        if relayout {
+            let shown = || self.pages.as_ref().and_then(|p| p.page_start(self.pager.page));
+            let at = self.size_anchor.or_else(shown);
+            self.word_press = None;
+            self.reset_layout();
+            (self.size_anchor, self.restore_at) = (at, at);
+        }
+        true
     }
     /// The dictionaries haven't been asked for this word; they are once
     /// their tab shows.

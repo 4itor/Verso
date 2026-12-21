@@ -152,6 +152,9 @@ impl Lookup {
         if self.expand.rect().w > 0 {
             self.expand.draw(cx);
         }
+        if self.text_button.rect().w > 0 {
+            self.text_button.draw(cx);
+        }
         self.close.draw(cx);
     }
     fn draw_switcher(&mut self, cx: &mut DrawCx, status: &str) {
@@ -203,6 +206,13 @@ impl Lookup {
         self.target.draw(cx, &crate::screens::format::language_label(target, cx.l10n), "");
         self.service.draw(cx, languages.provider.short_name(), "");
     }
+    /// The theme for the content: prose at the chosen size, or the largest
+    /// whose lines fit the body (a short one while typing).
+    pub(super) fn prose(&self, t: &Theme) -> Theme {
+        let fits = |pt: &i32| t.with_dictionary_size(*pt).dictionary_headword.line_height() <= self.body_full.h as f32;
+        let smallest = crate::store::Settings::DICTIONARY_SIZE.min;
+        t.with_dictionary_size((smallest..=self.text_size.pt()).rev().find(fits).unwrap_or(smallest))
+    }
     /// Lays out the first page. A definition that fits one page uses the
     /// pager's row too; a longer one gives that row back to the pager,
     /// re-breaking the lines already shaped.
@@ -211,7 +221,11 @@ impl Lookup {
         if let Some(pages) = &self.pages {
             let want = if self.paged { self.body_paged } else { self.body_full };
             if pages.size() != (want.w, want.h) {
-                // The card changed size (expanded, collapsed, or typing).
+                // The card changed size (expanded, collapsed, or typing), or
+                // the size row took some of it: the same text stays.
+                if self.restore_page.is_none() && self.restore_at.is_none() {
+                    self.restore_at = pages.page_start(self.pager.page);
+                }
                 self.pages = None;
             }
         }
@@ -222,31 +236,47 @@ impl Lookup {
         // After Back, lay out as far as the page that was showing.
         let waiting = if self.on_dictionary() { self.pending } else { self.tabs.waiting() };
         let target = if waiting { 0 } else { self.restore_page.take().unwrap_or(0) };
+        let at = if waiting { None } else { self.restore_at.take() };
         let (mut result, mut bytes);
         loop {
+            let prose = self.prose(t);
             let blocks = if self.on_dictionary() {
-                content(&self.state, self.pending, too_long(&self.query), &self.warnings, self.forms_hint(), t, cx.l10n)
+                content(
+                    &self.state,
+                    self.pending,
+                    too_long(&self.query),
+                    &self.warnings,
+                    self.forms_hint(),
+                    &prose,
+                    cx.l10n,
+                )
             } else {
-                self.tabs.content(t, cx.l10n)
+                self.tabs.content(&prose, cx.l10n)
             };
             bytes =
                 blocks.iter().map(|b| if let StyledBlock::Paragraph(p) = b { p.text.len() } else { 0 }).sum::<usize>();
             let (full, paged_h) = (self.body_full, self.body_paged.h);
-            // The pager row is worth it only if a few lines stay beside it.
+            // The pager row is worth it only if a few lines stay beside it, at
+            // the interface's size: larger text keeps the same card.
             let roomy = paged_h >= 3 * t.dictionary_body.line_height().ceil() as i32;
+            let pager = roomy && prose.dictionary_headword.line_height() <= paged_h as f32;
             result = StyledPagination::new(blocks, full.w, full.h).and_then(|mut pages| {
                 cx.text.paginate_styled_until(&mut pages, 1)?;
                 let paged = !(pages.is_complete() && pages.pages().len() <= 1);
-                if paged && roomy {
+                if paged && pager {
                     pages.repage(paged_h)?;
                     cx.text.paginate_styled_until(&mut pages, 1)?;
                 }
+                let target = match at {
+                    Some(at) => cx.text.paginate_styled_to(&mut pages, at)?,
+                    None => target,
+                };
                 cx.text.paginate_styled_until(&mut pages, target + 1)?;
-                Ok((pages, paged))
+                Ok((pages, paged, target))
             });
             // Long status text in a compact card with Manage and the query
             // field: grow once to the expanded card rather than squeezing it.
-            if matches!(&result, Ok((_, true))) && !roomy && !self.landscape() && !self.tall() && !self.grew {
+            if matches!(&result, Ok((_, true, _))) && !roomy && !self.landscape() && !self.tall() && !self.grew {
                 self.grew = true;
                 // As ⤢ does: Wikipedia's size isn't the card's.
                 if self.on_wikipedia() {
@@ -258,13 +288,13 @@ impl Lookup {
                 continue;
             }
             // Otherwise pages turn by swipe alone.
-            if let Ok((_, paged)) = &mut result {
-                *paged &= roomy;
+            if let Ok((_, paged, _)) = &mut result {
+                *paged &= pager;
             }
             break;
         }
         match result {
-            Ok((pages, paged)) => {
+            Ok((pages, paged, target)) => {
                 self.paged = paged;
                 let count = pages.pages().len();
                 self.pager.set(target.min(count.saturating_sub(1)), count);
@@ -349,6 +379,8 @@ impl Lookup {
             rule(cx, y, self.body_full);
             if let Some(picker) = &self.style_picker {
                 picker.draw(cx);
+            } else if let Some(row) = &self.size_row {
+                row.draw(cx);
             } else {
                 for b in &self.actions {
                     b.draw(cx);

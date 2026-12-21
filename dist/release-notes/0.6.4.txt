@@ -1,0 +1,27 @@
+Verso 0.6.4 adds the Paperwhite 7 and Colorsoft 2, and fixes reading progress
+in FB2 books and Calibre catalogs.
+
+## New
+- Verso now recognizes the Paperwhite 7 and Colorsoft 2. It has not been
+  tested on either one yet, so please report how it works.
+- Calibre catalogs no longer need /opds typed at the end of the address.
+  Verso adds it, in Settings and in the Wi-Fi transfer web app.
+- If you type a catalog address into the Calibre address for the wireless
+  connection, Verso now tells you it belongs in Library > Catalogs.
+- The book engine is updated, with fixes for small caps, hanging indents,
+  rounded corners, SVG pictures, variable fonts and Croatian hyphenation.
+  Each book is laid out again the first time you open it.
+- Updated Catalan, Spanish, French, Portuguese and Russian translations.
+
+## Fixed
+- FB2 books with many pictures showed a much too low percentage, and too
+  many pages and too much time left. A wrong percentage corrects itself at
+  the next page turn.
+- On the Paperwhite 7 the battery level was wrong and charging was never
+  shown.
+- A Calibre address that leads to its web page no longer says the answer is
+  too large. Verso now says it isn't a catalog.
+- Links inside a book with accented or other encoded characters in them are
+  now tappable.
+- A page's text no longer includes the first line of the next page.
+- A rare hang on some math formulas is fixed.

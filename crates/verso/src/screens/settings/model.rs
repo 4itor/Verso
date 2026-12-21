@@ -29,15 +29,22 @@ pub(super) struct Section {
     /// A section label above the rows.
     pub(super) label: Option<Cow<'static, str>>,
     pub(super) rows: Vec<Row>,
+    /// In landscape, the page's first section spans both columns, with the
+    /// others in two columns below: for a choice too long for one.
+    pub(super) wide: bool,
 }
 
 impl Section {
     pub(super) fn new(rows: Vec<Row>) -> Self {
-        Self { label: None, rows }
+        Self { label: None, rows, wide: false }
     }
 
     pub(super) fn labelled(label: impl Into<Cow<'static, str>>, rows: Vec<Row>) -> Self {
-        Self { label: Some(label.into()), rows }
+        Self { label: Some(label.into()), rows, wide: false }
+    }
+
+    pub(super) fn wide(self) -> Self {
+        Self { wide: true, ..self }
     }
 }
 
@@ -320,6 +327,9 @@ pub(super) trait Page {
 
     /// The screen pushed over the page closed.
     fn on_return(&mut self, _cx: &mut EventCx) {}
+
+    /// The page is being popped or dropped without a rebuild: leaving it.
+    fn on_leave(&mut self) {}
 
     /// When `on_tick` wants to be called.
     fn deadline(&self) -> Option<Instant> {

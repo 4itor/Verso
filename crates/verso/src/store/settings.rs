@@ -111,6 +111,10 @@ pub struct Settings {
     pub library_progress_by_length: bool,
     /// Show the Recent books (or Start reading) grid on Home. Settings → Library → Home.
     pub home_recent_books: bool,
+    /// What Continue reading's card on Home shows: the item under the
+    /// author and the two rows above the progress bar.
+    /// Settings → Library → Home.
+    pub home_card: crate::home_card::HomeCard,
     /// List `.txt` files as books. Settings → Library → Text files, like the one below.
     pub text_files: bool,
     /// The smallest `.txt` listed, in KB; 0 lists every size, at most
@@ -135,6 +139,9 @@ pub struct Settings {
     /// The compact lookup card stays at the bottom (the right in landscape)
     /// rather than moving away from the word. Dictionaries → Lookup card.
     pub dictionary_at_bottom: bool,
+    /// The lookup card's text size in points; None follows the book's
+    /// (`Typography::companion_pt`).
+    pub dictionary_size_pt: Option<i32>,
     /// The language Translate translates into, in every book; unset until
     /// the reader chooses one, and nothing is translated before.
     pub translate_language: Option<String>,
@@ -315,6 +322,7 @@ impl Default for Settings {
             library_progress_style: ProgressStyle::default(),
             library_progress_by_length: false,
             home_recent_books: true,
+            home_card: crate::home_card::HomeCard::default(),
             text_files: true,
             text_files_min_kb: TextFiles::DEFAULT_MIN_KB,
             home_reading_stats: true,
@@ -324,6 +332,7 @@ impl Default for Settings {
             skip_hidden: false,
             dictionary_expanded: true,
             dictionary_at_bottom: true,
+            dictionary_size_pt: None,
             translate_language: None,
             light: None,
             light_on: None,
@@ -395,6 +404,9 @@ impl Settings {
         DarkRefresh { full_updates: self.dark_full_updates, pictures: self.dark_pictures }
     }
     /// Moves old fields into their replacements and clamps out-of-range values.
+    /// The lookup card's own text sizes, in points.
+    pub const DICTIONARY_SIZE: crate::document::Steps = crate::document::Steps::new(7, 32, 1);
+
     pub fn normalize(&mut self) {
         self.page_layout.migrate(self.legacy_footer.take(), self.typography.legacy_margins.take());
         self.page_layout.normalize();
@@ -410,6 +422,7 @@ impl Settings {
             self.page_chars = Some(chars.clamp(Self::PAGE_CHARS_MIN, Self::PAGE_CHARS_MAX));
         }
         self.typography.normalize();
+        self.dictionary_size_pt = self.dictionary_size_pt.map(|pt| Self::DICTIONARY_SIZE.clamp(pt));
         if !FolderPreview::OFFERED.contains(&self.folder_preview) {
             self.folder_preview = FolderPreview::default();
         }
@@ -1005,6 +1018,7 @@ mod tests {
                 "library_progress_style",
                 "library_progress_by_length",
                 "home_recent_books",
+                "home_card",
                 "text_files",
                 "text_files_min_kb",
                 "home_reading_stats",
@@ -1014,6 +1028,7 @@ mod tests {
                 "skip_hidden",
                 "dictionary_expanded",
                 "dictionary_at_bottom",
+                "dictionary_size_pt",
                 "translate_language",
                 "light",
                 "light_on",
@@ -1316,7 +1331,7 @@ mod tests {
         );
         assert_eq!(settings.typography.paragraph_spacing, 60, "the gap Spaced always had");
         let json = serde_json::to_string(&settings)?;
-        assert!(!json.contains("footer") && !json.contains(r#""margins":2"#), "{json}");
+        assert!(!json.contains(r#""footer""#) && !json.contains(r#""margins":2"#), "{json}");
         assert!(!json.contains(r#""spacing""#) && !json.contains(r#""justify""#), "{json}");
         let mut restored: Settings = serde_json::from_str(&json)?;
         restored.normalize();
@@ -1345,11 +1360,15 @@ mod tests {
         restored.normalize();
         assert_eq!(restored.page_layout, migrated.page_layout);
         // Out-of-range margins, sizes and contrast are clamped.
-        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0,"contrast":40}}"#;
+        let wild = r#"{"page_layout":{"margins":{"sides":1,"top":50}},"typography":{"size_pt":60.0,"contrast":40},"dictionary_size_pt":99}"#;
         let mut wild: Settings = serde_json::from_str(wild)?;
         wild.normalize();
         assert_eq!((wild.page_layout.margins.sides, wild.page_layout.margins.top), (2, 20));
         assert_eq!((wild.typography.size_pt, wild.typography.contrast), (48.0, 34));
+        assert_eq!(wild.dictionary_size_pt, Some(32));
+        // Automatic dictionary text keeps 9 pt at the default size, and is capped.
+        let companion = |size_pt| Typography { size_pt, ..Typography::default() }.companion_pt();
+        assert_eq!([6.0, 10.0, 12.0, 28.0, 48.0].map(companion), [9, 9, 11, 14, 14]);
         Ok(())
     }
     #[test]
@@ -1365,6 +1384,12 @@ mod tests {
         settings.tap_zones = TapZones::Mirrored;
         settings.bookmark_corner = false;
         settings.rtl_page_turns = false;
+        assert_eq!(settings.home_card, crate::home_card::HomeCard::default());
+        settings.home_card.under_author = Some(crate::home_card::HomeItem::Series);
+        settings.home_card.rows = [
+            [Some(crate::home_card::HomeItem::ChapterPagesLeft), None],
+            [Some(crate::home_card::HomeItem::TimeLeftBook), Some(crate::home_card::HomeItem::BookPage)],
+        ];
         settings.home_recent_books = false;
         settings.home_reading_stats = false;
         let json = serde_json::to_string(&settings)?;
@@ -1374,6 +1399,7 @@ mod tests {
             (restored.page_flash, restored.tap_zones, restored.bookmark_corner, restored.rtl_page_turns),
             (6, TapZones::Mirrored, false, false)
         );
+        assert_eq!(restored.home_card, settings.home_card);
         assert_eq!((restored.home_recent_books, restored.home_reading_stats), (false, false));
         // The daily goal starts off, round-trips and stays within 8 hours.
         assert_eq!(restored.daily_reading_goal_mins, 0);

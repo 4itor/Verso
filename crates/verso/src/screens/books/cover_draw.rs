@@ -216,13 +216,25 @@ fn draw_any_cover(
         cx.canvas.stroke_rounded_rect(rect, 0.0, cover_outline(cx.theme) as f32, INK);
         return;
     }
+    let above = tagged.then(|| tag_top(rect, cx.theme));
+    draw_title_card(cx, book, rect, above, true);
+}
+
+/// A book without a cover image: its title, a short rule and the author,
+/// on what is already under `rect`, with a rounded `outline`. With
+/// `above`, the rule and author move up to end above that y, clear of a
+/// format tag or a count badge. Folder and series tiles draw it too, on
+/// paper, for a book they can't show the cover of.
+pub(super) fn draw_title_card(cx: &mut DrawCx, book: &Book, rect: Rect, above: Option<i32>, outline: bool) {
     let t = cx.theme;
-    cx.canvas.stroke_rounded_rect(rect, t.radius, t.border as f32, INK);
+    if outline {
+        cx.canvas.stroke_rounded_rect(rect, t.radius, t.border as f32, INK);
+    }
     let inset = t.mm(2.0).min(rect.w / 12);
     let title_y = rect.y + rect.h / 8;
     let author_h = rect.h / 8;
-    let (title_h, rule_y, author_y) = if tagged {
-        let author_y = tag_top(rect, t) - t.mm(0.5) - author_h;
+    let (title_h, rule_y, author_y) = if let Some(above) = above {
+        let author_y = above - t.mm(0.5) - author_h;
         let rule_y = author_y - rect.h / 32;
         (rule_y - rect.h / 16 - title_y, rule_y, author_y)
     } else {

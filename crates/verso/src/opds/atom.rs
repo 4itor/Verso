@@ -48,17 +48,20 @@ impl std::fmt::Display for NotCatalog {
 }
 impl std::error::Error for NotCatalog {}
 
-/// Whether an answer is an HTML document rather than a feed: its type
-/// says HTML, or the body's first non-whitespace bytes open an HTML
-/// document (`<html` or `<!doctype`). Only the prefix is sniffed: a
-/// valid Atom feed may carry XHTML summaries whose markup contains
-/// `<html` well past the first bytes, and [`parse`] is the authority
-/// on the feed itself (it also refuses a non-`feed` root, so an HTML
-/// login page behind an XML prolog is refused there).
+/// Whether a downloaded file is an HTML page rather than a book: its
+/// type says HTML, or [`opens_html_document`]. Feeds don't use the
+/// type: some servers label real feeds `text/html` (chitanka.info).
 pub fn looks_like_html(content_type: &str, body: &[u8]) -> bool {
-    if content_type.to_ascii_lowercase().contains("html") {
-        return true;
-    }
+    content_type.to_ascii_lowercase().contains("html") || opens_html_document(body)
+}
+
+/// Whether the body's first non-whitespace bytes open an HTML document
+/// (`<html` or `<!doctype`). Only the prefix is sniffed: a valid Atom
+/// feed may carry XHTML summaries whose markup contains `<html` well
+/// past the first bytes, and [`parse`] is the authority on the feed
+/// itself (it also refuses a non-`feed` root, so an HTML login page
+/// behind an XML prolog is refused there).
+pub fn opens_html_document(body: &[u8]) -> bool {
     let start = body.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(body.len());
     let head = &body[start..];
     head.starts_with_ignore_ascii_case(b"<html") || head.starts_with_ignore_ascii_case(b"<!doctype")
@@ -983,7 +986,6 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
                 ensure!(nodes <= NODES_LIMIT && walker.stack.len() < DEPTH_LIMIT, "feed is too complex");
                 let name = local_name(e.name().as_ref());
                 if walker.stack.is_empty() {
-                    ensure!(!root, "feed has more than one root");
                     if name != "feed" {
                         bail!(NotCatalog);
                     }
@@ -1014,6 +1016,11 @@ pub fn parse(bytes: &[u8], final_url: &str, charset: Option<&str>) -> Result<Fee
             Event::DocType(e) => ensure!(!e.contains(&b'['), "feed declares entities"),
             Event::Eof => break,
             _ => {}
+        }
+        // The feed ends with its root: Cloudflare appends a `<script>`
+        // after `</feed>` (chitanka.info), which isn't XML, so stop here.
+        if root && walker.stack.is_empty() {
+            break;
         }
     }
     ensure!(root, "not a feed");

@@ -4,8 +4,8 @@
 //! *Sync now* with the last result. Syncs run on `verso-sync`; the page sends
 //! the job and picks up the answer in `on_background`. Reading the last result
 //! never starts the service. The server page (the preset, the address, the
-//! login and *Test connection*) is in `server.rs`; the options page is in
-//! `options.rs`.
+//! login, Readest signing in and out and *Test connection*) is in
+//! `server.rs`; the options page is in `options.rs`.
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::time::Instant;
@@ -28,6 +28,7 @@ use super::{Env, PageId, relabel_due, save};
 
 mod options;
 mod server;
+mod sign_in_panel;
 pub(super) use options::{SyncOptionsPage, options_summary};
 pub(super) use server::{SyncServerPage, server_summary};
 
@@ -39,16 +40,17 @@ const DIRECTIONS: [Direction; 2] = [Direction::Automatic, Direction::Manual];
 fn direction_names(l10n: L10n) -> [Cow<'static, str>; 2] {
     [l10n.t("sync-dir-auto"), l10n.t("sync-dir-manual")]
 }
-const PRESETS: [Preset; 4] = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Other];
-fn preset_names(l10n: L10n) -> [Cow<'static, str>; 4] {
-    ["BookOrbit".into(), "KOReader".into(), "CrossPoint".into(), l10n.t("sync-preset-other")]
+const PRESETS: [Preset; 5] = [Preset::BookOrbit, Preset::Koreader, Preset::CrossPoint, Preset::Readest, Preset::Other];
+fn preset_names(l10n: L10n) -> [Cow<'static, str>; 5] {
+    ["BookOrbit".into(), "KOReader".into(), "CrossPoint".into(), "Readest".into(), l10n.t("sync-preset-other")]
 }
 
 fn index<T: PartialEq>(all: &[T], value: &T) -> usize {
     all.iter().position(|v| v == value).unwrap_or(0)
 }
 
-/// The server's name: "BookOrbit", "KOReader", "CrossPoint" or "Other".
+/// The server's name: "BookOrbit", "KOReader", "CrossPoint", "Readest" or
+/// "Other".
 fn preset_name(sync: &Config, l10n: L10n) -> Cow<'static, str> {
     preset_names(l10n)[index(&PRESETS, &sync.preset)].clone()
 }
@@ -90,7 +92,12 @@ fn unix_now() -> u64 {
 /// Another login's or server's result isn't shown: it says nothing about this one.
 fn status_note(status: Option<&Status>, sync: &Config, now: u64, l10n: L10n) -> String {
     if status.is_some_and(|s| waits_for_login(s, sync)) {
-        return l10n.t("sync-note-wrong-login").into_owned();
+        return match sync.preset {
+            Preset::Readest => {
+                l10n.fmt("sync-readest-note-signed-out", &[("device", crate::platform::device_name().into())])
+            }
+            _ => l10n.t("sync-note-wrong-login").into_owned(),
+        };
     }
     match status.and_then(|s| s.last_for(sync)) {
         Some((at, Ok(()))) => l10n.fmt("sync-note-synced", &[("when", ago(*at, now, l10n).into())]),
@@ -99,7 +106,7 @@ fn status_note(status: Option<&Status>, sync: &Config, now: u64, l10n: L10n) -> 
         }
         Some((at, Err(e))) => l10n.fmt(
             "sync-note-error",
-            &[("error", format::sync_error(e, l10n).into()), ("when", ago(*at, now, l10n).into())],
+            &[("error", format::sync_error_for(e, sync.preset, l10n).into()), ("when", ago(*at, now, l10n).into())],
         ),
         None => l10n.t("sync-note-idle").into_owned(),
     }
@@ -267,7 +274,9 @@ impl Page for ProgressSyncPage {
         let Some(result) = self.asking.answer(&self.env) else { return };
         match result {
             Ok(()) => cx.toast(cx.l10n.t("toast-synced"), None),
-            Err(e) => cx.toast(format::sync_error(&e, cx.l10n), None),
+            Err(e) => {
+                cx.toast(format::sync_error_for(&e, self.env.store.settings().progress_sync.preset, cx.l10n), None)
+            }
         }
         cx.redraw();
     }
@@ -292,6 +301,17 @@ impl Page for ProgressSyncPage {
     fn can_auto_turn(&self) -> bool {
         self.asking.id.is_none()
     }
+}
+
+/// The Readest sign-in panels, for `screens/fit_tests.rs`.
+#[cfg(test)]
+pub(super) fn fit_samples(
+    t: &Theme,
+    screen: Rect,
+    text: &mut crate::gfx::TextRenderer,
+    l10n: L10n,
+) -> Vec<crate::ui::fit::Parts> {
+    server::fit_samples(t, screen, text, l10n)
 }
 
 #[cfg(test)]

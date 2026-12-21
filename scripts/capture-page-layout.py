@@ -57,6 +57,7 @@ LAYOUTS = {
         'bottom': bar(True, 'author', 'clock_12h', 'time_left_book'),
         'progress': 'top',
     },
+    'to-footer': {'text_to_footer': True},
     # Margin extremes, a lone centre item and the bottom bar off.
     'c': {
         'top': bar(True, None, 'pages_left', None),

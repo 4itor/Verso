@@ -149,6 +149,25 @@ fn the_dictionary_card_acts_on_the_book_selection_and_yields_handles_beside_it()
     assert!(!r.store.settings().dictionary_expanded);
     assert_eq!(open(&mut r).bottom(), 800);
     assert!(open(&mut r).h < 800 / 2 + 100);
+    // The text follows the book's size until one is chosen on the card.
+    r.settings.typography.size_pt = 28.0;
+    open(&mut r);
+    let size = |r: &Reader| match &r.overlay {
+        Overlay::Lookup(lookup) => (lookup.text_size().pt(), lookup.size_points()),
+        _ => panic!("no lookup"),
+    };
+    let (pt, (aa, _)) = size(&r);
+    assert_eq!(pt, 14);
+    tap(&mut r, aa);
+    let more = size(&r).1.1.unwrap()[1];
+    tap(&mut r, more);
+    assert_eq!(r.store.settings().dictionary_size_pt, Some(15));
+    open(&mut r);
+    assert_eq!(size(&r).0, 15);
+    // Dictionaries, opened over the card, changes it there too.
+    r.store.update_settings(|s| s.dictionary_size_pt = None).unwrap();
+    test_cx(&theme, |cx| r.on_return(cx));
+    assert_eq!(size(&r).0, (r.settings.typography.companion_pt()));
     // Not kept at the bottom, a compact card stands away from the word.
     let mut settings = r.store.settings();
     settings.dictionary_at_bottom = false;

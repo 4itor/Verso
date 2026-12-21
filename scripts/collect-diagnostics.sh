@@ -139,6 +139,8 @@ kindle_model() {
         b32 = "0123456789ABCDEFGHJKLMNPQRSTUVWX"
         hex = "0123456789ABCDEF"
         # Known Kindle model IDs (hex -> marketing name), matching kindle_profiles.rs.
+        m["1720"]=m["1721"]=m["1722"]=m["1723"]=m["1724"]=m["1725"]=m["18B6"]=m["18B7"]=m["18B8"]="Kindle Paperwhite 7 (2026)"
+        m["1726"]=m["1727"]=m["1728"]=m["1729"]=m["172A"]=m["172B"]=m["18B9"]=m["18BA"]=m["18BB"]="Kindle Colorsoft 2 (2026)"
         m["C89"]=m["C86"]=m["C7F"]=m["C7E"]=m["E2A"]=m["E25"]=m["E23"]=m["E28"]=m["E45"]=m["E5A"]="Kindle Paperwhite 6 (2024)"
         m["690"]=m["700"]=m["6FF"]=m["7AD"]=m["829"]=m["82A"]=m["971"]=m["972"]=m["9B3"]="Kindle Paperwhite 5 (2021)"
         m["E29"]=m["E24"]=m["E2B"]=m["E26"]=m["E22"]=m["C9F"]=m["E27"]=m["E5B"]=m["E46"]=m["10A6"]=m["10A5"]=m["11D7"]="Kindle Colorsoft (2024)"

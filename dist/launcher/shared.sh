@@ -165,9 +165,10 @@ release_lock() {
 
 # Starts a new log when it's grown big. Only after we own the launch: a
 # refused second launch must leave the running process's log inode and the
-# stream followed by deploy intact.
+# stream followed by deploy intact. 1 MiB keeps the 10,000 lines a problem
+# report includes (about 110 bytes each) across this log and the old one.
 rotate_log() {
-    if [ -f "${LOG}" ] && [ "$(stat -c %s "${LOG}" 2>/dev/null || echo 0)" -gt 262144 ]; then
+    if [ -f "${LOG}" ] && [ "$(stat -c %s "${LOG}" 2>/dev/null || echo 0)" -gt 1048576 ]; then
         mv -f "${LOG}" "${LOG}.old"
     fi
 }

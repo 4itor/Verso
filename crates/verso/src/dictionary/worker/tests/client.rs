@@ -121,7 +121,7 @@ fn set_language_gates_forms_and_script_fallback_uses_the_resulting_sets_language
         ("ru", "thunders", "english", true, true),
     ] {
         let selection = Selection { language: language.into(), ..Default::default() };
-        let reply = f.reply(f.worker.lookup_in(query.into(), false, selection)).0;
+        let reply = f.complete(f.worker.lookup_in(query.into(), false, selection));
         assert_eq!(reply.active_set, expected_set);
         assert_eq!(matches!(&reply.state, Some(State::Definition { .. })), definition, "{language} {query}");
         assert_eq!(matches!(&reply.state, Some(State::Definition { base_forms: Some(_), .. })), base_form);
@@ -143,7 +143,7 @@ fn settings_edits_apply_to_retained_reader_client_and_are_durable_before_reply()
     let persisted: Preferences = serde_json::from_slice(&fs::read(f.store.dictionary_preferences()).unwrap()).unwrap();
     assert_eq!(persisted.sets, reply.sets);
     let selection = Selection { book_set: Some("english".into()), language: "ru".into() };
-    let lookup = || f.reply(f.worker.lookup_in("word".into(), false, selection.clone())).0;
+    let lookup = || f.complete(f.worker.lookup_in("word".into(), false, selection.clone()));
     assert_eq!(lookup().selected.as_deref(), Some("b.ifo"));
     edit(&settings, Edit::Disabled { set: "english".into(), dictionary: "b.ifo".into(), disabled: true });
     assert_eq!(lookup().selected.as_deref(), Some("a.ifo"));
@@ -182,7 +182,7 @@ fn unreadable_preferences_use_empty_default_and_failed_saves_retry_at_barrier() 
         f.worker.edit(Edit::Disabled { set: DEFAULT.into(), dictionary: "b.ifo".into(), disabled: true }),
     );
     assert!(reply.change_error.is_some());
-    let reply = f.reply(f.worker.lookup("word".into(), true)).0;
+    let reply = f.complete(f.worker.lookup("word".into(), true));
     assert_eq!(reply.selected.as_deref(), Some("b.ifo"));
     assert!(reply.warnings.is_empty(), "{:?}", reply.warnings);
     let saved: Preferences = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

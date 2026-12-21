@@ -22,11 +22,14 @@ pub(super) struct FakeClippings {
     /// How long reading one book's records takes.
     slow: Mutex<Duration>,
     reads: Mutex<usize>,
+    /// Every batch sent, as the items were.
+    sent: Mutex<Vec<Vec<Item>>>,
 }
 impl Fake {
     pub(super) fn take_clippings(&self, key: &Key, items: &[Item]) -> Result<usize, SyncError> {
         let removed = items.iter().filter(|item| matches!(item, Item::Removal { .. })).count();
         lock(&self.requests).push(format!("CLIP {} +{} -{removed}", key.0, items.len() - removed));
+        lock(&self.highlights.sent).push(items.to_vec());
         let on_batch = lock(&self.highlights.on_batch).clone();
         if let Some(on_batch) = on_batch {
             on_batch();
@@ -57,6 +60,21 @@ pub(super) fn hooks(fake: &Arc<Fake>) -> HighlightHooks {
 /// switched on and the backfill done: nothing is due.
 fn sending() -> Setup {
     sending_over(Box::new(|_, _, _| Ok(None)))
+}
+
+/// The same over Readest, signed in there with its highlights switch on
+/// and the backfill done for that login: nothing is due.
+fn sending_readest() -> Setup {
+    let t = setup_with(Some(Direction::Automatic), Box::new(|_, _, _| Ok(None)));
+    lock(&t.config).check = Direction::Manual;
+    t.use_readest();
+    t.add("a", "a.epub");
+    t.push("/body/p[1]");
+    lock(&t.config).set_send_highlights(true);
+    t.push("/body/p[2]");
+    assert!(lock(&t.config).send_highlights() && t.clippings().backfilled && t.due().is_empty());
+    lock(&t.fake.requests).clear();
+    t
 }
 
 /// The same, with Wi-Fi's rules in `reach`.
@@ -324,31 +342,85 @@ fn a_server_without_the_api_is_remembered_until_test_connection() {
 
 impl Setup {
     fn hooks(&self) -> Hooks {
-        super::hooks(&self.fake, &self.config, &self.stored, &self.opened, Box::new(|_, _, _| Ok(None)))
+        super::hooks(
+            &self.fake,
+            &self.config,
+            &self.stored,
+            &self.opened,
+            Box::new(|_, _, _| Ok(None)),
+            &self.readest_base,
+            &self.clock,
+        )
     }
 }
 
 #[test]
 fn a_refused_book_waits_for_a_change_or_sync_now() {
-    let t = sending();
-    let refuse = |at: &str| {
-        t.highlight("a", &[at]);
+    // A 403, and Readest's 400 for an invalid batch, refuse the book the
+    // same way.
+    for (readest, error) in [(false, SyncError::Forbidden), (true, SyncError::Status(400))] {
+        let t = if readest { sending_readest() } else { sending() };
+        let refuse = |at: &str| {
+            t.highlight("a", &[at]);
+            t.annotated("a");
+            t.fail(Some(error.clone()));
+            t.flush(Trigger::Close);
+            t.fail(None);
+            t.flush(Trigger::Close);
+            assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"], "not sent again on its own");
+            assert!(t.due().is_empty());
+        };
+        refuse("2");
         t.annotated("a");
-        t.fail(Some(SyncError::Forbidden));
         t.flush(Trigger::Close);
-        t.fail(None);
-        t.flush(Trigger::Close);
-        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"], "not sent again on its own");
-        assert!(t.due().is_empty());
-    };
-    refuse("2");
+        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+        refuse("3");
+        assert_eq!(t.sync_now(), Ok(()));
+        assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
+        assert!(t.clippings().refused.is_empty());
+    }
+    // Another preset's 400 is not a refused batch: the book stays due and
+    // goes again on its own.
+    let t = sending();
+    t.highlight("a", &["2"]);
+    t.annotated("a");
+    t.fail(Some(SyncError::Status(400)));
+    t.flush(Trigger::Close);
+    t.fail(None);
+    assert_eq!(t.due(), ["a"]);
+    assert!(t.clippings().refused.is_empty());
+    t.flush(Trigger::Close);
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP a.epub +1 -1"]);
+    assert!(t.due().is_empty());
+}
+
+/// Readest gets the chapter's code-point offsets with a new highlight; the
+/// file then gone, the same highlight isn't sent again because the digest
+/// doesn't include those offsets.
+#[test]
+fn a_readest_send_carries_offsets_and_a_missing_file_does_not_resend_it() -> anyhow::Result<()> {
+    let t = sending_readest();
+    let opf = r#"<package><manifest><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch"/></spine></package>"#;
+    let chapter = r#"<html><body><p>Intro</p><p>A quote</p></body></html>"#;
+    crate::library::epub::tests::fixture(&t.data.join("a.epub"), opf, &[("OPS/ch.xhtml", chapter.as_bytes())])?;
+    lock(&t.fake.highlights.records)
+        .insert("ann-a".into(), Some(vec![record("/body/DocFragment[1]/body/p[2]/text().0")]));
     t.annotated("a");
     t.flush(Trigger::Close);
     assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
-    refuse("3");
-    assert_eq!(t.sync_now(), Ok(()));
-    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1"]);
-    assert!(t.clippings().refused.is_empty());
+    let sent = lock(&t.fake.highlights.sent).last().cloned().expect("a batch was sent");
+    let item = sent.iter().find(|item| matches!(item, Item::Upsert { .. })).expect("an upsert");
+    let json = serde_json::to_value(item)?;
+    assert_eq!(
+        (json["start_offset"].clone(), json["end_offset"].clone()),
+        (serde_json::json!(5), serde_json::json!(12))
+    );
+    std::fs::remove_file(t.data.join("a.epub"))?;
+    t.annotated("a");
+    t.flush(Trigger::Close);
+    assert!(t.new_requests().is_empty(), "the missing file isn't a changed highlight");
+    assert!(t.due().is_empty());
+    Ok(())
 }
 
 #[test]
@@ -537,6 +609,33 @@ fn sync_now_makes_way_for_other_jobs_and_goes_on() {
     *lock(&t.fake.highlights.on_batch) = None;
     assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "CLIP b.epub +1 -1"]);
     assert!(!keeper.held());
+}
+
+/// Thousands of highlights take minutes: a Readest sign-in polls meanwhile,
+/// or its approval waits and its code can run out.
+#[test]
+fn sync_now_makes_way_for_a_readest_sign_in_poll() {
+    use crate::net::tests::{Reply as NetReply, Server as NetServer};
+    let t = sending();
+    let fake = t.fake.clone();
+    let server = NetServer::answering(move |r| {
+        let (status, body) = if r.path == "/device/code" {
+            (200, r#"{"device_code":"d","user_code":"ABCD-EFGH","expires_in":600,"interval":5}"#)
+        } else {
+            lock(&fake.requests).push("POLL".into());
+            (400, r#"{"error":"authorization_pending"}"#)
+        };
+        NetReply::Answer(status, String::new(), body.into())
+    });
+    *lock(&t.readest_base) = server.base.clone();
+    let start = Instant::now();
+    *lock(&t.clock) = Some(start);
+    t.two_due();
+    t.service.sign_in();
+    let clock = t.clock.clone();
+    t.during_a_batch(move || *lock(&clock) = Some(start + Duration::from_secs(5)));
+    assert_eq!(t.sync_now(), Ok(()));
+    assert_eq!(t.new_requests(), ["CLIP a.epub +1 -1", "POLL", "CLIP b.epub +1 -0"]);
 }
 
 /// What ends *Sync now*'s highlights early: the rest stays due and Wi-Fi is

@@ -12,10 +12,10 @@
 //!   from there. Only a book whose position the server has (`State::pushed`)
 //!   is sent, under that key. Quitting stops them after the request under way, so the jobs behind
 //!   are saved in the time exit gives.
-//! - *Sync now* has no such limit but makes way: when a job waits, it stops
-//!   after the request under way and leaves its books, and the Wi-Fi hold, in
-//!   `Worker::rest` ([`Rest`]). The thread goes on with them whenever no job
-//!   waits. Each book gets one try per *Sync now*. Sleep, quitting, another
+//! - *Sync now* has no such limit but makes way: when a job waits or a Readest
+//!   sign-in's poll is due, it stops after the request under way and leaves
+//!   its books, and the Wi-Fi hold, in `Worker::rest` ([`Rest`]). The thread
+//!   goes on with them whenever no job waits. Each book gets one try per *Sync now*. Sleep, quitting, another
 //!   *Sync now*, a login or switch change, and a back-off or 401 stop that
 //!   comes up meanwhile end it; what is left stays due.
 //! - What is about to be sent is saved before the first request
@@ -31,7 +31,7 @@
 //! - No result here reaches `outcome()`: *Sync now*'s answer,
 //!   `Status::last`, the back-off and the 401 stop are the positions'. The
 //!   log gets counts and statuses, never text, titles, ids or keys.
-use super::{Config, Key, SyncError, Worker, lock, loggable};
+use super::{Config, Key, Preset, SyncError, Worker, lock, loggable};
 use crate::annotations::{self, Annotation};
 use crate::platform::wifi::Hold;
 use crate::sync::clippings::{ClippingsState, Item, batches, build_items, diff};
@@ -457,9 +457,24 @@ impl Worker {
             }
         };
         self.highlights.unread.remove(id);
+        let readest = config.preset == Preset::Readest;
         let state = &mut self.highlights.state;
-        let items = build_items(&records, state.removed.get(id));
-        let diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
+        let items = build_items(&records, state.removed.get(id), readest);
+        let mut diff = diff(items, &state.sent_digests(id, &key, &book.annotation_id));
+        if readest && !diff.upserts.is_empty() {
+            let targets: Vec<usize> = diff
+                .upserts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| item.offset_request().map(|_| index))
+                .collect();
+            let requests: Vec<(&str, &str)> =
+                targets.iter().filter_map(|&index| diff.upserts[index].offset_request()).collect();
+            let offsets = crate::library::epub::offsets::offsets(&book.path, &requests);
+            for (index, offset) in targets.into_iter().zip(offsets) {
+                diff.upserts[index].set_offsets(offset);
+            }
+        }
         let (changed, removed) = (diff.upserts.len(), diff.removals.len());
         if changed + removed > 0 {
             state.record_sending(id, &key, &book.annotation_id, &diff);
@@ -485,7 +500,7 @@ impl Worker {
                     self.highlights.failed.insert(id.to_owned());
                     return Next::Book;
                 }
-                Err(e) => return self.highlights_failed(id, &e),
+                Err(e) => return self.highlights_failed(config, id, &e),
             }
         }
         self.highlights.unmark(id);
@@ -510,16 +525,13 @@ impl Worker {
         key.filter(|_| self.state.pushed.contains_key(id))
     }
 
-    fn highlights_failed(&mut self, id: &str, error: &SyncError) -> Next {
+    fn highlights_failed(&mut self, config: &Config, id: &str, error: &SyncError) -> Next {
         log::info!("sync: clippings: {}", loggable(error));
         match error {
             // An invalid batch (its code is logged by the adapter).
-            SyncError::Forbidden => {
-                self.highlights.unmark(id);
-                self.highlights.state.refused.insert(id.to_owned());
-                self.highlights.dirty = true;
-                Next::Book
-            }
+            SyncError::Forbidden => self.highlights_refused(id),
+            // Readest's answer for one.
+            SyncError::Status(400) if config.preset == Preset::Readest => self.highlights_refused(id),
             SyncError::Status(404 | 405) => self.highlights_unsupported(),
             // Positions work, so it isn't the login, nor a Wi-Fi login page
             // answering everything with its own 200.
@@ -530,6 +542,15 @@ impl Worker {
                 Next::Stop
             }
         }
+    }
+
+    /// The server won't take one of the book's batches: the book leaves
+    /// `due` until its highlights change or the next *Sync now*.
+    fn highlights_refused(&mut self, id: &str) -> Next {
+        self.highlights.unmark(id);
+        self.highlights.state.refused.insert(id.to_owned());
+        self.highlights.dirty = true;
+        Next::Book
     }
 
     fn quitting(&self) -> bool {

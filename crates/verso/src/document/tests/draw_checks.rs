@@ -90,7 +90,7 @@ pub(super) fn color_draw_checks(engine: &CreEngine, layout: &Layout) {
     }
     out.start_file("ch1.xhtml", opts).unwrap();
     out.write_all(
-        br##"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Color</title><style>h1 { color: #d02020; } a { color: #1840d8; }</style></head><body><h1>Red Heading</h1><p>A paragraph with a <a href="#end">blue link</a>.</p><p><img src="green.png" alt="green"/></p><p id="end">End.</p></body></html>"##,
+        br##"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Color</title><style>h1 { color: #d02020; } a { color: #1840d8; }</style></head><body><h1>Red Heading</h1><p>A paragraph with a <a href="#%C3%A9nd">blue link</a>.</p><p><img src="green.png" alt="green"/></p><p id="&#233;nd">End.</p></body></html>"##,
     )
     .unwrap();
     out.finish().unwrap();
@@ -105,7 +105,7 @@ pub(super) fn color_draw_checks(engine: &CreEngine, layout: &Layout) {
     assert_eq!(pixels[0], [255, 255, 255, 255], "top-left margin cleared to white");
     let info = doc.page_info().unwrap();
     assert!(info.has_images, "page_info detects embedded image");
-    assert!(!info.links.is_empty(), "page_info detects internal link");
+    assert!(!info.links.is_empty(), "page_info detects an internal link, its %-encoded target decoded");
     let reds = pixels.iter().filter(|p| p[0] > 160 && p[1] < 80 && p[2] < 80).count();
     let blues = pixels.iter().filter(|p| p[2] > 160 && p[0] < 80 && p[1] < 100).count();
     let greens = pixels.iter().filter(|p| p[1] > 150 && p[0] < 60 && p[2] < 80).count();

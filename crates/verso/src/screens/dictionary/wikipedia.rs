@@ -222,7 +222,7 @@ fn article_blocks(article: &Article, t: &Theme, l10n: L10n) -> Vec<StyledBlock> 
         under_heading = matches!(block, Block::Heading { .. });
         blocks.push(match block {
             Block::Heading { level, text } => {
-                let size = if *level == 2 { t.pt(10.0) } else { t.dictionary_body.size };
+                let size = t.dictionary_body.size + if *level == 2 { t.pt(1.0) } else { 0.0 };
                 kept(text.clone(), t.dictionary_body.size(size).weight(Weight::SemiBold))
             }
             Block::Paragraph(text) => plain(text.clone(), t.dictionary_body, true),

@@ -379,8 +379,12 @@ impl Screen for Books {
             } else {
                 t.small.weight(Weight::SemiBold)
             };
-            // Home shows no progress bars or ticks.
-            let fill = progress::Fill::of(self.states.get(&book.id), self.progress).filter(|_| !self.is_home());
+            // Home has no cached states, only its summary's statuses.
+            let fill = if self.is_home() {
+                home_entry.and_then(|e| progress::Fill::on_home(&e.status))
+            } else {
+                progress::Fill::of(state, self.progress)
+            };
             if let Some(fill) = fill {
                 // A solid bar being read sits flush under the cover; a
                 // finished one, and dots always, leave a paper gap the
@@ -597,7 +601,7 @@ impl Screen for Books {
         }
         let request = confirm.target.clone();
         match request {
-            ConfirmRequest::CountItem(_) | ConfirmRequest::CountSelection(_) => self.count_delete_target(request),
+            ConfirmRequest::CountItem(_) | ConfirmRequest::CountSelection(_) => self.count_delete_target(request, cx),
             _ => self.delete_target(request, cx),
         }
         Action::None
@@ -611,7 +615,8 @@ impl Screen for Books {
             return reader.deadline();
         }
         let scanning_dots = self.showing_finding_notice().then(|| self.scanning_dots.deadline()).flatten();
-        [self.search.as_ref().and_then(|s| s.debounce_at), self.prelayout_at(), self.warm_at(), scanning_dots]
+        let debounce = self.search.as_ref().and_then(|s| s.debounce_at);
+        [debounce, self.prelayout_at(), self.warm_at(), scanning_dots, self.count_held_until]
             .into_iter()
             .flatten()
             .min()
@@ -631,6 +636,9 @@ impl Screen for Books {
         }
         if self.search.as_ref().and_then(|s| s.debounce_at).is_some_and(|at| cx.now >= at) {
             self.apply_search(cx);
+        }
+        if self.count_held_until.is_some_and(|at| cx.now >= at) {
+            self.take_deletes(cx);
         }
         if self.warm_at().is_some_and(|at| cx.now >= at) {
             self.warm_library(cx.theme);
@@ -682,9 +690,9 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
-        while let Some(result) = self.library.take_delete() {
-            self.apply_delete(result, cx);
-        }
+        // A synopsis read that finished while Settings was up lands here.
+        self.take_synopsis(cx);
+        self.take_deletes(cx);
         let Some(reader) = &mut self.reader else { return };
         if self.reader_path.as_ref().is_none_or(|path| path.exists()) {
             reader.on_return(cx);
@@ -732,9 +740,8 @@ impl Screen for Books {
             self.apply_mark_finished(result, cx);
         }
         self.apply_stats_reset(cx);
-        while let Some(result) = self.library.take_delete() {
-            self.apply_delete(result, cx);
-        }
+        self.take_synopsis(cx);
+        self.take_deletes(cx);
         if let Some(warm) = self.library.take_warm() {
             let waiting = self.status_waiting();
             self.apply_warm(warm, cx.theme);

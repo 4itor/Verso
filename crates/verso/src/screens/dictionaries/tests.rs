@@ -154,6 +154,10 @@ pub(in crate::screens) fn fit_samples(
         s.layout(t);
         labels(&s, name, &mut samples);
     }
+    s.view = View::Card;
+    s.layout(t);
+    let body = s.size_hint;
+    samples.push(Parts::new("Dictionaries lookup card", screen, s.size_row.targets()).body(body, body.h));
     s.start_editor(Field::Rename("custom".into()), "Name".into(), t);
     let editor = s.editor.as_ref().unwrap();
     let (key, needed) = editor.keyboard.submit_fit(text, l10n, t);
@@ -196,6 +200,12 @@ fn management_edits_sets_languages_order_and_flags_and_returns_from_folders() {
     assert!(matches!(s.view, View::Card));
     row(&mut s, 0, &t);
     assert!(!store.settings().dictionary_at_bottom);
+    // Its text size, too.
+    let [_, more, automatic] = s.size_row.targets().map(|r| r.center());
+    tap(&mut s, more, &t);
+    assert_eq!(store.settings().dictionary_size_pt, Some(10));
+    tap(&mut s, automatic, &t);
+    assert_eq!(store.settings().dictionary_size_pt, None);
     s.back(&t);
     assert!(matches!(s.view, View::Sets));
     assert_eq!(s.list.rows[3].sub.as_deref(), Some("Opens away from the word"));

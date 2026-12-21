@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::keeper::{Core, GRACE, ROUTE_WAIT};
+use super::keeper::{Core, GRACE, LINK_POLL, ROUTE_WAIT, WAIT_POLL};
 use super::*;
 
 /// A switch `target` asks for at `now`, run as if it worked.
@@ -212,6 +212,20 @@ fn a_failed_reading_is_retried_and_the_switch_waiting_on_it_still_runs() {
     assert!(c.poll_due(later), "read again");
     c.apply((Some(false), Some(Link::Off)), later);
     assert_eq!(step(&mut c, later), Some(true));
+}
+
+#[test]
+fn the_link_is_read_fast_only_while_a_thread_waits_for_it() {
+    let t = Instant::now();
+    let mut c = core(true, true, t);
+    c.set_manual(true, t);
+    c.apply((Some(true), Some(Link::Connecting)), t);
+    assert!(!c.poll_due(t + WAIT_POLL), "only held: slow, for the battery");
+    assert!(c.poll_due(t + LINK_POLL));
+    c.waiters = 1;
+    assert!(c.poll_due(t + WAIT_POLL));
+    c.apply((Some(true), Some(Link::Connected)), t);
+    assert!(!c.poll_due(t + GRACE), "connected: not read at all");
 }
 
 /// A radio for keeper tests here and for the features that hold Wi-Fi.
@@ -427,9 +441,9 @@ fn wifid_enable_is_read_at_most_every_ten_seconds_until_forgotten() {
         };
         link_with(&cache, now, read, || false).unwrap()
     };
-    // The keeper polls a connecting link every 500 ms for 25 s.
-    for poll in 0..50 {
-        assert_eq!(link(t + Duration::from_millis(500) * poll), Link::Connecting);
+    // A lookup waits 25 s for a connecting link, read every 100 ms.
+    for poll in 0..250 {
+        assert_eq!(link(t + Duration::from_millis(100) * poll), Link::Connecting);
     }
     assert_eq!(reads.load(Ordering::Relaxed), 3, "at 0, 10 and 20 s");
     // `set_wifi` and a wake forget it: the next reading asks again.

@@ -462,6 +462,16 @@ mod tests {
         assert!(PAGE_SOURCE.contains("\"change\", onCatalogPresetChange"));
     }
 
+    /// The Sync section's hint for Readest says that signing in happens
+    /// on the device, and follows whether it is signed in.
+    #[test]
+    fn readest_sync_hint_points_to_the_device() {
+        assert!(PAGE_SOURCE.contains("syncData.preset === \"readest\""));
+        assert!(PAGE_SOURCE.contains("web-sync-readest-hint"));
+        assert!(PAGE_SOURCE.contains("web-sync-readest-signed-in-hint"));
+        assert!(PAGE_SOURCE.contains("readest_signed_in"));
+    }
+
     /// `tr` shows a missing key as itself, so every key the page asks for
     /// must be a web message in en.ftl. Any quoted `"web-…"` counts: the page
     /// also names keys in attributes and lookup tables, not only in `tr(`.

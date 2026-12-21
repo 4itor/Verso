@@ -253,8 +253,6 @@ bar-item-time-left-book = До края на книгата
 bar-item-clock-24 = Часовник (24 ч)
 bar-item-clock-12 = Часовник (12 ч)
 bar-item-battery = Батерия
-battery-level = { $percent }%
-battery-level-charging = { $percent }% · Зарежда се
 reader-bar-pages-left =
     { $count ->
         [one] остава { $count } страница
@@ -2286,7 +2284,6 @@ web-new-name-label = Ново име
 web-no-folders-here = Тук няма папки.
 web-ok = ОК
 web-provider-google = Google Translate
-web-readonly = Само за четене
 web-rename = Преименуване
 web-rename-confirm-title = Да се преименува ли „{ $name }“?
 web-rename-dialog-title = Преименуване на „{ $name }“

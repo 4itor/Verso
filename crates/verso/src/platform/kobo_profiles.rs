@@ -7,7 +7,7 @@
 //! untested-model notice, as on Kindle.
 //!
 //! Sources: the ids are FBInk's `fbink.h` and `fbink_device_id.c` (submodule
-//! at 886f25f1); lights, page buttons, gyros, touch protocols and the
+//! at bab62e96); lights, page buttons, gyros, touch protocols and the
 //! wait-for quirk are KOReader's `frontend/device/kobo/device.lua` and
 //! `powerd.lua` (master, 2026-12-05). A Tolino running Tolino firmware gets
 //! its Kobo twin's id plus `TOLINO_OFFSET` (300): the Vision Color is 690,

@@ -7,8 +7,10 @@
 //! the cached book keys and what is still to send; the last remote position
 //! offered for a book is `BookState::sync_seen`. `service` is the
 //! `verso-sync` thread that applies them. `kosync` is the one adapter: the
-//! KOReader sync protocol, which BookOrbit speaks too. `clippings` carries
-//! highlights to a CrossPoint Sync server (upload only).
+//! KOReader sync protocol, which BookOrbit and Readest speak too.
+//! `clippings` carries highlights to CrossPoint Sync or Readest (upload
+//! only). `readest` is Readest's sign-in with a code; its login
+//! ([`ReadestLogin`]) is kept apart from the other servers'.
 use crate::document::Position;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -16,6 +18,7 @@ use std::path::Path;
 
 pub mod clippings;
 pub mod kosync;
+pub mod readest;
 pub mod service;
 pub mod state;
 #[cfg(test)]
@@ -37,12 +40,17 @@ pub struct Details {
     pub language: String,
 }
 impl Details {
+    /// The most bytes of each field. A book file can claim a title of any
+    /// length, and these are kept in `sync-state.json` and sent.
+    const FIELD_BYTES: usize = 1024;
+
     pub fn of(path: &Path, metadata: &crate::library::Metadata) -> Self {
+        let cap = |text: &str| crate::opds::feed::cap_bytes(text, Self::FIELD_BYTES).to_owned();
         Self {
             filename: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            title: metadata.title.clone(),
-            authors: metadata.authors.clone(),
-            language: metadata.language.clone(),
+            title: cap(&metadata.title),
+            authors: cap(&metadata.authors),
+            language: cap(&metadata.language),
         }
     }
 }
@@ -215,11 +223,38 @@ pub trait Server: Send + Sync {
 pub enum Offer {
     /// Ours, old, or already dealt with.
     Nothing,
-    /// New, but on the page shown or not in the book: recorded as seen
-    /// without asking.
+    /// New, but on the page shown (or Readest just behind it) or not in the
+    /// book: recorded as seen without asking.
     Record,
     /// New and elsewhere: the card or the pill offers it.
     Show,
+}
+
+/// How many pages behind the page shown a Readest record may be and still be
+/// recorded as seen without asking. Readest saves the top of its own, larger
+/// page as soon as a book opens there, so a book opened in Readest and then
+/// read on in Verso comes back from Readest a little behind the page Verso
+/// shows; offering it would say "Readest: p. 10, behind this page" though
+/// nobody moved. Further behind, or ahead by any amount, is still offered.
+const READEST_BEHIND: usize = 3;
+
+/// Whether a remote position on `page` is elsewhere than `here`, the page
+/// shown, and so should be offered rather than recorded silently. `remote`
+/// is the server record, or None for a KOReader sidecar, which keeps the
+/// plain page rule. A Readest record at most [`READEST_BEHIND`] pages behind
+/// `here` counts as on the same page.
+pub fn elsewhere(remote: Option<&Remote>, page: usize, here: usize) -> bool {
+    if page == here {
+        return false;
+    }
+    if let Some(remote) = remote
+        && remote.device_id == "readest"
+        && page < here
+        && here - page <= READEST_BEHIND
+    {
+        return false;
+    }
+    true
 }
 
 /// Decides an offer, as KOReader's check does. `ours` is this device's id,
@@ -232,7 +267,7 @@ pub fn offer(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64, here
     }
     // 4. On another page.
     match page {
-        Some(page) if page != here => Offer::Show,
+        Some(page) if elsewhere(Some(remote), page, here) => Offer::Show,
         _ => Offer::Record,
     }
 }
@@ -313,13 +348,15 @@ pub enum Preset {
     /// CrossPoint Sync's hosted server.
     #[serde(rename = "crosspoint")]
     CrossPoint,
+    /// Readest's CrossPoint Server, kosync under a fixed address.
+    Readest,
     /// Another kosync server, at the address as given.
     Other,
 }
 impl Preset {
     /// The server's address is built in: the typed one isn't used.
     pub fn fixed_address(self) -> bool {
-        matches!(self, Self::Koreader | Self::CrossPoint)
+        matches!(self, Self::Koreader | Self::CrossPoint | Self::Readest)
     }
 }
 
@@ -370,30 +407,50 @@ pub fn parse_address(typed: &str) -> Result<String, AddressError> {
 }
 
 /// Separate preferences keep switching servers from carrying permission to
-/// share titles across presets. CrossPoint hides unnamed books by default.
+/// share titles across presets. CrossPoint and Readest default on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BookDetails {
     pub crosspoint: bool,
+    pub readest: bool,
     pub other: bool,
 }
 
 impl Default for BookDetails {
     fn default() -> Self {
-        Self { crosspoint: true, other: false }
+        Self { crosspoint: true, readest: true, other: false }
     }
 }
 
 /// Whether highlights go to the server, per preset. Its own type because
-/// both start off, unlike [`BookDetails`].
+/// they all start off, unlike [`BookDetails`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SendHighlights {
     pub crosspoint: bool,
+    pub readest: bool,
     pub other: bool,
 }
 
-/// `settings.json` `progress_sync`. The password is never stored: kosync
-/// takes its MD5 as the key. Problem reports redact the address, username
-/// and key (`report.sh`).
+/// What a Readest login's account is called when the token reply names no
+/// account.
+pub const READEST_FALLBACK_USERNAME: &str = "Readest";
+
+/// The Readest account and session key: `settings.json`
+/// `progress_sync.readest`. The key is stored only as its MD5; the key id is
+/// what sign-out removes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReadestLogin {
+    /// The account label from the token reply: control characters stripped,
+    /// at most 256 bytes, [`READEST_FALLBACK_USERNAME`] when empty.
+    pub username: String,
+    /// The MD5 of the key, in hex.
+    pub key: String,
+    /// The key's id (a UUID), for signing out.
+    pub key_id: String,
+}
+
+/// `settings.json` `progress_sync`. Passwords are never stored: kosync
+/// takes their MD5 as the key, and so does Readest. Problem reports redact the
+/// address, usernames, keys and Readest's key id (`report.sh`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Config {
     pub on: bool,
@@ -414,8 +471,10 @@ pub struct Config {
     pub matching: Matching,
     /// Sends each book's [`Details`] with its position.
     pub send_details: BookDetails,
-    /// Sends highlights to the server (CrossPoint and Other only).
+    /// Sends highlights to the server.
     pub send_highlights: SendHighlights,
+    /// Readest's separate login, used only while the preset is Readest.
+    pub readest: ReadestLogin,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -434,6 +493,7 @@ impl Default for Config {
             matching: Matching::default(),
             send_details: BookDetails::default(),
             send_highlights: SendHighlights::default(),
+            readest: ReadestLogin::default(),
         }
     }
 }
@@ -442,6 +502,7 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => false,
             Preset::CrossPoint => self.send_details.crosspoint,
+            Preset::Readest => self.send_details.readest,
             Preset::Other => self.send_details.other,
         }
     }
@@ -450,6 +511,7 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => {}
             Preset::CrossPoint => self.send_details.crosspoint = on,
+            Preset::Readest => self.send_details.readest = on,
             Preset::Other => self.send_details.other = on,
         }
     }
@@ -458,6 +520,7 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => false,
             Preset::CrossPoint => self.send_highlights.crosspoint,
+            Preset::Readest => self.send_highlights.readest,
             Preset::Other => self.send_highlights.other,
         }
     }
@@ -466,7 +529,19 @@ impl Config {
         match self.preset {
             Preset::BookOrbit | Preset::Koreader => {}
             Preset::CrossPoint => self.send_highlights.crosspoint = on,
+            Preset::Readest => self.send_highlights.readest = on,
             Preset::Other => self.send_highlights.other = on,
+        }
+    }
+
+    /// Whether the server takes the book at `path`: the syncable formats,
+    /// except Readest takes EPUB only (its server takes XPointers).
+    pub fn takes(&self, path: &Path) -> bool {
+        match self.preset {
+            Preset::Readest => {
+                path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+            }
+            _ => syncable(path),
         }
     }
 
@@ -479,20 +554,30 @@ impl Config {
         self.on && self.send == Direction::Automatic
     }
     /// The server, account and book naming, without the directions and
-    /// options.
+    /// options. Readest uses its own username and key, and no address: the
+    /// web app can edit the shared one, which mustn't lift Readest's 401 stop.
     pub fn login(&self) -> Login {
-        Login {
-            preset: self.preset,
-            address: self.address.clone(),
-            username: self.username.clone(),
-            key: self.key.clone(),
-            matching: self.matching,
-        }
+        let (address, username, key) = match self.preset {
+            Preset::Readest => (String::new(), self.readest.username.clone(), self.readest.key.clone()),
+            _ => (self.address.clone(), self.username.clone(), self.key.clone()),
+        };
+        Login { preset: self.preset, address, username, key, matching: self.matching }
     }
-    /// The address (a built-in server has its own), username and password
-    /// are all set, so a request can be tried.
+    /// The Readest login has a username, key hash and key id.
+    pub fn readest_signed_in(&self) -> bool {
+        !self.readest.username.is_empty() && !self.readest.key.is_empty() && !self.readest.key_id.is_empty()
+    }
+    /// The address (a built-in server has its own) and login are all set, so
+    /// a request can be tried.
     pub fn has_login(&self) -> bool {
-        (self.preset.fixed_address() || !self.address.is_empty()) && !self.username.is_empty() && !self.key.is_empty()
+        match self.preset {
+            Preset::Readest => self.readest_signed_in(),
+            _ => {
+                (self.preset.fixed_address() || !self.address.is_empty())
+                    && !self.username.is_empty()
+                    && !self.key.is_empty()
+            }
+        }
     }
 }
 /// The server, account and book naming of a [`Config`]: what a 401 stop,
@@ -509,13 +594,26 @@ pub struct Login {
 }
 impl Login {
     /// A hash of the login, for `sync-state.json`, which keeps no address,
-    /// username or key.
+    /// username or key. Readest's is the account (preset, username and
+    /// matching), not its key, so signing in again or a revoked key keeps our
+    /// records ours; only the `"Readest"` fallback name uses the key too.
     pub fn fingerprint(&self) -> String {
         use md5::{Digest, Md5};
         let mut hash = Md5::new();
-        for part in [format!("{:?}", self.preset).as_str(), &self.address, &self.username, &self.key] {
+        let mut feed = |part: &str| {
             hash.update(part.as_bytes());
             hash.update([0]);
+        };
+        feed(&format!("{:?}", self.preset));
+        if self.preset == Preset::Readest {
+            feed(&self.username);
+            if self.username == READEST_FALLBACK_USERNAME {
+                feed(&self.key);
+            }
+        } else {
+            for part in [self.address.as_str(), &self.username, &self.key] {
+                feed(part);
+            }
         }
         // Only the non-default naming: fingerprints saved before it existed
         // stay valid.
@@ -527,15 +625,19 @@ impl Login {
 
     /// The fingerprint without the password, for `sync-clippings.json`: a
     /// mistyped or changed password is still the same account, whose sent
-    /// and removed highlights must not be forgotten.
+    /// and removed highlights must not be forgotten. Readest's fingerprint
+    /// already follows the account, so it is the same.
     pub fn account(&self) -> String {
+        if self.preset == Preset::Readest {
+            return self.fingerprint();
+        }
         Self { key: String::new(), ..self.clone() }.fingerprint()
     }
 
     /// The login for the log, which never holds the address or username:
     /// the preset, short hashes of the address (trimmed, lowercase, without a
     /// trailing slash) and the username, and the start of the fingerprint,
-    /// which also changes with the password. The hashes are salted with
+    /// which also changes with the password (not with Readest's key). The hashes are salted with
     /// this device's id (`salt`, itself never logged), so a shared log
     /// can't be searched offline for a guessed password or username. Two
     /// log lines with the same label talked to the same account. A typed
@@ -636,6 +738,7 @@ impl<'de> Deserialize<'de> for Config {
         let d = Self::default();
         let details = &v["send_details"];
         let highlights = &v["send_highlights"];
+        let readest = &v["readest"];
         let mut config = Self {
             on: field(&v, "on").unwrap_or(d.on),
             check: field(&v, "check").unwrap_or(d.check),
@@ -651,11 +754,23 @@ impl<'de> Deserialize<'de> for Config {
             matching: field(&v, "matching").unwrap_or(d.matching),
             send_details: BookDetails {
                 crosspoint: field(details, "crosspoint").unwrap_or(d.send_details.crosspoint),
+                readest: field(details, "readest").unwrap_or(d.send_details.readest),
                 other: field(details, "other").unwrap_or(d.send_details.other),
             },
             send_highlights: SendHighlights {
                 crosspoint: field(highlights, "crosspoint").unwrap_or(d.send_highlights.crosspoint),
+                readest: field(highlights, "readest").unwrap_or(d.send_highlights.readest),
                 other: field(highlights, "other").unwrap_or(d.send_highlights.other),
+            },
+            // Signed in only when every field is there; a missing field is
+            // signed out.
+            readest: match (
+                field::<String>(readest, "username"),
+                field::<String>(readest, "key"),
+                field::<String>(readest, "key_id"),
+            ) {
+                (Some(username), Some(key), Some(key_id)) => ReadestLogin { username, key, key_id },
+                _ => ReadestLogin::default(),
             },
         };
         // The old single switch only tells us the choice for the saved preset.

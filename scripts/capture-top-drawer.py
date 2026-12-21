@@ -174,7 +174,7 @@ def main():
     states['portrait-home-screenshot-taken'] = capture(
         'portrait-home-screenshot-taken', SHOT, [*P['swipe'], '--tap', '489,613'], books, {})
     # Auto brightness on the Colorsoft (it has the sensor): the Light row's
-    # Auto button, filled. The headless backend sends one fixed dark reading,
+    # Auto button, filled and checked. The headless backend sends one fixed dark reading,
     # so the level steps toward dark's target. Portrait and landscape (both
     # sliders on one row there).
     auto = {'auto_brightness': True}

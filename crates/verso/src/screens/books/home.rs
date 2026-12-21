@@ -3,9 +3,13 @@
 //! what is pressed; the books come from `Books::home`, the summary.
 use std::borrow::Cow;
 
+use super::continue_card::{self, CardData, CardStyle};
 use super::cover_draw::draw_cover_fit;
 use super::*;
+use crate::home_card::HomeItem;
 use crate::i18n::L10n;
+use crate::screens::format;
+use crate::screens::reader::bars::{BarStyle, slots};
 use crate::stats::aggregate::{Goal, Measure};
 
 pub(super) const HOME_RECENT_LABELS_MM: f32 = 8.0;
@@ -233,14 +237,17 @@ impl Books {
                     let card_x = self.screen.w / 2 - card_w / 2;
                     let inner_w = (card_w - 2 * m.pad_x).max(t.target);
                     let max_cover_w = (inner_w * 72 / 100).max(t.target).min(inner_w);
-                    let cover_h =
-                        (band_h - m.chrome_h).min(t.mm(88.0)).min(max_cover_w * 3 / 2).max(t.target.min(band_h));
+                    // What the book shows, not what is configured: a slot
+                    // with no value reserves nothing, and the cover takes it.
+                    let (under_h, rows_h) = self.stacked_slot_heights(&m);
+                    let chrome = m.chrome(under_h, rows_h);
+                    let cover_h = (band_h - chrome).min(t.mm(88.0)).min(max_cover_w * 3 / 2).max(t.target.min(band_h));
                     let cover_w = (cover_h * 2 / 3).min(inner_w).max(1);
-                    let continue_h = (cover_h + m.chrome_h).min(band_h);
+                    let continue_h = (cover_h + chrome).min(band_h);
                     let continue_y = content_top + (band_h - continue_h) / 2;
                     self.home_view.continue_rect = Rect::new(card_x, continue_y, card_w, continue_h);
                     self.home_view.continue_cover =
-                        Rect::new(self.screen.w / 2 - cover_w / 2, continue_y + m.header_reserve, cover_w, cover_h);
+                        Rect::new(self.screen.w / 2 - cover_w / 2, continue_y + m.header(under_h), cover_w, cover_h);
                     self.home_view.continue_stacked = true;
                 } else {
                     let card_w = width.min(t.mm(105.0));
@@ -340,7 +347,101 @@ impl Books {
         }
         specs
     }
-    /// Home's Continue reading card: the cover, title, author and progress.
+    /// The saved synopsis excerpt, when it is the resume book's at its
+    /// current file stamp: any other record means the card waits for a read.
+    pub(super) fn resume_synopsis(&self) -> Option<&str> {
+        let entry = self.home.resume()?;
+        let saved = self.home_synopsis.as_ref()?;
+        (saved.id == entry.book.id && saved.stamp == entry.book.stamp && !saved.text.is_empty())
+            .then_some(saved.text.as_str())
+    }
+
+    /// The Continue reading card's text for the resume book; `series` holds
+    /// the worded label (`format::series_label`) alive for the returned data.
+    fn continue_card<'a>(&'a self, series: &'a Option<String>) -> Option<CardData<'a>> {
+        let entry = self.home.resume()?;
+        Some(CardData {
+            title: &entry.book.metadata.title,
+            author: &entry.book.metadata.authors,
+            series: series.as_deref(),
+            progress: entry.status.progress,
+            info: entry.status.reading_info.as_deref(),
+            synopsis: self.resume_synopsis(),
+        })
+    }
+
+    /// The stacked card's under-author and rows heights as they will be
+    /// drawn: only what this book shows, so the cover takes the rest.
+    fn stacked_slot_heights(&self, m: &StackedMetrics) -> (i32, i32) {
+        let series = self.home.resume().and_then(|e| format::series_label(&e.book.metadata, self.l10n));
+        let Some(data) = self.continue_card(&series) else { return (0, 0) };
+        let under = match self.home_card.under_author {
+            // Only a draw can measure it, so the most it may take is
+            // reserved; a shorter one leaves its spare lines above the
+            // header, which sits against the cover.
+            Some(HomeItem::Synopsis) => {
+                if data.synopsis.is_some() {
+                    3 * m.synopsis_lh
+                } else {
+                    0
+                }
+            }
+            Some(item) if continue_card::slot_text(item, &data, self.l10n).is_some() => m.slot_h,
+            _ => 0,
+        };
+        let rows = (0..2)
+            .filter(|r| continue_card::row_texts(&self.home_card, *r, &data, self.l10n).iter().any(Option::is_some))
+            .count() as i32
+            * m.slot_h;
+        (under, rows)
+    }
+
+    /// Starts the card's synopsis read for `book`: only when the setting
+    /// shows it, the book has a synopsis, nothing saved matches and no read
+    /// is already running (at most one at a time). The book file is never
+    /// read on the UI thread.
+    pub(super) fn start_synopsis_read(&mut self, book: &Book) {
+        if self.synopsis_read.is_some() || self.home_card.under_author != Some(HomeItem::Synopsis) {
+            return;
+        }
+        if book.metadata.synopsis != Some(true) {
+            return;
+        }
+        if self.home_synopsis.as_ref().is_some_and(|s| s.id == book.id && s.stamp == book.stamp) {
+            return;
+        }
+        self.synopsis_read = synopsis::start(&self.store, book, &self.worker.waker());
+    }
+
+    /// Starts a read for the resume book, when one is needed: on every
+    /// refresh of Home.
+    pub(super) fn ensure_synopsis_read(&mut self) {
+        if self.home_card.under_author != Some(HomeItem::Synopsis) {
+            return;
+        }
+        let Some(book) = self.home.resume().map(|e| e.book.clone()) else { return };
+        self.start_synopsis_read(&book);
+    }
+
+    /// Takes a finished read: remembers it (the thread saved the record
+    /// too), redraws Home when the text is for the resume book, and starts
+    /// the next book's read. A result for a book that is no longer the
+    /// Continue reading book is dropped from the screen, not from the file.
+    pub(super) fn take_synopsis(&mut self, cx: &mut EventCx) {
+        let Some(read) = &mut self.synopsis_read else { return };
+        let Some(text) = read.take() else { return };
+        let (id, stamp) = (read.id.clone(), read.stamp.clone());
+        self.synopsis_read = None;
+        self.home_synopsis = Some(crate::store::Synopsis { id, stamp, text });
+        if self.is_home() && self.reader.is_none() && self.resume_synopsis().is_some() {
+            self.refresh(cx.theme);
+            cx.redraw();
+        }
+        self.ensure_synopsis_read();
+    }
+
+    /// Home's Continue reading card: the cover, the card's text half
+    /// (shared with the settings preview) and the progress bar.
     pub(super) fn draw_continue(&mut self, cx: &mut DrawCx) {
         let Some(book) = self.home_view.continue_id.as_ref().and_then(|id| self.book(id)).cloned() else { return };
         if self.home_view.continue_stacked {
@@ -358,45 +459,19 @@ impl Books {
         }
         let compact = r.w < t.mm(88.0);
         let text_gap = t.mm(if compact { 3.2 } else { 3.7 });
-        let x = cover.right() + text_gap;
-        let w = (r.right() - x).max(1);
-        let bar_h = t.mm(0.5).max(2);
-        let pct_style = t.small.gray(INK2);
-        let progress = self.home.resume().map_or(0, |e| e.status.progress).min(10000);
-        let pct_text = format!("{}%", progress / 100);
-        let pct_w = cx.text.width(&pct_text, pct_style).ceil() as i32 + 2;
-        let pct_gap = t.mm(2.0);
-        let bar_cy = r.bottom() - t.mm(2.4);
-        let bar = Rect::new(x, bar_cy - bar_h / 2, (w - pct_w - pct_gap).max(1), bar_h);
-        cx.fill(bar, LINE);
-        cx.fill(Rect { w: (bar.w as i64 * progress as i64 / 10000) as i32, ..bar }, INK);
-        let pct_h = t.mm(3.6);
-        let progress_top = bar_cy - pct_h / 2;
-        cx.line(&pct_text, pct_style, Rect::new(r.right() - pct_w, progress_top, pct_w, pct_h), HAlign::Right);
-
-        let section_y = r.y + t.mm(0.9);
-        let section_h = t.mm(2.8);
-        cx.section_label(&cx.l10n.t("home-continue-reading"), Rect::new(x, section_y, w, section_h));
-        let title_style = if compact { t.title } else { TextStyle::new(t.pt(14.4), Weight::SemiBold, Family::Serif) };
-        let title_y = section_y + section_h + t.mm(1.0);
-        let lh = title_style.line_height().round() as i32;
-        let author_style = if compact { t.small.gray(INK2) } else { t.body.gray(INK2) };
-        let author_gap = t.mm(1.2);
-        let author_h = t.mm(3.8);
-        let (_, measured_h) = cx.text.measure(&book.metadata.title, title_style, Some(w as f32));
-        let needed_lines = ((measured_h / title_style.line_height()).round() as i32).clamp(1, 2);
-        let max_lines =
-            if title_y + 2 * lh + author_gap + author_h <= progress_top - t.mm(1.0) { needed_lines } else { 1 };
-        let title_rect = Rect::new(x, title_y, w, max_lines * lh);
-        cx.text.draw_lines(cx.canvas, &book.metadata.title, title_style, title_rect, HAlign::Left, max_lines as usize);
-        let author_y = title_rect.bottom() + author_gap;
-        cx.line(&book.metadata.authors, author_style, Rect::new(x, author_y, w, author_h), HAlign::Left);
+        let text = Rect::new(cover.right() + text_gap, r.y, (r.right() - cover.right() - text_gap).max(1), r.h);
+        let style = CardStyle::home(t, compact);
+        let series = format::series_label(&book.metadata, cx.l10n);
+        let Some(data) = self.continue_card(&series) else { return };
+        let layout = continue_card::layout(cx.text, text, &self.home_card, &data, &style, cx.l10n);
+        continue_card::draw(cx, &layout, &self.home_card, &data, &style);
         if let Some(div_y) = self.home_view.divider_y {
             cx.hline(div_y, r.x, r.right(), t.hairline, INK);
         }
     }
-    /// Portrait solo Continue reading showcase: centered title and author above
-    /// a large 2:3 cover, with the progress bar and percentage below.
+    /// Portrait solo Continue reading showcase: the section, title and
+    /// author centred above a large 2:3 cover, the slot under the author
+    /// below them and the rows above the progress bar.
     fn draw_continue_stacked(&mut self, cx: &mut DrawCx, book: &Book) {
         let t = cx.theme;
         let r = self.home_view.continue_rect;
@@ -408,17 +483,28 @@ impl Books {
 
         let text_x = r.x + m.pad_x;
         let text_w = (r.w - 2 * m.pad_x).max(1);
+        let series = format::series_label(&book.metadata, cx.l10n);
+        let Some(data) = self.continue_card(&series) else { return };
+        let (reserved, rows_h) = self.stacked_slot_heights(&m);
+        // The synopsis' own height where it is shorter than what is reserved.
+        let under_h = match (self.home_card.under_author, data.synopsis) {
+            (Some(HomeItem::Synopsis), Some(synopsis)) => {
+                let (_, h) = cx.text.measure(synopsis, m.synopsis_style, Some(text_w as f32));
+                ((h / m.synopsis_style.line_height()).round() as i32).clamp(1, 3) * m.synopsis_lh
+            }
+            _ => reserved,
+        };
+
         let (_, measured_h) = cx.text.measure(&book.metadata.title, m.title_style, Some(text_w as f32));
         let lines = ((measured_h / m.title_style.line_height()).round() as i32).clamp(1, 2);
         let title_h = lines * m.lh;
+        // Up from the cover, so a one-line title or a missing author leaves
+        // its room above the header, not between it and the cover.
+        let under_y = cover.y - m.cover_top_gap - under_h;
+        let author_bottom = if under_h > 0 { under_y - m.under_gap } else { under_y };
         let has_author = !book.metadata.authors.trim().is_empty();
-        let header_bottom = cover.y - m.cover_top_gap;
-        let (title_y, author_y) = if has_author {
-            let ay = header_bottom - m.author_h;
-            (ay - m.author_gap - title_h, Some(ay))
-        } else {
-            (header_bottom - title_h, None)
-        };
+        let author_y = author_bottom - if has_author { m.author_h } else { 0 };
+        let title_y = author_y - if has_author { m.author_gap } else { 0 } - title_h;
         let section_y = (title_y - m.title_gap - m.section_h).max(r.y + m.pad_y);
         if self.home_view.continue_press.is_down() {
             let top = (section_y - m.pad_y).max(r.y);
@@ -440,29 +526,61 @@ impl Books {
             HAlign::Center,
             lines as usize,
         );
-        if let Some(ay) = author_y {
-            cx.line(&book.metadata.authors, m.author_style, Rect::new(text_x, ay, text_w, m.author_h), HAlign::Center);
+        if has_author {
+            cx.line(
+                &book.metadata.authors,
+                m.author_style,
+                Rect::new(text_x, author_y, text_w, m.author_h),
+                HAlign::Center,
+            );
         }
-
-        let prog_w = cover.w.max(t.mm(42.0)).min(text_w);
-        let prog_x = cover.center().x - prog_w / 2;
-        let bar_h = t.mm(0.5).max(2);
-        let pct_style = t.small.gray(INK2);
-        let progress = self.home.resume().map_or(0, |e| e.status.progress).min(10000);
+        // The slot under the author: one centred line, or the synopsis,
+        // wrapped, top-aligned in the lines reserved for it.
+        match self.home_card.under_author {
+            Some(HomeItem::Synopsis) => {
+                if let Some(synopsis) = data.synopsis {
+                    cx.text.draw_lines(
+                        cx.canvas,
+                        synopsis,
+                        m.synopsis_style,
+                        Rect::new(text_x, under_y, text_w, under_h),
+                        HAlign::Left,
+                        (under_h / m.synopsis_lh.max(1)) as usize,
+                    );
+                }
+            }
+            Some(item) => {
+                if let Some(text) = continue_card::slot_text(item, &data, cx.l10n) {
+                    let items = [None, Some((text, INK2)), None];
+                    slots(cx, &items, Rect::new(text_x, under_y, text_w, m.slot_h), &BarStyle::page(t));
+                }
+            }
+            None => {}
+        }
+        // The rows above the progress bar, the bottom one first.
+        let band_top = r.bottom() - m.pad_y - m.progress_h;
+        let mut rows_bottom = band_top;
+        for row in [1, 0] {
+            let texts = continue_card::row_texts(&self.home_card, row, &data, cx.l10n);
+            if texts.iter().any(Option::is_some) {
+                continue_card::draw_row(cx, Rect::new(text_x, rows_bottom - m.slot_h, text_w, m.slot_h), &texts);
+                rows_bottom -= m.slot_h;
+            }
+        }
+        // The progress bar as wide as the rows above it, or as the cover
+        // without any, the percentage at its end.
+        let progress = data.progress.min(10_000);
         let pct_text = format!("{}%", progress / 100);
+        let pct_style = t.small.gray(INK2);
         let pct_w = cx.text.width(&pct_text, pct_style).ceil() as i32 + 2;
         let pct_gap = t.mm(2.0);
-        let progress_top = cover.bottom() + m.cover_bot_gap;
-        let bar_cy = progress_top + m.progress_h / 2;
-        let bar = Rect::new(prog_x, bar_cy - bar_h / 2, (prog_w - pct_w - pct_gap).max(1), bar_h);
+        let bar_h = t.mm(0.5).max(2);
+        let prog_w = if rows_h > 0 { text_w } else { cover.w.max(t.mm(42.0)).min(text_w) };
+        let prog_x = cover.center().x - prog_w / 2;
+        let bar = Rect::new(prog_x, band_top + m.progress_h / 2 - bar_h / 2, (prog_w - pct_w - pct_gap).max(1), bar_h);
         cx.fill(bar, LINE);
-        cx.fill(Rect { w: (bar.w as i64 * progress as i64 / 10000) as i32, ..bar }, INK);
-        cx.line(
-            &pct_text,
-            pct_style,
-            Rect::new(prog_x + prog_w - pct_w, progress_top, pct_w, m.progress_h),
-            HAlign::Right,
-        );
+        cx.fill(Rect { w: (bar.w as i64 * progress as i64 / 10_000) as i32, ..bar }, INK);
+        cx.line(&pct_text, pct_style, Rect::new(prog_x + prog_w - pct_w, band_top, pct_w, m.progress_h), HAlign::Right);
     }
     /// Home's message, the notice in its spot and the bottom cards.
     pub(super) fn draw_home_footer(&mut self, cx: &mut DrawCx) {
@@ -570,11 +688,15 @@ struct StackedMetrics {
     author_gap: i32,
     author_h: i32,
     author_style: TextStyle,
+    /// Between the author and the slot under it.
+    under_gap: i32,
+    /// One slot line's height, and the synopsis' line height and style.
+    slot_h: i32,
+    synopsis_lh: i32,
+    synopsis_style: TextStyle,
     cover_top_gap: i32,
     cover_bot_gap: i32,
     progress_h: i32,
-    header_reserve: i32,
-    chrome_h: i32,
 }
 impl StackedMetrics {
     fn for_theme(t: &Theme, narrow: bool) -> Self {
@@ -587,11 +709,13 @@ impl StackedMetrics {
         let author_gap = t.mm(0.6);
         let author_h = t.mm(3.6);
         let author_style = if narrow { t.small.gray(INK2) } else { t.body.gray(INK2) };
+        let under_gap = t.mm(0.6);
+        let slot_h = t.mm(3.6);
+        let synopsis_style = t.caption.gray(INK2);
+        let synopsis_lh = synopsis_style.line_height().round() as i32;
         let cover_top_gap = t.mm(if narrow { 2.6 } else { 3.2 });
         let cover_bot_gap = t.mm(if narrow { 2.6 } else { 3.2 });
         let progress_h = t.mm(3.6);
-        let header_reserve = pad_y + section_h + title_gap + 2 * lh + author_gap + author_h + cover_top_gap;
-        let chrome_h = header_reserve + cover_bot_gap + progress_h + pad_y;
         Self {
             pad_x,
             pad_y,
@@ -602,12 +726,31 @@ impl StackedMetrics {
             author_gap,
             author_h,
             author_style,
+            under_gap,
+            slot_h,
+            synopsis_lh,
+            synopsis_style,
             cover_top_gap,
             cover_bot_gap,
             progress_h,
-            header_reserve,
-            chrome_h,
         }
+    }
+    /// The header above the cover, for an under-author slot `under_h` tall.
+    /// The title's second line is always allowed for: only a draw can
+    /// measure the title, and reserving it never overlaps.
+    fn header(&self, under_h: i32) -> i32 {
+        self.pad_y
+            + self.section_h
+            + self.title_gap
+            + 2 * self.lh
+            + self.author_gap
+            + self.author_h
+            + if under_h > 0 { self.under_gap + under_h } else { 0 }
+            + self.cover_top_gap
+    }
+    /// Everything around the cover: the header, the rows and the bar.
+    fn chrome(&self, under_h: i32, rows_h: i32) -> i32 {
+        self.header(under_h) + self.cover_bot_gap + rows_h + self.progress_h + self.pad_y
     }
 }
 

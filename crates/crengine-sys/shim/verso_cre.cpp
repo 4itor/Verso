@@ -10,6 +10,7 @@
 #include <string.h>
 #include <vector>
 #include <algorithm>
+#include <climits>
 #include <chrono>
 #include <cmath>
 
@@ -340,6 +341,17 @@ static void walk_offsets(ldomNode *node, VersoCreDoc *doc, bool record_hidden, b
         // 32 bits hold 4 billion characters, far past any book.
         doc->offsets.emplace_back(node->getDataIndex(), (uint32_t)std::min<uint64_t>(doc->text_length, UINT32_MAX));
         doc->text_length += node->getText().length();
+        return;
+    }
+    if (node->getNodeId() == el_binary) {
+        // FB2 keeps its pictures in the book as base64 text, often many times
+        // longer than the story. It counts as no characters, but its nodes
+        // stay in the table: a pointer past the last text lands on one.
+        for (int i = 0; i < node->getChildCount(); ++i) {
+            ldomNode *child = node->getChildNode(i);
+            if (child && child->isText())
+                doc->offsets.emplace_back(child->getDataIndex(), (uint32_t)std::min<uint64_t>(doc->text_length, UINT32_MAX));
+        }
         return;
     }
     bool starts_hidden = false;
@@ -751,7 +763,12 @@ static ldomNode *link_target(ldomNode *a) {
     if (href.length() < 2 || href[0] != '#') return NULL;
     ldomDocument *d = a->getDocument();
     lString32 id = href.substr(1);
-    return d->getNodeById(d->getAttrValueIndex(id.c_str()));
+    ldomNode *target = d->getNodeById(d->getAttrValueIndex(id.c_str()));
+    if (target) return target;
+    // The id itself is never %-encoded, but a link to it can be (as in
+    // LVDocView::goLink).
+    lString32 decoded = DecodeHTMLUrlString(id);
+    return decoded == id ? NULL : d->getNodeById(d->getAttrValueIndex(decoded.c_str()));
 }
 
 static bool same(ldomNode *a, ldomNode *b) {
@@ -1407,10 +1424,16 @@ static void page_geometry(VersoCreDoc *doc, ldomXRange range, ldomXRange &visibl
     if (range.getStart().compare(range.getEnd()) >= 0) return;
     LVArray<lvRect> rects;
     range.getSegmentRects(rects);
+    // A last line hanging into the bottom margin (text_to_footer) is marked
+    // only down to the margin, not over the footer.
+    int floor = v->getDocument()->getDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER)
+        ? v->GetHeight() - v->getPageMargins().bottom : INT_MAX;
     for (int i = 0; i < rects.length(); ++i) {
         lvPoint a = rects[i].topLeft();
         lvPoint b = rects[i].bottomRight();
-        if (v->docToWindowPoint(a) && v->docToWindowPoint(b, true) && b.x > a.x && b.y > a.y) {
+        if (!v->docToWindowPoint(a) || !v->docToWindowPoint(b, true)) continue;
+        b.y = std::min(b.y, floor);
+        if (b.x > a.x && b.y > a.y) {
             doc->selection_rects.push_back({a.x, a.y, b.x, b.y});
             if (segments) doc->selection_segments.push_back(rects[i]);
         }
@@ -2438,6 +2461,7 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
     props->setInt(PROP_EMBEDDED_FONTS, t->publisher);
     props->setInt(PROP_EMBEDDED_STYLES, t->book_styles);
     props->setInt(PROP_VERSO_TEXT_ALIGN, t->alignment);
+    props->setInt(PROP_VERSO_TEXT_TO_FOOTER, t->text_to_footer);
     props->setInt(PROP_FONT_BASE_WEIGHT, t->weight);
     props->setInt(PROP_TEXTLANG_HYPHENATION_ENABLED, t->hyphenate);
     props->setInt(PROP_FORMAT_SPACE_WIDTH_SCALE_PERCENT, t->word_spacing);
@@ -2453,6 +2477,7 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
             v->doCommand(DCMD_SET_INTERNAL_STYLES, t->book_styles);
         v->getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_LEFT, t->alignment == 1);
         v->getDocument()->setDocFlag(DOC_FLAG_VERSO_ALIGN_JUSTIFY, t->alignment == 2);
+        v->getDocument()->setDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER, t->text_to_footer != 0);
     }
     // Global, like the base weight: glyphs are cached per gamma, layout isn't.
     fontMan->SetGammaIndex(t->gamma_index);
@@ -2489,6 +2514,10 @@ static void apply_typography(VersoCreDoc *doc, const VersoCreTypography *t) {
     }
     if (!t->book_margins)
         css << "\nbody { margin: 0 !important; padding: 0 !important; }";
+    // The interline scale multiplies the book's own line heights; without them
+    // it scales the font's.
+    if (!t->book_line_spacing)
+        css << "\n* { line-height: inherit !important; }";
     v->setStyleSheet(css, false);
 }
 // Drops what lists pages of the old layout. Text offsets stay: they count

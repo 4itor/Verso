@@ -432,9 +432,13 @@ fn opens_draws_and_relays_out_a_book() {
     let mut other = engine.open(&styled, &layout, Some((&base, &PageLayout::default()))).unwrap();
     other.draw(&mut buf, 600, false).unwrap();
     let with_styles = buf.clone();
-    other.set_typography(&Typography { book_styles: false, ..base.clone() }, 150, &PageLayout::default()).unwrap();
-    other.draw(&mut buf, 600, false).unwrap();
-    assert_ne!(with_styles, buf, "turning the book's styles off changes the page");
+    for changed in
+        [Typography { book_styles: false, ..base.clone() }, Typography { book_line_spacing: false, ..base.clone() }]
+    {
+        other.set_typography(&changed, 150, &PageLayout::default()).unwrap();
+        other.draw(&mut buf, 600, false).unwrap();
+        assert_ne!(with_styles, buf, "{changed:?} changes the page");
+    }
     drop(other);
     let mut reopened = engine.open(&book, &layout, None).unwrap();
     // A saved position keeps its saved progress; other pages are counted.

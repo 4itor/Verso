@@ -291,6 +291,10 @@ fn folder_name_errors_root_menu_and_stale_publications() -> anyhow::Result<()> {
         assert!(books.confirm().unwrap().working && new.exists());
         books.run_pending_work(cx);
         assert!(!books.has_pending_work() && new.exists(), "counting does not delete or redispatch");
+        // A quick count waits for the counting sheet's refresh.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        books.on_background(cx);
+        assert!(books.confirm().unwrap().working && books.deadline().is_some_and(|at| at <= cx.now + COUNT_SETTLE));
         wait_deleting(&mut books, cx);
         assert!(!books.confirm().unwrap().working && new.exists());
         let cancel = books.confirm().unwrap().cancel.rect().center();

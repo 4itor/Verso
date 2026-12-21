@@ -7,7 +7,7 @@
 //! offering KOReader's or the server's newer position), `server_sync`
 //! (progress sync's triggers) and `lifecycle`; `rg -n '^//!'` lists the rest.
 mod annotations;
-mod bars;
+pub(super) mod bars;
 mod book_language;
 mod draw;
 mod end;
@@ -43,7 +43,9 @@ use crate::reader::speed::{ReadingSpeed, Sampler, Turn};
 use crate::reader::{self, PageCache, Refresh, TextMap, Zone};
 use crate::screens::books::ConfirmDelete;
 use crate::screens::contents::{Contents, ContentsEvent};
-use crate::screens::dictionary::{Languages, Lookup, LookupEvent, SelectionAction, SelectionActions, Tab, Tabs};
+use crate::screens::dictionary::{
+    Languages, Lookup, LookupEvent, SelectionAction, SelectionActions, Tab, Tabs, TextSize,
+};
 use crate::screens::downloads::ModuleSheet;
 use crate::screens::footnote::{Footnote, FootnoteEvent};
 use crate::screens::page_view::{PageViewEvent, PageViewSheet};
@@ -187,7 +189,7 @@ pub struct Reader {
     bars: BarState,
     /// Where the reader was before the last jump (Contents, highlights,
     /// chapter buttons, the progress slider), offered back until the next
-    /// page turn. Jumps made while it is offered keep the first place.
+    /// page turn or the pill's ×. Jumps made while it is offered keep the first place.
     back: Option<Origin>,
     /// Where the back pill was drawn last; empty when it wasn't.
     back_rect: Rect,

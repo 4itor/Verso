@@ -15,6 +15,7 @@ use crate::annotations::{Color, Style};
 use crate::clock::LocalDateTime;
 use crate::dictionary::downloads::InstallError;
 use crate::dictionary::languages::normalize_language;
+use crate::home_card::HomeItem;
 use crate::i18n::L10n;
 use crate::library::Metadata;
 use crate::library::groups::{Browse, Group, ReadingStatus};
@@ -26,7 +27,8 @@ use crate::online::translate::KeyError;
 use crate::page_layout::BarItem;
 use crate::platform::{NetError, ssh};
 use crate::store::AutoRotate;
-use crate::sync::{AddressError, SyncError};
+use crate::sync::service::SignInError;
+use crate::sync::{AddressError, Preset, SyncError};
 use crate::update::download::{DownloadError, MIN_BATTERY};
 use crate::update::{CheckError, CheckFailure, OfferSource, Status};
 
@@ -160,6 +162,16 @@ pub fn bar_item_label(item: BarItem, l10n: L10n) -> Cow<'static, str> {
         BarItem::Battery => "bar-item-battery",
     };
     l10n.t(key)
+}
+
+/// Home card item name in Settings: the reader bar's own name where it has
+/// one, and Series and Synopsis their own.
+pub fn home_item_label(item: HomeItem, l10n: L10n) -> Cow<'static, str> {
+    match item.bar_item() {
+        Some(bar) => bar_item_label(bar, l10n),
+        None if item == HomeItem::Series => l10n.t("home-item-series"),
+        None => l10n.t("home-item-synopsis"),
+    }
 }
 
 /// Annotation style label.
@@ -632,6 +644,30 @@ pub fn sync_error(error: &SyncError, l10n: L10n) -> String {
         SyncError::Off => l10n.t("sync-err-off").into_owned(),
         SyncError::NoLogin => l10n.t("sync-err-no-login").into_owned(),
         SyncError::Storage => l10n.t("sync-err-storage").into_owned(),
+    }
+}
+
+/// Progress sync error explanation for `preset`: Readest's refused key has
+/// its own message, since signing in again is the fix rather than changing a
+/// username or password.
+pub fn sync_error_for(error: &SyncError, preset: Preset, l10n: L10n) -> String {
+    if *error == SyncError::Unauthorized && preset == Preset::Readest {
+        return l10n.fmt("sync-readest-signed-out", &[("device", crate::platform::device_name().into())]);
+    }
+    sync_error(error, l10n)
+}
+
+/// Why a Readest sign-in or sign-out failed. The error's own `Display` is
+/// English for the log.
+pub fn sign_in_error(error: &SignInError, l10n: L10n) -> String {
+    match error {
+        SignInError::Expired => l10n.t("sync-readest-err-expired").into_owned(),
+        SignInError::Refused => l10n.t("sync-readest-err-refused").into_owned(),
+        SignInError::Network(e) => l10n.fmt("sync-readest-err-network", &[("error", e.as_str().into())]),
+        SignInError::Status(code) => l10n.fmt("sync-readest-err-status", &[("code", (*code).into())]),
+        SignInError::Unreadable => l10n.t("sync-readest-err-unreadable").into_owned(),
+        SignInError::Storage => l10n.t("sync-readest-err-storage").into_owned(),
+        SignInError::InvalidKeyId => l10n.t("sync-readest-err-key-id").into_owned(),
     }
 }
 

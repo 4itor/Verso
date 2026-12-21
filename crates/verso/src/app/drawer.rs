@@ -219,25 +219,32 @@ impl App {
                 self.close_drawer();
                 self.with_screen(|screen, cx| screen.on_top_drawer_book(TopDrawerBookAction::Search, cx));
             }
-            // The drawer's Auto button: save it, restart the follower, and
-            // tell the platform. The drawer stays open.
+            // The drawer's Auto button: save it and tell the platform. The
+            // drawer stays open.
             DrawerEvent::AutoBrightness(on) => {
                 self.set_auto_brightness_from_drawer(on);
             }
             // The slider reports its value again on release: only a change
-            // reaches powerd. A brightness the user chose turns auto
-            // brightness off; warmth-only drags carry the current brightness
-            // (the slider follows auto), so they leave it on.
+            // reaches powerd. With auto brightness on, a brightness drag
+            // gives the Kindle a new level to work from and leaves it on.
             DrawerEvent::Light(light) if self.frontlight != Some(light) => {
-                let brightness_moved = self.frontlight.is_none_or(|now| now.brightness != light.brightness);
+                let from = self.frontlight.map(|now| now.brightness);
                 self.frontlight = Some(light);
                 self.light_request = Some(light);
                 self.light_changed = true;
-                if brightness_moved {
-                    self.switch_auto_brightness_off();
+                if from != Some(light.brightness) {
+                    self.brightness_dragged(from.unwrap_or(light.brightness), light.brightness);
                 }
             }
             DrawerEvent::Light(_) => {}
+            // Switching the light off or on by its label isn't a level for
+            // auto brightness to work from: it goes off.
+            DrawerEvent::LightSwitch(light) => {
+                self.frontlight = Some(light);
+                self.light_request = Some(light);
+                self.light_changed = true;
+                self.switch_auto_brightness_off("light switched by its label");
+            }
             DrawerEvent::Wifi(on) => {
                 if let Some(net) = &mut self.net {
                     net.set_wifi(on);
@@ -430,7 +437,10 @@ impl App {
         self.syncing = None;
         let message = match result {
             Ok(()) => self.l10n.t("toast-synced").into_owned(),
-            Err(e) => crate::screens::format::sync_error(&e, self.l10n),
+            Err(e) => {
+                let preset = services.store.settings().progress_sync.preset;
+                crate::screens::format::sync_error_for(&e, preset, self.l10n)
+            }
         };
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.needs_redraw = true;
@@ -511,6 +521,9 @@ pub(super) mod tests {
                 _ => {}
             }
             Action::None
+        }
+        fn on_text_input(&mut self, _: &TextInput, _: &mut EventCx) -> bool {
+            true
         }
         fn allows_top_drawer(&self) -> bool {
             self.allows
@@ -621,9 +634,11 @@ pub(super) mod tests {
         tap(&mut d.app, Point::new(300, 100));
         assert!(d.app.usb_prompt.is_none(), "the tap dismissed the USB prompt");
         assert!(d.app.drawer.is_some(), "and didn't reach the drawer");
-        assert!(d.app.on_text_input(&TextInput::Insert("q".into())), "typing doesn't reach the screen below");
+        let typed = TextInput::Insert("l".into());
+        assert!(!d.app.on_text_input(&typed), "left to the simulator, not typed into the screen below");
         assert!(d.app.on_text_input(&TextInput::Dismiss));
         assert!(d.app.drawer.is_none());
+        assert!(d.app.on_text_input(&typed), "the screen gets it again");
     }
 
     #[test]

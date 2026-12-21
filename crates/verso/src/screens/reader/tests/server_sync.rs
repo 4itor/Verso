@@ -160,6 +160,39 @@ fn a_refusal_shows_at_the_next_open_or_wake_without_checking() {
     }
 }
 
+/// A page whose send was refused goes out at close once the reader stayed on
+/// it over the offer. One that was sent doesn't go again over a phone that
+/// read on since.
+#[test]
+fn staying_sends_the_refused_page_at_close() {
+    for refused in [true, false] {
+        let t = setup_with(Some(Direction::Automatic), Box::new(|_, _, _| Ok(None)));
+        let mut reader = sync_reader(&t, 1);
+        present(&mut reader, 0);
+        t.service.wait_idle();
+        present(&mut reader, 1);
+        if refused {
+            t.record("PHONE", 5000);
+        }
+        reader.on_sleep();
+        t.service.wait_idle();
+        if !refused {
+            t.record("PHONE", 5000);
+        }
+        reader.sync_on_wake();
+        present(&mut reader, 1);
+        t.service.wait_idle();
+        test_cx(&Theme::for_dpi(150), |cx| reader.receive_sync(cx));
+        let (remote, _) = reader.sync.pulled.clone().expect("waits for the pill");
+        reader.record_sync_seen(&remote);
+        let before = t.fake.requests().len();
+        reader.close().unwrap();
+        t.service.wait_idle();
+        let sent = t.fake.requests()[before..].iter().any(|r| r == "PUT a.epub page-1");
+        assert_eq!(sent, refused, "refused {refused}");
+    }
+}
+
 /// While reading, a page goes out once `send_every` minutes have passed
 /// (never at 0), and a new interval restarts the timer.
 #[test]

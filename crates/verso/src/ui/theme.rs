@@ -103,6 +103,16 @@ impl Theme {
         }
     }
 
+    /// This theme with dictionary prose at `pt` points and its headwords 2 pt
+    /// larger, as at the default 9 pt. Everything else stays.
+    pub fn with_dictionary_size(&self, pt: i32) -> Self {
+        Self {
+            dictionary_body: self.dictionary_body.size(self.pt(pt as f32)),
+            dictionary_headword: self.dictionary_headword.size(self.pt((pt + 2) as f32)),
+            ..self.clone()
+        }
+    }
+
     /// Millimetres to pixels.
     pub fn mm(&self, v: f32) -> i32 {
         (v * self.dpi / 25.4).round() as i32

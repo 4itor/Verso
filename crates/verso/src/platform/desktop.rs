@@ -7,7 +7,7 @@
 //!   `VERSO_SIM_DPI=300`, its lights with `VERSO_SIM_LIGHT=none|white|warm`.
 //! - `VERSO_SIM_BATTERY=82` shows a battery at 82%; `82+` is charging.
 //! - The left mouse button acts as a finger.
-//! - Keys: Q / Esc quit · S sleep/wake · V toggle refresh visualisation ·
+//! - Keys (by position on a non-Latin layout): Q / Esc quit · S sleep/wake · V toggle refresh visualisation ·
 //!   P save a screenshot of the window to `screenshots/` · K take the app's own
 //!   screenshot (into the data folder's `screenshots/`) · PgDn / PgUp the page-turn
 //!   buttons (on every preset, so the Oasis's buttons can be tried anywhere)
@@ -34,7 +34,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::window::{Window, WindowId};
 
@@ -114,7 +114,7 @@ impl Platform for Desktop {
             return;
         }
         match input {
-            TextInput::Insert(text) => self.sim.key(&Key::Character(text.as_str().into())),
+            TextInput::Insert(text) => self.sim.key(&Key::Character(shortcut(text, self.sim.pressed).into())),
             TextInput::Dismiss => self.sim.key(&Key::Named(NamedKey::Escape)),
             _ => {}
         }
@@ -127,6 +127,10 @@ impl Platform for Desktop {
     }
     fn set_auto_brightness(&mut self, on: bool) {
         self.sim.ambient.set_on(on);
+    }
+    fn set_auto_level(&mut self, level: u8) {
+        self.sim.light = self.sim.light.map(|light| Frontlight { brightness: level, ..light });
+        self.sim.dirty = true;
     }
     fn set_frontlight(&mut self, light: Frontlight) -> Result<()> {
         self.sim.light = self.device.accept_light(light);
@@ -230,8 +234,9 @@ impl Platform for Desktop {
                     return Ok(Some(Event::Turned(turn)));
                 }
             }
-            if let Some(lux) = self.sim.ambient.take() {
-                return Ok(Some(Event::Ambient(lux)));
+            if let Some(sample) = self.sim.ambient.take(&mut self.sim.light) {
+                self.sim.dirty = true;
+                return Ok(Some(Event::AutoLight(sample)));
             }
             if pumped && deadline.is_some_and(|d| now >= d) {
                 return Ok(None);
@@ -294,6 +299,8 @@ struct Sim {
     events: VecDeque<Event>,
     cursor: Option<PhysicalPosition<f64>>,
     mouse_down: bool,
+    /// The key behind the last typed text, for `shortcut`.
+    pressed: Option<KeyCode>,
     view: View,
     visualize: bool,
     flashes: Vec<Update>,
@@ -309,8 +316,8 @@ struct Sim {
     /// Following the sensor, like the Kindle's `verso-motion` thread: while
     /// auto-rotate is on and awake.
     follower: Option<Follower>,
-    /// The simulated ambient reader (sim_device.rs): while auto brightness
-    /// is on and awake, the room lux every 5 s.
+    /// The simulated auto brightness (sim_device.rs): while on and awake, a
+    /// level for the room every 5 s.
     ambient: super::sim_device::AmbientReader,
     /// `None`: the device has no frontlight.
     light: Option<Frontlight>,
@@ -333,6 +340,7 @@ impl Sim {
             events: VecDeque::new(),
             cursor: None,
             mouse_down: false,
+            pressed: None,
             view: View { scale: start_scale, ox: 0.0, oy: 0.0 },
             visualize: true,
             flashes: Vec::new(),
@@ -642,6 +650,7 @@ impl ApplicationHandler for Sim {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                self.pressed = None;
                 self.events.push_back(Event::TextInput { input: TextInput::Insert(text), repeat: false });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -670,11 +679,35 @@ impl ApplicationHandler for Sim {
                     _ => event.text.map(|text| TextInput::Insert(text.to_string())),
                 };
                 if let Some(input) = input {
+                    self.pressed = match event.physical_key {
+                        PhysicalKey::Code(code) => Some(code),
+                        PhysicalKey::Unidentified(_) => None,
+                    };
                     self.events.push_back(Event::TextInput { input, repeat: event.repeat });
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// The shortcut letter for typed `text`: itself on a Latin layout, else (a
+/// Russian or Armenian one) the letter at that key on a US keyboard.
+fn shortcut(text: &str, pressed: Option<KeyCode>) -> &str {
+    if text.is_ascii() {
+        return text;
+    }
+    match pressed {
+        Some(KeyCode::KeyC) => "c",
+        Some(KeyCode::KeyK) => "k",
+        Some(KeyCode::KeyL) => "l",
+        Some(KeyCode::KeyP) => "p",
+        Some(KeyCode::KeyQ) => "q",
+        Some(KeyCode::KeyR) => "r",
+        Some(KeyCode::KeyS) => "s",
+        Some(KeyCode::KeyT) => "t",
+        Some(KeyCode::KeyV) => "v",
+        _ => text,
     }
 }
 
@@ -694,4 +727,24 @@ pub(super) fn sim_battery() -> Option<super::Battery> {
     let charging = value.ends_with('+');
     let percent = value.trim_end_matches('+').parse::<u8>().ok()?.min(100);
     Some(super::Battery { percent, charging })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_go_by_letter_or_by_key_on_a_non_latin_layout() {
+        for (text, pressed, want) in [
+            ("l", Some(KeyCode::KeyL), "l"),
+            ("д", Some(KeyCode::KeyL), "l"),
+            ("Д", Some(KeyCode::KeyL), "l"),
+            // Dvorak: the letter typed, not the key's US one.
+            ("l", Some(KeyCode::KeyP), "l"),
+            ("ж", Some(KeyCode::Semicolon), "ж"),
+            ("д", None, "д"),
+        ] {
+            assert_eq!(shortcut(text, pressed), want, "{text} {pressed:?}");
+        }
+    }
 }

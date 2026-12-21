@@ -664,6 +664,10 @@ impl Platform for Kobo {
         Ok(())
     }
 
+    fn before_report(&mut self) {
+        self.touch.log_wake_trace();
+    }
+
     fn resume(&mut self) -> Result<()> {
         self.cancel_alarm();
         if let Some(light) = &mut self.light {

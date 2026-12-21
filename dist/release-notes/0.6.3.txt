@@ -1,0 +1,30 @@
+Verso 0.6.3 adds progress sync with Readest, and fixes for Japanese books, the
+Voyage buttons and auto brightness.
+
+## New
+- Progress sync can now use Readest. Under Settings > Reading > Progress sync,
+  choose Readest and tap Sign in with Readest. Scan the QR code or type the
+  code, approve it in Readest, and the Kindle is signed in. Reading positions
+  sync both ways for EPUB books, and highlights can be sent to Readest with the
+  Send highlights switch. Notes and colors do not carry over.
+- The pill that offers the way back after a jump, and the pill for another
+  device's position, now end in an x that dismisses it. The way-back pill no
+  longer covers the last line until you turn a page.
+- Japanese and Chinese books now lay out much faster when the reading font
+  has no Japanese or Chinese characters.
+- Problem reports now show more about touch pauses after waking the Kindle.
+
+## Fixed
+- Books tagged jpn now use the Japanese font instead of the Chinese one, and
+  Chinese books tagged zho-TW or chi-HK use the Traditional face.
+- The page-press buttons on some Voyages now turn on even when the Kindle
+  does not report their state.
+- Dragging the brightness slider now keeps Auto brightness on and sets the
+  level it works from, so the Kindle no longer fades the light to a level of
+  its own.
+- The light level in the Top Drawer is read more often while it is open, so
+  the slider follows the fade.
+- Folder names in the Wi-Fi transfer page are bolder, so they stand out from
+  file names in more browsers.
+- Wi-Fi no longer checks the link ten times a second when nothing is waiting
+  for a connection.

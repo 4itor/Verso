@@ -4,14 +4,16 @@
 //! checking the book the reader has open.
 use super::server::{Field, halves};
 use super::*;
+use crate::net::tests::{Reply as NetReply, Server};
 use crate::platform::TextInput;
 use crate::screens::Screen;
 use crate::screens::settings::screen::SettingsPage;
-use crate::screens::settings::screen::tests::{draw, env, settle, tap, with_cx};
+use crate::screens::settings::screen::tests::{back, draw, env, settle, tap, with_cx};
 use crate::store::Store;
-use crate::sync::service::Reply;
-use crate::sync::service::tests::setup_with;
-use crate::sync::{Config, Direction, WifiRule};
+use crate::sync::service::tests::{Setup, setup_with};
+use crate::sync::service::{Reply, SignInStep};
+use crate::sync::{Config, Direction, ReadestLogin, WifiRule};
+use std::time::Duration;
 
 fn page(store: &Store) -> (Theme, Rect, SettingsPage<ProgressSyncPage>) {
     let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
@@ -152,7 +154,7 @@ fn switching_presets_keeps_the_login() {
     assert!(!page.row_ids().contains(&"address"), "KOReader's server has its own address");
     assert!(!page.row_ids().contains(&"send_details"));
     assert!(!page.row_ids().contains(&"send_highlights"), "no highlights for KOReader");
-    tap(&mut page, &t, screen, presets[3]);
+    tap(&mut page, &t, screen, presets[4]);
     assert_eq!(store.settings().progress_sync, Config { preset: Preset::Other, ..login });
     draw(&mut page, &t, screen);
     assert!(page.row_ids().contains(&"address"));
@@ -168,7 +170,7 @@ fn switching_presets_keeps_the_login() {
     tap(&mut page, &t, screen, details);
     assert!(!store.settings().progress_sync.send_details());
     draw(&mut page, &t, screen);
-    tap(&mut page, &t, screen, presets[3]);
+    tap(&mut page, &t, screen, presets[4]);
     assert!(store.settings().progress_sync.send_details());
 }
 
@@ -459,12 +461,27 @@ fn send_highlights_switch_saves_per_preset_and_asks_for_a_backfill() {
     assert!(!state.backfilled, "switching on asks for a backfill again");
 
     let presets = page.control("preset").columns(PRESETS.len(), 0);
-    tap(&mut page, &t, screen, presets[3]);
+    tap(&mut page, &t, screen, presets[4]);
     assert!(!store.settings().progress_sync.send_highlights(), "not carried to Other");
     draw(&mut page, &t, screen);
     let highlights = page.control("send_highlights");
     tap(&mut page, &t, screen, highlights);
     assert!(store.settings().progress_sync.send_highlights(), "saved for Other");
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[2]);
+    assert!(store.settings().progress_sync.send_highlights(), "CrossPoint kept its own");
+
+    let presets = page.control("preset").columns(PRESETS.len(), 0);
+    tap(&mut page, &t, screen, presets[3]);
+    assert!(!store.settings().progress_sync.send_highlights(), "not carried to Readest");
+    draw(&mut page, &t, screen);
+    assert!(
+        note(&page, "send_highlights").is_some_and(|n| n.contains("don't carry over")),
+        "Readest's note says notes, colours and edits don't carry over"
+    );
+    let highlights = page.control("send_highlights");
+    tap(&mut page, &t, screen, highlights);
+    assert!(store.settings().progress_sync.send_highlights(), "saved for Readest");
     let presets = page.control("preset").columns(PRESETS.len(), 0);
     tap(&mut page, &t, screen, presets[2]);
     assert!(store.settings().progress_sync.send_highlights(), "CrossPoint kept its own");
@@ -499,7 +516,7 @@ fn the_unsupported_note_shows_for_the_server_that_refused_highlights() {
     draw(&mut page, &t, screen);
     assert_eq!(note(&page, "send_highlights").as_deref(), Some("The server doesn't take highlights."));
     let presets = page.control("preset").columns(PRESETS.len(), 0);
-    tap(&mut page, &t, screen, presets[3]);
+    tap(&mut page, &t, screen, presets[4]);
     draw(&mut page, &t, screen);
     assert_eq!(
         note(&page, "send_highlights").as_deref(),
@@ -508,4 +525,400 @@ fn the_unsupported_note_shows_for_the_server_that_refused_highlights() {
         ),
         "another server's refusal isn't shown"
     );
+}
+
+const KEY_ID: &str = "12345678-1234-5678-9abc-def012345678";
+
+fn json_reply(status: u16, body: &str) -> NetReply {
+    NetReply::Answer(status, "Content-Type: application/json\r\n".into(), body.as_bytes().to_vec())
+}
+
+fn start_body(device_code: &str, user_code: &str, expires_in: u64, interval: u64) -> String {
+    serde_json::json!({
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": "https://web.readest.com/link",
+        "expires_in": expires_in,
+        "interval": interval,
+    })
+    .to_string()
+}
+
+/// A Readest setup whose Service reads and writes the returned Store's
+/// settings through the hooks \`setup_with\` builds (its own config copy),
+/// so tests copy the config back after a sign-out clears it.
+fn readest_setup(server: &Server, login: Option<ReadestLogin>) -> (Setup, Store) {
+    let t = setup_with(None, Box::new(|_, _, _| Ok(None)));
+    *t.readest_base.lock().unwrap() = server.base.clone();
+    *t.clock.lock().unwrap() = Some(Instant::now());
+    let config = {
+        let mut config = t.config.lock().unwrap();
+        config.preset = Preset::Readest;
+        config.readest = login.unwrap_or_default();
+        config.clone()
+    };
+    let store = Store::at(t.data.clone()).with_sync(t.service.clone());
+    store.update_settings(|s| s.progress_sync = config).unwrap();
+    (t, store)
+}
+
+fn copy_config(store: &Store, t: &Setup) {
+    let config = t.config.lock().unwrap().clone();
+    store.update_settings(|s| s.progress_sync = config).unwrap();
+}
+
+#[test]
+fn readest_hides_address_and_login_rows_and_shows_details_and_highlights() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    store
+        .update_settings(|s| {
+            s.progress_sync = Config { on: true, preset: Preset::Readest, ..Config::default() };
+        })
+        .unwrap();
+    assert_eq!(PageId::SyncServer.summary(&store), "Readest · login not set");
+    let (t, screen, mut page) = server_page(&store);
+    let ids = page.row_ids();
+    assert!(
+        ids.contains(&"preset")
+            && ids.contains(&"sign_in")
+            && ids.contains(&"send_details")
+            && ids.contains(&"send_highlights")
+    );
+    for hidden in ["address", "login", "test"] {
+        assert!(!ids.contains(&hidden), "{hidden} is hidden for Readest");
+    }
+    assert!(
+        note(&page, "send_highlights")
+            .as_deref()
+            .is_some_and(|n| n.contains("Notes, colours and edits don't carry over")),
+        "the note says notes, colours and edits don't carry over"
+    );
+    assert!(!store.settings().progress_sync.send_highlights(), "highlights off by default for Readest");
+    assert!(
+        note(&page, "preset").as_deref().is_some_and(|n| n.contains("EPUB") && n.contains("Readest")),
+        "the note says EPUB positions and Readest"
+    );
+    assert!(store.settings().progress_sync.send_details(), "details on by default for Readest");
+    let details = page.control("send_details");
+    tap(&mut page, &t, screen, details);
+    assert!(!store.settings().progress_sync.send_details(), "saved for Readest");
+    assert!(!store.settings().progress_sync.send_details.other, "other's choice stays");
+
+    store
+        .update_settings(|s| {
+            s.progress_sync.readest =
+                ReadestLogin { username: "reader@example.com".into(), key: "5f4d".into(), key_id: KEY_ID.into() };
+        })
+        .unwrap();
+    assert_eq!(PageId::SyncServer.summary(&store), "Readest");
+    let (t, screen, page) = server_page(&store);
+    let ids = page.row_ids();
+    assert!(
+        ids.contains(&"account")
+            && ids.contains(&"test")
+            && ids.contains(&"sign_out")
+            && ids.contains(&"send_highlights")
+    );
+    assert!(!ids.contains(&"sign_in"), "nothing to sign in to again while the key works");
+    for hidden in ["address", "login"] {
+        assert!(!ids.contains(&hidden), "{hidden} is hidden for signed-in Readest");
+    }
+    assert_eq!(page.control("preset").columns(PRESETS.len(), 0).len(), 5);
+    let _ = (t, screen);
+}
+
+#[test]
+fn readest_sign_in_panel_redraws_only_when_the_step_changes() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json_reply(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        _ => NetReply::Status(404),
+    });
+    let (t, store) = readest_setup(&server, None);
+    let (theme, screen, mut page) = server_page(&store);
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(!redraw, "nothing changed");
+    assert!(!page.page.has_overlay() && !page.page.busy() && page.page.can_auto_turn());
+
+    assert!(t.service.sign_in());
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw, "the new code changes the panel");
+    let mut same = false;
+    with_cx(&theme, screen, &mut same, |cx| page.on_background(cx));
+    assert!(!same, "the same step redraws nothing");
+
+    draw(&mut page, &theme, screen);
+    assert!(page.page.has_overlay(), "the sign-in panel is shown");
+    assert!(page.page.busy() && !page.page.can_auto_turn(), "a turn waits while signing in");
+    assert!(page.page.panel_cancel_rect().is_some());
+
+    // Cancel sends CancelSignIn; with no saved login the panel closes to Idle.
+    let cancel = page.page.panel_cancel_rect().unwrap();
+    tap(&mut page, &theme, screen, cancel);
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
+    draw(&mut page, &theme, screen);
+    assert!(!page.page.has_overlay() && page.page.can_auto_turn());
+}
+
+#[test]
+fn an_expired_readest_code_offers_try_again() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json_reply(200, &start_body("device-secret", "ABCD-EFGH", 15, 5)),
+        _ => NetReply::Status(404),
+    });
+    let (t, store) = readest_setup(&server, None);
+    assert!(t.service.sign_in());
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
+    let base = t.clock.lock().unwrap().unwrap();
+    *t.clock.lock().unwrap() = Some(base + Duration::from_secs(20));
+    t.service.tick_sign_in();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Failed(crate::sync::service::SignInError::Expired));
+
+    let (theme, screen, mut page) = server_page(&store);
+    draw(&mut page, &theme, screen);
+    assert!(page.page.has_overlay());
+    let retry = page.page.panel_retry_rect().expect("Try again on an expired code");
+    tap(&mut page, &theme, screen, retry);
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
+    assert_eq!(server.paths(), ["/device/code", "/device/code"]);
+}
+
+#[test]
+fn readest_rebuild_keeps_the_code_while_leaving_or_switching_cancels() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json_reply(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        _ => NetReply::Status(404),
+    });
+    let (t, store) = readest_setup(&server, None);
+    let start = |t: &Setup| {
+        assert!(t.service.sign_in());
+        t.service.wait_idle();
+        assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }));
+    };
+    let (theme, screen, mut page) = server_page(&store);
+
+    // A rebuild (rotation, interface font or language) quits old screens
+    // through `flush(None)` and must keep the code and the sign-in.
+    start(&t);
+    page.on_quit().unwrap();
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "rebuild left the sign-in");
+    let (_, _, rebuilt) = server_page(&store);
+    assert!(rebuilt.page.has_overlay() && rebuilt.page.panel_cancel_rect().is_some());
+
+    // Back/leaving the page calls `flush(Some(cx))` and pops from the top
+    // bar even while the panel is up.
+    start(&t);
+    draw(&mut page, &theme, screen);
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.page.flush(Some(cx)).unwrap());
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "leaving the page cancels");
+
+    start(&t);
+    draw(&mut page, &theme, screen);
+    let (action, _) = tap(&mut page, &theme, screen, back(&theme));
+    assert!(matches!(action, Action::Pop), "the back arrow still leaves the page");
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "back cancels");
+
+    // A screen dropped by the app calls `on_leave`.
+    start(&t);
+    page.on_leave();
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "on_leave cancels");
+
+    // Sleep ends it.
+    start(&t);
+    page.on_sleep();
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "sleep cancels");
+
+    // A notice or a prompt over the page doesn't.
+    start(&t);
+    page.set_covered(true);
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::Code { .. }), "covering the page keeps the sign-in");
+
+    // Choosing another preset cancels too.
+    start(&t);
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| {
+        page.page.on_row("preset", RowEvent::Choose(4), cx);
+    });
+    t.service.wait_idle();
+    assert_eq!(store.settings().progress_sync.preset, Preset::Other);
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle, "choosing another preset cancels");
+}
+
+#[test]
+fn readest_failed_sign_out_offers_sign_out_anyway() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("DELETE", _) => NetReply::Status(500),
+        _ => NetReply::Status(404),
+    });
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+    let (t, store) = readest_setup(&server, Some(login.clone()));
+    let (theme, screen, mut page) = server_page(&store);
+    assert!(!page.row_ids().contains(&"sign_out_anyway"));
+
+    let sign_out = page.control("sign_out");
+    tap(&mut page, &theme, screen, sign_out);
+    assert_eq!(t.service.sign_in_step(), SignInStep::SigningOut);
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::SignOutFailed(crate::sync::service::SignInError::Status(500)));
+    assert_eq!(t.config.lock().unwrap().readest, login, "a failed sign-out keeps the login");
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw, "the failed sign-out changes the page");
+    draw(&mut page, &theme, screen);
+    assert_eq!(note(&page, "sign_out").as_deref(), Some("Readest answered 500"));
+    assert!(page.row_ids().contains(&"sign_out_anyway"));
+    let anyway = page.control("sign_out_anyway");
+    tap(&mut page, &theme, screen, anyway);
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Idle);
+    assert_eq!(t.config.lock().unwrap().readest, ReadestLogin::default());
+    assert_eq!(server.paths().len(), 1, "Sign out anyway makes no request");
+    copy_config(&store, &t);
+    draw(&mut page, &theme, screen);
+    assert!(!page.row_ids().contains(&"sign_out_anyway"));
+    assert!(page.row_ids().contains(&"sign_in"));
+    assert!(!page.row_ids().contains(&"account"));
+}
+
+#[test]
+fn readest_server_page_fits_every_screen_even_after_failures() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("DELETE", _) => NetReply::Status(500),
+        _ => NetReply::Status(404),
+    });
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+    let (t, store) = readest_setup(&server, Some(login));
+    let (theme, screen, mut page) = server_page(&store);
+    let sign_out = page.control("sign_out");
+    tap(&mut page, &theme, screen, sign_out);
+    t.service.wait_idle();
+    assert!(matches!(t.service.sign_in_step(), SignInStep::SignOutFailed(_)));
+    let long = crate::sync::SyncError::Network(
+        "dns error: failed to lookup address information for very-long-hostname.local.example.com: Name or service not known".into(),
+    );
+    for &(w, h, dpi) in &crate::ui::fit::SCREENS {
+        let screen = Rect::new(0, 0, w, h);
+        let theme = Theme::for_dpi(dpi);
+        for tested in [long.clone(), crate::sync::SyncError::Unauthorized] {
+            let mut page = SettingsPage::new(&theme, screen, store.clone(), SyncServerPage::new(screen, env(&store)));
+            page.page.set_tested(Err(tested.clone()));
+            let errors = page.fit_errors(&theme, screen);
+            assert!(errors.is_empty(), "signed-in failure {tested:?} at {w}x{h}: {errors:#?}");
+        }
+    }
+    store
+        .update_settings(|s| s.progress_sync = Config { on: true, preset: Preset::Readest, ..Config::default() })
+        .unwrap();
+    for &(w, h, dpi) in &crate::ui::fit::SCREENS {
+        let screen = Rect::new(0, 0, w, h);
+        let theme = Theme::for_dpi(dpi);
+        let page = SettingsPage::new(&theme, screen, store.clone(), SyncServerPage::new(screen, env(&store)));
+        let errors = page.fit_errors(&theme, screen);
+        assert!(errors.is_empty(), "signed-out Readest at {w}x{h}: {errors:#?}");
+    }
+}
+
+#[test]
+fn a_failed_readest_re_sign_in_shows_failed_while_the_old_login_stays() {
+    let server = Server::answering(|r| match r.method.as_str() {
+        "POST" => NetReply::Status(500),
+        _ => NetReply::Status(404),
+    });
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+    let (t, store) = readest_setup(&server, Some(login.clone()));
+    let (theme, screen, mut page) = server_page(&store);
+    page.page.set_tested(Err(crate::sync::SyncError::Unauthorized));
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    draw(&mut page, &theme, screen);
+    let sign_in = page.control("sign_in");
+    tap(&mut page, &theme, screen, sign_in);
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::Failed(crate::sync::service::SignInError::Status(500)));
+    assert_eq!(store.settings().progress_sync.readest, login, "the old login is still saved");
+    draw(&mut page, &theme, screen);
+    assert!(page.page.has_overlay(), "the failed re-sign-in keeps the panel");
+    assert!(page.row_ids().contains(&"account"), "the signed-in rows stay behind it");
+    let cancel = page.page.panel_cancel_rect().unwrap();
+    tap(&mut page, &theme, screen, cancel);
+    t.service.wait_idle();
+    assert_eq!(t.service.sign_in_step(), SignInStep::SignedIn);
+    draw(&mut page, &theme, screen);
+    assert!(!page.page.has_overlay());
+    assert!(page.row_ids().contains(&"account") && page.row_ids().contains(&"sign_out"));
+}
+
+/// Signing in again after a refused key drops the old key's test result:
+/// the new key was never tested, and *Sign in again* goes away.
+#[test]
+fn signing_in_to_readest_again_forgets_the_old_keys_test() {
+    let server = Server::answering(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/device/code") => json_reply(200, &start_body("device-secret", "ABCD-EFGH", 600, 5)),
+        ("POST", "/device/token") => {
+            let body = serde_json::json!({"access_token": "new-key", "id": KEY_ID, "username": "reader@example.com"});
+            json_reply(200, &body.to_string())
+        }
+        _ => NetReply::Status(404),
+    });
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "old-key".into(), key_id: KEY_ID.into() };
+    let (t, store) = readest_setup(&server, Some(login));
+    let (theme, screen, mut page) = server_page(&store);
+    page.page.set_tested(Err(crate::sync::SyncError::Unauthorized));
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    draw(&mut page, &theme, screen);
+    let sign_in = page.control("sign_in");
+    tap(&mut page, &theme, screen, sign_in);
+    t.service.wait_idle();
+    let base = t.clock.lock().unwrap().unwrap();
+    *t.clock.lock().unwrap() = Some(base + Duration::from_secs(6));
+    t.service.tick_sign_in();
+    assert_eq!(t.service.sign_in_step(), SignInStep::SignedIn);
+    copy_config(&store, &t);
+    let mut redraw = false;
+    with_cx(&theme, screen, &mut redraw, |cx| page.on_background(cx));
+    assert!(redraw && !page.row_ids().contains(&"sign_in"), "the new key isn't refused");
+    assert_eq!(note(&page, "test").as_deref(), Some("Checks the sign-in without syncing."));
+}
+
+#[test]
+fn a_401_under_readest_says_readest_signed_this_device_out() {
+    let login = ReadestLogin { username: "reader@example.com".into(), key: "saved-key".into(), key_id: KEY_ID.into() };
+    let sync = Config { on: true, preset: Preset::Readest, readest: login, ..Config::default() };
+    let stopped = Status { stopped: Some(sync.login()), ..Status::default() };
+    let l10n = L10n::default();
+    let device = crate::platform::device_name();
+    let stopped_note = status_note(Some(&stopped), &sync, 0, l10n);
+    assert!(stopped_note.starts_with(&format!("Readest signed this {device} out")), "{stopped_note}");
+    assert_eq!(
+        format::sync_error_for(&crate::sync::SyncError::Unauthorized, Preset::Readest, l10n),
+        format!("Readest signed this {device} out")
+    );
+    assert_eq!(
+        format::sync_error_for(&crate::sync::SyncError::Unauthorized, Preset::BookOrbit, l10n),
+        "Wrong username or password",
+        "the old message stays for the other presets"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("data"));
+    store.update_settings(|s| s.progress_sync = sync).unwrap();
+    let (t, screen, mut page) = server_page(&store);
+    page.page.set_tested(Err(crate::sync::SyncError::Unauthorized));
+    let expected = format!("Readest signed this {device} out.");
+    assert_eq!(note(&page, "test").as_deref(), Some(expected.as_str()));
+    let _ = (t, screen);
 }

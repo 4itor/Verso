@@ -115,6 +115,12 @@ pub fn key(
     if p.effective_two_pages(layout.width as i32, layout.height as i32, px, layout.rtl) {
         text.push_str("|two-pages");
     }
+    if p.text_reaches_footer() {
+        text.push_str("|text-to-footer");
+    }
+    if !t.book_line_spacing {
+        text.push_str("|no-book-line-spacing");
+    }
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.bytes() {
         hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
@@ -805,6 +811,7 @@ mod tests {
                 .map(|(b, opened, progress, finished)| HomeEntry {
                     book: (*b).clone(),
                     status: Status {
+                        reading_info: None,
                         has_position: true,
                         progress: *progress,
                         last_opened: *opened,
@@ -1046,6 +1053,7 @@ mod tests {
             Typography { hyphenate: false, ..t.clone() },
             Typography { book_styles: false, ..t.clone() },
             Typography { book_margins: false, ..t.clone() },
+            Typography { book_line_spacing: false, ..t.clone() },
         ] {
             assert_ne!(k, key(&layout, &changed, &p, 300, 7, "en"), "{changed:?}");
         }
@@ -1054,6 +1062,8 @@ mod tests {
         assert_eq!(k, key(&Layout { hanging_punctuation: false, ..layout.clone() }, &t, &p, 300, 7, "en"));
         assert_ne!(k, key(&Layout { width: 1696, height: 1272, ..layout.clone() }, &t, &p, 300, 7, "en"));
         assert_ne!(k, key(&Layout { shaping: TextShaping::Full, ..layout.clone() }, &t, &p, 300, 7, "en"));
+        let to_footer = PageLayout { text_to_footer: true, ..p.clone() };
+        assert_ne!(k, key(&layout, &t, &to_footer, 300, 7, "en"));
         // Only the effective two-page decision enters the key: in
         // portrait, at a huge font or right-to-left it stays off and the
         // key is the one-page key (before the setting existed).

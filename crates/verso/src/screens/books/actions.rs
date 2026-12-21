@@ -693,7 +693,7 @@ impl Books {
         self.pending_deletes.push_back(self.delete_seq);
         self.library.delete_files(DeleteRequest { seq: self.delete_seq, operation });
     }
-    pub(super) fn count_delete_target(&mut self, request: ConfirmRequest) {
+    pub(super) fn count_delete_target(&mut self, request: ConfirmRequest, cx: &EventCx) {
         let text_files = self.store.settings().text_files();
         let operation = match request {
             ConfirmRequest::CountItem(Target::Folder(path)) => DeleteOperation::CountFolder { path, text_files },
@@ -702,7 +702,19 @@ impl Books {
             }
             _ => unreachable!("only a new folder or selection delete counts first"),
         };
+        self.count_held_until = Some(cx.now + COUNT_SETTLE);
         self.request_delete(operation);
+    }
+    /// Applies the worker's count and delete replies, unless a count's sheet
+    /// is still being refreshed: `on_tick` then takes them.
+    pub(super) fn take_deletes(&mut self, cx: &mut EventCx) {
+        if self.count_held_until.is_some_and(|at| cx.now < at) {
+            return;
+        }
+        self.count_held_until = None;
+        while let Some(result) = self.library.take_delete() {
+            self.apply_delete(result, cx);
+        }
     }
     /// Applies one ordered worker reply. A stale or duplicate reply changes nothing.
     pub(super) fn apply_delete(&mut self, result: DeleteResult, cx: &mut EventCx) {

@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -105,11 +107,42 @@ fn report_script(storage_root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 /// Settings → Help or the Top Drawer), so the UI thread never waits on it.
 pub struct Building(Receiver<Result<String>>);
 
+/// True while a report waits for the main loop to log what the platform has
+/// only counted so far (`Platform::before_report`), so the report has it.
+static LOG_ASKED: Mutex<bool> = Mutex::new(false);
+static LOGGED: Condvar = Condvar::new();
+/// How long a report waits for that; the main loop answers within a frame.
+const LOG_WAIT: Duration = Duration::from_secs(1);
+
+/// True from a report's start until `platform_logged`: the main loop
+/// should call `Platform::before_report`, then `platform_logged`.
+pub fn log_requested() -> bool {
+    LOG_ASKED.lock().is_ok_and(|asked| *asked)
+}
+
+/// The platform's lines are in the log: the waiting report can read it.
+pub fn platform_logged() {
+    if let Ok(mut asked) = LOG_ASKED.lock() {
+        *asked = false;
+        LOGGED.notify_all();
+    }
+}
+
+fn wait_for_platform_log() {
+    if let Ok(asked) = LOG_ASKED.lock() {
+        let _ = LOGGED.wait_timeout_while(asked, LOG_WAIT, |asked| *asked);
+    }
+}
+
 impl Building {
     /// Starts `create_report`; `waker` is woken when it ends.
     pub fn start(data: PathBuf, waker: Waker) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(mut asked) = LOG_ASKED.lock() {
+            *asked = true;
+        }
         let spawned = std::thread::Builder::new().name("verso-report".into()).spawn(move || {
+            wait_for_platform_log();
             let _ = tx.send(create_report(&data));
             waker.wake();
         });
@@ -215,7 +248,7 @@ mod tests {
                 "hostname": "my-private-kindle",
                 "translate_provider": "deepl",
                 "deepl_api_key": "12345678-1234-1234-1234-1234567890ab:fx",
-                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "other", "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "other": true}},
+                "progress_sync": {"on": true, "check": "manual", "send": "automatic", "check_on_open": true, "send_every": 15, "wifi": "battery_10", "preset": "readest", "readest": {"username": "readest-account@example.com", "key": "fedcba9876543210fedcba9876543210", "key_id": "abcdef01-2345-6789-abcd-ef0123456789"}, "address": "http://sync.example.lan:3000", "username": "shelf}owner", "key": "0123456789abcdef0123456789abcdef", "matching": "filename", "send_details": {"book_orbit": false, "koreader": false, "crosspoint": true, "readest": true, "other": true}},
                 "calibre": {"address": "calibre-host.lan:9090", "password": "calibre}secret", "folder": "/mnt/us/Secret Shelf/Calibre"},
                 "orientation": "portrait",
                 "sleep_show": "pictures"
@@ -375,10 +408,14 @@ mod tests {
                 "Authorization: DeepL-Auth-Key <redacted>",
             ),
             ("debug key 12345678-1234-1234-1234-1234567890ab:fx leaked", "debug key <redacted> leaked"),
-            // So does the progress sync login.
+            // So does the progress sync login, shared and Readest.
             (
                 "sync: shelf}owner at http://sync.example.lan:3000 key 0123456789abcdef0123456789abcdef",
                 "sync: <redacted> at <redacted> key <redacted>",
+            ),
+            (
+                "sync: readest-account@example.com key fedcba9876543210fedcba9876543210 id abcdef01-2345-6789-abcd-ef0123456789",
+                "sync: <redacted> key <redacted> id <redacted>",
             ),
             (
                 "calibre: connecting to calibre-host.lan:9090 with calibre}secret",
@@ -486,7 +523,7 @@ mod tests {
         let s1 = text.find("== 1. Verso version and settings ==").expect("section 1");
         let s2 = text.find("== 2. Update state ==").expect("section 2");
         let s3 = text.find("== 3. Crash reports ==").expect("section 3");
-        let s4 = text.find("== 4. Logs (up to 1000 lines, book names redacted) ==").expect("section 4");
+        let s4 = text.find("== 4. Logs (up to 10000 lines, book names redacted) ==").expect("section 4");
         let s5 = text.find("== 5. Hardware diagnostics ==").expect("section 5");
         assert!(sessions < s1 && s1 < s2 && s2 < s3 && s3 < s4 && s4 < s5, "sections out of order");
 
@@ -521,11 +558,18 @@ mod tests {
         assert!(text.contains("deepl_api_key: <redacted>"));
         assert!(
             text.contains(
-                r#"progress_sync: {"on": true, "check": "manual", "send": "automatic", "send_every": 15, "wifi": "battery_10", "preset": "other", "matching": "filename", "send_details": true} (address, username and key redacted)"#
+                r#"progress_sync: {"on": true, "check": "manual", "send": "automatic", "send_every": 15, "wifi": "battery_10", "preset": "readest", "matching": "filename", "send_details": true} (address, username and key redacted)"#
             ),
             "{text}"
         );
-        for login in ["sync.example.lan", "shelf}owner", "0123456789abcdef"] {
+        for login in [
+            "sync.example.lan",
+            "shelf}owner",
+            "0123456789abcdef",
+            "readest-account@example.com",
+            "fedcba9876543210",
+            "abcdef01-2345-6789-abcd-ef0123456789",
+        ] {
             assert!(!text.contains(login), "progress sync login leaked into report:\n{text}");
         }
         assert!(text.contains("calibre: {address set, password set, folder set}"), "{text}");
@@ -620,7 +664,13 @@ mod tests {
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
-        fs::write(data.join("settings.json"), r#"{"library_folders":["/mnt/us/documents"]}"#).unwrap();
+        // Readest's fallback account name is no secret: the log names the
+        // preset with it.
+        fs::write(
+            data.join("settings.json"),
+            r#"{"library_folders":["/mnt/us/documents"],"progress_sync":{"readest":{"username":"Readest","key":"0f0f0f0f","key_id":"1e1e1e1e"}}}"#,
+        )
+        .unwrap();
         fs::write(
             data.join("catalogs.json"),
             r#"{"version":1,"catalogs":[{"id":"tiny","name":"Tiny","url":"http://t/opds","username":"us","password":"a","preset":""}]}"#,
@@ -643,6 +693,7 @@ mod tests {
             // A JSON fragment: structured values blank whole.
             r#"{"username":"us","password":"a"}"#,
             "auth us for /mnt/us/documents/Plain.epub pw a",
+            "Readest 0f0f0f0f 1e1e1e1e",
         ]
         .join("\n");
         fs::write(app.join("verso.log"), format!("{log}\n")).unwrap();
@@ -673,6 +724,10 @@ mod tests {
             "structural values blank whole:\n{text}"
         );
         assert!(text.contains("pw <redacted> end"), "{text}");
+        assert!(
+            text.contains("Re<redacted>dest <redacted> <redacted>"),
+            "only the password \"a\" blanks in it:\n{text}"
+        );
         assert!(!text.contains("user us pw a"), "prose credentials scrubbed:\n{text}");
         // A bare folder keeps its shape ("/mnt/.../documents"), only its
         // "us" blanked in place.

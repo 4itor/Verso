@@ -367,11 +367,13 @@ pub enum Event {
     Usb(bool),
     /// Asynchronous startup frontlight reading from hardware.
     Frontlight(StartupLight),
-    /// Auto brightness: a room-light reading in lux (`Platform::set_auto_brightness`).
-    Ambient(u32),
-    /// While auto brightness runs, once a minute: the level the light is
-    /// at by powerd's reading, to spot another controller moving it.
+    /// While auto brightness runs, every few seconds: the level it picked
+    /// (`Platform::set_auto_brightness`).
+    AutoLight(ambient::Sample),
+    /// Auto brightness just went off: the level it left the light at.
     LightLevel(u8),
+    /// The Kindle didn't turn its auto brightness on.
+    AutoBrightnessRefused,
     /// A page-turn button or remote was pressed, or the frame double-tapped
     /// (PgUp/PgDn and T in the simulator), already turned to the way the
     /// device is held.
@@ -585,6 +587,9 @@ pub trait Platform {
     fn request_sleep(&mut self) {
         log::info!("sleep isn't simulated here");
     }
+    /// A problem report is about to read the log: write what is only
+    /// counted so far (the touch trace after a wake).
+    fn before_report(&mut self) {}
     /// Simulator shortcuts run only after the focused screen declines entry.
     fn unhandled_text_input(&mut self, _input: &TextInput, _repeat: bool) {}
     fn frontlight(&mut self) -> Option<Frontlight> {
@@ -599,9 +604,17 @@ pub trait Platform {
     fn set_frontlight(&mut self, _value: Frontlight) -> Result<()> {
         Ok(())
     }
-    /// Follows the ambient light sensor while on and awake, sending
-    /// `Event::Ambient` readings. Only with a sensor (probed at startup).
+    /// Has the Kindle set the brightness from its ambient light sensor, and
+    /// sends the level as `Event::AutoLight` while on and awake. Meanwhile
+    /// `set_frontlight` changes only the warmth. Only with a sensor (probed
+    /// at startup).
     fn set_auto_brightness(&mut self, _on: bool) {}
+    /// A brightness the user chose while auto brightness is on, for the
+    /// Kindle to work from.
+    fn set_auto_level(&mut self, _level: u8) {}
+    /// Whether the slider that shows auto brightness's level is on screen:
+    /// the samples come more often then. Told every turn of the main loop.
+    fn set_auto_light_shown(&mut self, _shown: bool) {}
     /// Logs the light for problem reports, `known` being the level the app
     /// last knew: once going to sleep, and a few times just after a wake.
     fn log_sleep_light(&mut self, _known: Option<Frontlight>) {}

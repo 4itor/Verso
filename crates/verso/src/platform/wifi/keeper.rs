@@ -27,7 +27,8 @@
 //! and a hold taken meanwhile turns Wi-Fi on at once. Bluetooth reads as off
 //! while it comes back, so an off during a restore owes another restore,
 //! sent after that off. While something wants the network and it isn't
-//! connected yet, the link is read every `LINK_POLL`.
+//! connected yet, the link is read every `LINK_POLL`, and every `WAIT_POLL`
+//! while a thread waits for it (`Hold::wait_connected`).
 
 use crate::lock::MutexExt;
 use std::collections::BTreeMap;
@@ -44,8 +45,13 @@ use crate::platform::{NetError, Waker};
 /// How long Wi-Fi stays on after the last hold is dropped, so a second
 /// lookup doesn't wait for a reconnect.
 pub const GRACE: Duration = Duration::from_secs(90);
-/// How often the link is read while something waits for a connection.
-const LINK_POLL: Duration = Duration::from_millis(500);
+/// How often the link is read while Wi-Fi is held but not connected. With no
+/// network in range that can last until the sleep (the manual switch, the SSH
+/// server), so it stays slow for the battery.
+pub(super) const LINK_POLL: Duration = Duration::from_millis(500);
+/// How often it's read while a thread waits for the connection, so a lookup
+/// notices the address soon after it comes. Those waits all time out.
+pub(super) const WAIT_POLL: Duration = Duration::from_millis(100);
 /// How often Wi-Fi is read again after a reading failed, while a switch
 /// waits on knowing it.
 const READ_RETRY: Duration = Duration::from_secs(5);
@@ -180,7 +186,7 @@ pub(super) struct Core {
     /// The restore running hasn't asked for Bluetooth yet.
     restore_unasked: bool,
     /// Threads in `Hold::wait_*`: the link is read for them.
-    waiters: usize,
+    pub(super) waiters: usize,
     /// Automatic mode: Wi-Fi joined a network for a hold, since `take_joined`.
     joined: bool,
     /// Failures of switches the reader asked for, to show as toasts.
@@ -424,7 +430,7 @@ impl Core {
         }
     }
 
-    /// Someone waits for a connection that hasn't come yet.
+    /// Something wants a connection that hasn't come yet.
     fn polling(&self) -> bool {
         self.wifi == Some(true)
             && self.link != Some(Link::Connected)
@@ -440,7 +446,11 @@ impl Core {
 
     /// How often Wi-Fi is read by itself now, if at all.
     fn read_every(&self) -> Option<Duration> {
-        if self.polling() { Some(LINK_POLL) } else { self.unknown().then_some(READ_RETRY) }
+        if self.polling() {
+            Some(if self.waiters > 0 { WAIT_POLL } else { LINK_POLL })
+        } else {
+            self.unknown().then_some(READ_RETRY)
+        }
     }
 
     pub(super) fn poll_due(&self, now: Instant) -> bool {

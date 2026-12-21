@@ -2,7 +2,8 @@
 //! username and password over Wi-Fi, so readers can paste them from a phone
 //! or computer instead of typing them on e-ink. As on the Kindle, only the
 //! password's MD5 is saved (kosync's key), and responses never carry it:
-//! only whether one is saved. Turning sync on and the server stay on the Kindle.
+//! only whether one is saved. Turning sync on, the server and Readest's
+//! account (signed in on the Kindle) stay on the Kindle.
 
 use std::sync::Arc;
 
@@ -115,6 +116,7 @@ impl ProgressSync {
             "address": sync.address,
             "username": sync.username,
             "has_password": !sync.key.is_empty(),
+            "readest_signed_in": sync.readest_signed_in(),
             "restart": self.store.live_data_edited(),
         })
     }
@@ -141,7 +143,7 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(
             body,
-            json!({"on": false, "preset": "book_orbit", "address": "", "username": "", "has_password": false, "restart": false})
+            json!({"on": false, "preset": "book_orbit", "address": "", "username": "", "has_password": false, "readest_signed_in": false, "restart": false})
         );
 
         // An address needs its scheme and holds no spaces; nothing is saved.
@@ -160,7 +162,7 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(
             body,
-            json!({"on": false, "preset": "book_orbit", "address": "http://sync.example.lan:3000", "username": "reader", "has_password": true, "restart": false})
+            json!({"on": false, "preset": "book_orbit", "address": "http://sync.example.lan:3000", "username": "reader", "has_password": true, "readest_signed_in": false, "restart": false})
         );
         let sync = env.store.settings().progress_sync;
         assert_eq!(sync.key, "2ab96390c7dbe3439de74d0c9b0b1767", "only the password's MD5 is saved");
@@ -191,5 +193,38 @@ mod tests {
         // Live-data edits lock writes with 409.
         env.store.note_live_data_edit();
         assert_eq!(env.put("/api/sync", json!({"username": "other"})).0, 409);
+    }
+
+    #[test]
+    fn readest_login_is_reported_and_left_alone_by_puts() {
+        use crate::sync::{Preset, ReadestLogin};
+        let env = Env::new();
+        let login = ReadestLogin {
+            username: "reader@example.com".into(),
+            key: "5f4dcc3b5aa765d61d8327deb882cf99".into(),
+            key_id: "12345678-1234-5678-9abc-def012345678".into(),
+        };
+        env.store
+            .update_settings(|s| {
+                s.progress_sync.preset = Preset::Readest;
+                s.progress_sync.readest = login.clone();
+            })
+            .unwrap();
+        let (code, body) = env.get("/api/sync");
+        assert_eq!(code, 200);
+        assert_eq!(body["preset"], "readest");
+        assert_eq!(body["readest_signed_in"], true);
+        assert!(!body.to_string().contains(&login.username), "the account is not echoed");
+        assert!(!body.to_string().contains(&login.key_id), "the key id is not echoed");
+
+        let (code, body) = env
+            .put("/api/sync", json!({"address": "https://other.example", "username": "other", "password": "hunter2"}));
+        assert_eq!(code, 200, "{body}");
+        let sync = env.store.settings().progress_sync;
+        assert_eq!(sync.readest, login, "the Readest login is left alone");
+        assert_eq!(sync.address, "https://other.example");
+        assert_eq!(sync.username, "other");
+        assert_eq!(sync.key, crate::sync::password_key("hunter2"));
+        assert_eq!(body["readest_signed_in"], true);
     }
 }

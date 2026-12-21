@@ -1,9 +1,9 @@
 //! The KOReader sync protocol (kosync), which BookOrbit serves under
-//! `/api/v1/koreader`. A book is named as KOReader's *Document matching
-//! method* says ([`Matching`]): by the partial MD5 of its file, so only
-//! byte-identical copies match across devices, or by the MD5 of its file
-//! name. Requests carry
-//! the username and the password's MD5 in `x-auth-user` and `x-auth-key`.
+//! `/api/v1/koreader` and Readest at its CrossPoint Server. A book is named
+//! as KOReader's *Document matching method* says ([`Matching`]): by the
+//! partial MD5 of its file, so only byte-identical copies match across
+//! devices, or by the MD5 of its file name. Requests carry the username and
+//! the password's (or Readest key's) MD5 in `x-auth-user` and `x-auth-key`.
 //! A record's `progress` is an XPointer, or for paged formats KOReader's
 //! 1-based page number as text, which maps to Verso's 0-based `pdf:<page>`.
 //! A push may carry the book's `metadata` ([`Details`]). Only an `http://`
@@ -25,6 +25,8 @@ pub const BOOKORBIT_PATH: &str = "/api/v1/koreader";
 pub const KOREADER_SERVER: &str = "https://sync.koreader.rocks";
 /// CrossPoint Sync's hosted server, kosync at its root.
 pub const CROSSPOINT_SERVER: &str = "https://sync.crosspointreader.com";
+/// Readest's CrossPoint Server, kosync under this root.
+pub const READEST_SERVER: &str = "https://web.readest.com/api/crosspoint";
 /// The `device` our records carry.
 const DEVICE: &str = "Verso";
 /// What KOReader's client asks for.
@@ -41,6 +43,7 @@ pub fn base(config: &Config) -> String {
         Preset::BookOrbit => format!("{address}{BOOKORBIT_PATH}"),
         Preset::Koreader => KOREADER_SERVER.to_owned(),
         Preset::CrossPoint => CROSSPOINT_SERVER.to_owned(),
+        Preset::Readest => READEST_SERVER.to_owned(),
         Preset::Other => address.to_owned(),
     }
 }
@@ -71,13 +74,14 @@ impl Kosync {
     pub fn bounded(config: &Config, device_id: &str, total: Duration) -> Self {
         let base = base(config);
         let client = Client::new(CONNECT.min(total), total, !is_plain_http(&base));
+        let login = config.login();
         Self {
             base,
             client,
-            username: config.username.clone(),
-            key: config.key.clone(),
+            username: login.username,
+            key: login.key,
             device_id: device_id.to_owned(),
-            matching: config.matching,
+            matching: login.matching,
         }
     }
 

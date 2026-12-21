@@ -36,8 +36,8 @@ pub struct Headless {
     wake_tx: std::sync::mpsc::Sender<()>,
     wake_rx: std::sync::mpsc::Receiver<()>,
     light: Option<Frontlight>,
-    /// The simulated ambient reader (sim_device.rs): while auto brightness
-    /// is on and awake, the room lux every 5 s.
+    /// The simulated auto brightness (sim_device.rs): while on and awake, a
+    /// level for the room every 5 s.
     ambient: super::sim_device::AmbientReader,
     device: SimDevice,
     busy: bool,
@@ -182,6 +182,9 @@ impl Platform for Headless {
     fn set_auto_brightness(&mut self, on: bool) {
         self.ambient.set_on(on);
     }
+    fn set_auto_level(&mut self, level: u8) {
+        self.light = self.light.map(|light| Frontlight { brightness: level, ..light });
+    }
     fn prepare_sleep(&mut self) -> Result<()> {
         self.ambient.set_asleep(true);
         Ok(())
@@ -216,11 +219,11 @@ impl Platform for Headless {
     }
 
     fn next_event(&mut self, timeout: Option<Duration>) -> Result<Option<Event>> {
-        // Deterministic for captures: one fixed reading per run (the room's
+        // Deterministic for captures: one fixed sample per run (the room's
         // dark sample), sent once auto brightness is on and awake, never a
         // timer. The window simulator keeps the 5 s cadence and the L key.
-        if self.ambient.take_fixed() {
-            return Ok(Some(Event::Ambient(super::sim_device::ROOM_LUX[0].0)));
+        if let Some(sample) = self.ambient.take_fixed(&mut self.light) {
+            return Ok(Some(Event::AutoLight(sample)));
         }
         if self.wake_rx.try_recv().is_ok() {
             return Ok(Some(Event::Background));

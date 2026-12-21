@@ -300,13 +300,30 @@ impl Decoder {
     }
 }
 
-/// How long after a wake `WakeTrace` counts.
-pub const WAKE_TRACE: Duration = Duration::from_secs(120);
+/// A gap between two reads of raw events longer than this is a pause.
+const WAKE_PAUSE: Duration = Duration::from_secs(3);
+/// The trace keeps this many of the longest pauses.
+const WAKE_PAUSES: usize = 3;
+/// Contacts this soon after a pause are counted with it.
+const AFTER_PAUSE: Duration = Duration::from_secs(2);
 
-/// What the panel sent after a wake and which touches came out of it, logged
-/// as one line when the trace ends. It tells a panel that sends nothing from
-/// contacts the decoder drops: a PW6 on 0.5.1 saw no touch for up to 70 s
-/// after a long hibernation, until it slept and woke again.
+/// What the panel sent from a wake to the next sleep and which touches came
+/// out of it, logged as one line when the trace ends (and so far, for a
+/// problem report). A PW6 with an `fts_ts` panel saw no touch for up to 70 s
+/// after a wake, or a shorter stall that passed by itself.
+///
+/// The line tells the layers apart:
+/// - **Contacts in, downs out:** the decoder dropped contacts.
+/// - **The longest pauses** between raw events (from the wake on), each with
+///   the touch interrupts during it and the contacts in the 2 s after it. A
+///   reading pause has no interrupts. Interrupts with no events mean the
+///   driver swallowed them; a stall with neither, then taps right after it,
+///   means the panel sensed nothing. The count includes the interrupt of the
+///   batch that ended the pause.
+/// - **The closest two contacts** by the kernel's timestamps: under about
+///   50 ms, closer than a finger can tap, means the driver held taps and let
+///   them go at once. (The kernel stamps an event when the driver reports it,
+///   so a late read by Verso shows as the UI-busy warning instead.)
 pub struct WakeTrace {
     since: Instant,
     /// The kernel's contact state at the wake (`TouchInput::resync`).
@@ -320,23 +337,124 @@ pub struct WakeTrace {
     ups: u32,
     /// When the first Down came out, and how many contacts had come in by then.
     first_down: Option<(Duration, u32)>,
+    /// The touch interrupt count at the wake, last read, and at the last
+    /// lift (or the wake); `None` when it can't be read.
+    irqs_at_wake: Option<u64>,
+    irqs_now: Option<u64>,
+    irqs_at_rest: Option<u64>,
+    /// When raw events were last read, after `since` (the wake at first).
+    last_read: Duration,
+    /// The latest pause, still counting the contacts after it.
+    pause: Option<Pause>,
+    /// The longest earlier pauses, longest first, and how many there were.
+    longest: Vec<Pause>,
+    pauses: u32,
+    /// A lift came in this batch: the interrupt count is read after it.
+    lifted: bool,
+    /// The kernel's timestamp of the last contact, and the least time between two.
+    last_contact: Option<Duration>,
+    closest_contacts: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pause {
+    /// When it began, after the wake, and how long it was.
+    at: Duration,
+    long: Duration,
+    irqs: Option<u64>,
+    /// Contacts in the `AFTER_PAUSE` after it.
+    after: u32,
 }
 
 impl WakeTrace {
-    pub fn new(since: Instant, kernel: String) -> Self {
-        Self { since, kernel, events: 0, contacts: 0, lifts: 0, first_event: None, downs: 0, ups: 0, first_down: None }
+    pub fn new(since: Instant, kernel: String, irqs: Option<u64>) -> Self {
+        Self {
+            since,
+            kernel,
+            events: 0,
+            contacts: 0,
+            lifts: 0,
+            first_event: None,
+            downs: 0,
+            ups: 0,
+            first_down: None,
+            irqs_at_wake: irqs,
+            irqs_now: irqs,
+            irqs_at_rest: irqs,
+            last_read: Duration::ZERO,
+            pause: None,
+            longest: Vec::new(),
+            pauses: 0,
+            lifted: false,
+            last_contact: None,
+            closest_contacts: None,
+        }
     }
 
-    /// A raw event from the panel.
-    pub fn note(&mut self, kind: u16, code: u16, value: i32, now: Instant) {
+    /// Whether a batch read at `now` ends a pause: then the caller reads the
+    /// interrupt count for `batch`.
+    pub fn pausing(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.since).saturating_sub(self.last_read) > WAKE_PAUSE
+    }
+
+    /// A batch of raw events read at `now`; `irqs`, read when it ends a pause.
+    pub fn batch(&mut self, now: Instant, irqs: Option<u64>) {
+        let at = now.saturating_duration_since(self.since);
+        let last = std::mem::replace(&mut self.last_read, at);
+        self.lifted = false;
+        if at.saturating_sub(last) <= WAKE_PAUSE {
+            return;
+        }
+        self.irqs_now = irqs.or(self.irqs_now);
+        let during = irqs.zip(self.irqs_at_rest).map(|(now, rest)| now.saturating_sub(rest));
+        let pause = Pause { at: last, long: at - last, irqs: during, after: 0 };
+        if let Some(done) = self.pause.replace(pause) {
+            self.keep(done);
+        }
+        self.pauses += 1;
+    }
+
+    fn keep(&mut self, pause: Pause) {
+        self.longest.push(pause);
+        self.longest.sort_by_key(|p| std::cmp::Reverse(p.long));
+        self.longest.truncate(WAKE_PAUSES);
+    }
+
+    /// A raw event from the panel in the current batch; `stamp` is the
+    /// kernel's timestamp of it.
+    pub fn note(&mut self, kind: u16, code: u16, value: i32, stamp: Duration) {
         self.events += 1;
-        self.first_event.get_or_insert(now.saturating_duration_since(self.since));
+        self.first_event.get_or_insert(self.last_read);
         if (kind, code) == (EV_ABS, ABS_MT_TRACKING_ID) {
             if value >= 0 {
                 self.contacts += 1;
+                if let Some(pause) = &mut self.pause
+                    && self.last_read <= pause.at + pause.long + AFTER_PAUSE
+                {
+                    pause.after += 1;
+                }
+                if let Some(last) = self.last_contact.replace(stamp) {
+                    let apart = stamp.saturating_sub(last);
+                    self.closest_contacts = Some(self.closest_contacts.map_or(apart, |c| c.min(apart)));
+                }
             } else {
                 self.lifts += 1;
+                self.lifted = true;
             }
+        }
+    }
+
+    /// Whether the batch had a lift: then the caller reads the interrupt
+    /// count for `at_rest`.
+    pub fn lifted(&self) -> bool {
+        self.lifted
+    }
+
+    /// The interrupt count after a lift, when the panel should go quiet.
+    pub fn at_rest(&mut self, irqs: Option<u64>) {
+        if irqs.is_some() {
+            self.irqs_at_rest = irqs;
+            self.irqs_now = irqs;
         }
     }
 
@@ -354,21 +472,51 @@ impl WakeTrace {
         }
     }
 
-    pub fn due(&self, now: Instant) -> bool {
-        now >= self.since + WAKE_TRACE
-    }
-
-    /// The log line: `why` the trace ended, and the decoder's state then.
-    pub fn summary(&self, why: &str, decoder: &Decoder, now: Instant) -> String {
+    /// The log line: `why` it was written, the decoder's state then, and
+    /// the interrupt count `irqs` read for it.
+    pub fn summary(&self, why: &str, decoder: &Decoder, now: Instant, irqs: Option<u64>) -> String {
         let secs = |d: Duration| format!("+{:.1} s", d.as_secs_f32());
         let first_event = self.first_event.map_or_else(String::new, |d| format!(" from {}", secs(d)));
         let first_down = match self.first_down {
             Some((at, contacts)) => format!("first at {} after {contacts} contact(s)", secs(at)),
             None => "none".into(),
         };
+        let count = |n: Option<u64>| n.map_or_else(|| "?".into(), |n| n.to_string());
+        let interrupts =
+            count(irqs.or(self.irqs_now).zip(self.irqs_at_wake).map(|(now, wake)| now.saturating_sub(wake)));
+        // A trailing pause, still going when the line is written.
+        let since = now.saturating_duration_since(self.since);
+        let open = (since.saturating_sub(self.last_read) > WAKE_PAUSE).then(|| Pause {
+            at: self.last_read,
+            long: since - self.last_read,
+            irqs: irqs.zip(self.irqs_at_rest).map(|(now, rest)| now.saturating_sub(rest)),
+            after: 0,
+        });
+        let mut longest = self.longest.clone();
+        longest.extend(self.pause.iter().chain(open.iter()).copied());
+        longest.sort_by_key(|p| std::cmp::Reverse(p.long));
+        longest.truncate(WAKE_PAUSES);
+        let mut pauses: Vec<_> = longest
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} for {:.1} s ({} interrupts, {} contacts after)",
+                    secs(p.at),
+                    p.long.as_secs_f32(),
+                    count(p.irqs),
+                    p.after
+                )
+            })
+            .collect();
+        let total = self.pauses as usize + open.iter().count();
+        if total > pauses.len() {
+            pauses.push(format!("{} shorter", total - pauses.len()));
+        }
+        let pauses = if pauses.is_empty() { "none".into() } else { pauses.join(", ") };
+        let closest = self.closest_contacts.map_or_else(|| "-".into(), |d| format!("{} ms", d.as_millis()));
         format!(
-            "touch after wake ({why}, {:.1} s): {} events{first_event}, {} contacts, {} lifts; out {} downs ({first_down}), {} ups; kernel at wake: {}; decoder now: {}",
-            now.saturating_duration_since(self.since).as_secs_f32(),
+            "touch after wake ({why}, {:.1} s): {} events{first_event}, {} contacts, {} lifts; out {} downs ({first_down}), {} ups; {interrupts} interrupts; longest pauses: {pauses}; closest contacts {closest} apart; kernel at wake: {}; decoder now: {}",
+            since.as_secs_f32(),
             self.events,
             self.contacts,
             self.lifts,
@@ -378,6 +526,19 @@ impl WakeTrace {
             decoder.contacts(),
         )
     }
+}
+
+/// The `/proc/interrupts` line whose name (its last field) has one of
+/// `names` in it (`fts_ts`, or the driver's name).
+pub fn interrupt_line<'a>(table: &'a str, names: &[&str]) -> Option<&'a str> {
+    let named = |last: &str| names.iter().any(|name| !name.is_empty() && last.contains(name));
+    table.lines().skip(1).find(|line| line.split_whitespace().last().is_some_and(named))
+}
+
+/// An interrupt's count over every CPU, from its `/proc/interrupts` line.
+pub fn interrupt_count(line: &str) -> Option<u64> {
+    let (_, counts) = line.split_once(':')?;
+    counts.split_whitespace().map_while(|n| n.parse::<u64>().ok()).reduce(|a, b| a + b)
 }
 
 fn slot_index(value: i32) -> usize {
@@ -445,21 +606,40 @@ mod tests {
     }
 
     #[test]
+    fn the_touch_interrupt_is_found_by_name_and_counted_over_every_cpu() {
+        let table = "           CPU0       CPU1\n 29:     120005          0  mt-eint 105 Level     bd71828\n263:       4211         17  mt-eint 2 Edge      fts_ts\nIPI0:          0          0  CPU wakeup interrupts\n";
+        let line = interrupt_line(table, &["fts_ts", "fts"]).unwrap();
+        assert!(line.starts_with("263:"));
+        assert_eq!(interrupt_count(line), Some(4228));
+        assert_eq!(interrupt_line(table, &["pt_mt"]), None);
+    }
+
+    #[test]
     fn the_wake_trace_counts_contacts_in_and_touches_out() {
         let mut d = decoder(Protocol::MtB);
         let since = Instant::now();
-        let mut trace = WakeTrace::new(since, "slot 0, BTN_TOUCH up, ids none".into());
-        let tap = [(EV_ABS, ID, 7), (EV_ABS, X, 10), (EV_ABS, Y, 20), SYN, (EV_ABS, ID, -1), SYN];
+        let mut trace = WakeTrace::new(since, "slot 0, BTN_TOUCH up, ids none".into(), Some(100));
+        let tap = |id| [(EV_ABS, ID, id), (EV_ABS, X, 10), (EV_ABS, Y, 20), SYN, (EV_ABS, ID, -1), SYN];
         let mut out = VecDeque::new();
-        for (kind, code, value) in tap {
-            trace.note(kind, code, value, since);
-            let before = out.len();
-            d.handle(kind, code, value, since, &mut out);
-            out.range(before..).for_each(|e| trace.out(e));
+        // (read, kernel stamp, interrupts then) in ms: a tap at once; a 5 s
+        // reading pause; then 11 s in which the panel interrupted 14 times
+        // but sent nothing, and three taps the driver let go 2 ms apart.
+        let taps = [(0, 0, 101, 7), (5_000, 5_000, 102, 8), (16_000, 16_000, 117, 9), (16_000, 16_002, 117, 10)];
+        for (read, stamp, irqs, id) in taps {
+            let now = since + Duration::from_millis(read);
+            trace.batch(now, trace.pausing(now).then_some(irqs));
+            for (kind, code, value) in tap(id) {
+                trace.note(kind, code, value, Duration::from_millis(1_000_000 + stamp));
+                let before = out.len();
+                d.handle(kind, code, value, now, &mut out);
+                out.range(before..).for_each(|e| trace.out(e));
+            }
+            assert!(trace.lifted());
+            trace.at_rest(Some(irqs));
         }
         assert_eq!(
-            trace.summary("sleep", &d, since + Duration::from_secs(3)),
-            "touch after wake (sleep, 3.0 s): 6 events from +0.0 s, 1 contacts, 1 lifts; out 1 downs (first at +0.0 s after 1 contact(s)), 1 ups; kernel at wake: slot 0, BTN_TOUCH up, ids none; decoder now: no contacts"
+            trace.summary("sleep", &d, since + Duration::from_secs(20), Some(118)),
+            "touch after wake (sleep, 20.0 s): 24 events from +0.0 s, 4 contacts, 4 lifts; out 4 downs (first at +0.0 s after 1 contact(s)), 4 ups; 18 interrupts; longest pauses: +5.0 s for 11.0 s (15 interrupts, 2 contacts after), +0.0 s for 5.0 s (1 interrupts, 1 contacts after), +16.0 s for 4.0 s (1 interrupts, 0 contacts after); closest contacts 2 ms apart; kernel at wake: slot 0, BTN_TOUCH up, ids none; decoder now: no contacts"
         );
     }
 

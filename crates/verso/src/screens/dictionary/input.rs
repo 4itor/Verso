@@ -38,6 +38,7 @@ impl Lookup {
             return false;
         }
         self.place(t);
+        self.size_anchor = None;
         let moved = if let Some((_, chooser)) = &mut self.chooser {
             chooser.on_key(key)
         } else if let Some(picker) = &mut self.picker {
@@ -98,11 +99,27 @@ impl Lookup {
                 Picked::Close => None,
             };
         }
+        // So does the size row, which stays open for more steps.
+        if let Some(row) = &mut self.size_row {
+            if row.outside(g) {
+                if g.ends_touch() {
+                    self.size_row = None;
+                    self.size_anchor = None;
+                }
+                return None;
+            }
+            let size = row.on_gesture(g)?;
+            return self.resize_text(size);
+        }
         if self.sheet.on_gesture(g) || self.close.on_gesture(g) {
             return Some(LookupEvent::Close);
         }
         if self.back.on_gesture(g) {
             self.go_back();
+            return None;
+        }
+        if self.text_button.on_gesture(g) {
+            self.size_row = Some(SizeRow::new(self.text_size, t, self.l10n));
             return None;
         }
         if self.expand.on_gesture(g) {
@@ -249,6 +266,18 @@ impl Lookup {
             }
         }
         None
+    }
+    fn resize_text(&mut self, size: TextSize) -> Option<LookupEvent> {
+        self.set_text_size(size).then_some(LookupEvent::TextSize(size.fixed))
+    }
+    /// When `on_tick` wants to be called, while − or + is held.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.size_row.as_ref()?.deadline()
+    }
+    pub fn on_tick(&mut self, cx: &mut EventCx) -> Option<LookupEvent> {
+        let size = self.size_row.as_mut()?.on_tick(cx.now)?;
+        cx.redraw();
+        self.resize_text(size)
     }
     /// Touches on the definition: a tap, or a long press released in
     /// place, looks up the word under the finger, which shows inverted while

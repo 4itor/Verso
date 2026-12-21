@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn jumps_offer_one_tap_back_until_the_next_page_turn() {
+fn jumps_offer_one_tap_back_until_closed_or_the_next_page_turn() {
     use crate::document::TocEntry;
     use crate::geom::Point;
     use crate::gfx::{Canvas, IconRenderer, TextRenderer};
@@ -89,6 +89,15 @@ fn jumps_offer_one_tap_back_until_the_next_page_turn() {
     tap(&mut r, Point::new(590, 400));
     assert_eq!(r.shown.as_ref().unwrap().number, 10);
     assert!(r.back.is_none());
+    assert!(draw(&mut r).is_empty());
+
+    // So does its ×, staying on the page.
+    test_cx(&theme, |cx| r.jump_away(None, Position("page-9".into()), cx));
+    arrive(&mut r, 9);
+    let pill = draw(&mut r);
+    tap(&mut r, Point::new(pill.right() - theme.target / 2, pill.center().y));
+    assert!(r.back.is_none() && commands.try_iter().next().is_none(), "no jump and no page turn");
+    assert_eq!((r.shown.as_ref().unwrap().number, r.target), (9, 9));
     assert!(draw(&mut r).is_empty());
 
     // Search hits keep their own Return on the search bar.
