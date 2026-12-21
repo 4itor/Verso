@@ -120,6 +120,9 @@ pub struct Settings {
     /// The smallest `.txt` listed, in KB; 0 lists every size, at most
     /// `TextFiles::MAX_MIN_KB`.
     pub text_files_min_kb: u32,
+    /// List the device store's DRM-free books (Kobo's `.kobo/kepub`) where
+    /// there is a store. Settings → Library.
+    pub show_store_books: bool,
     /// Show the Reading stats card on Home. Settings → Library → Home.
     pub home_reading_stats: bool,
     /// Untested Kindle models whose notice was dismissed
@@ -325,6 +328,7 @@ impl Default for Settings {
             home_card: crate::home_card::HomeCard::default(),
             text_files: true,
             text_files_min_kb: TextFiles::DEFAULT_MIN_KB,
+            show_store_books: true,
             home_reading_stats: true,
             untested_seen: Vec::new(),
             koreader_progress: true,
@@ -398,6 +402,12 @@ impl Settings {
     /// Which `.txt` files the library lists.
     pub fn text_files(&self) -> TextFiles {
         TextFiles { show: self.text_files, min_kb: self.text_files_min_kb }
+    }
+    /// What Home's Library counts for `roots` depend on besides the index:
+    /// store books count only where the device has a store.
+    pub fn library_scope(&self, roots: &[std::path::PathBuf]) -> crate::library::home::LibraryScope {
+        let store_books = self.show_store_books && crate::platform::storage::store_books().is_some();
+        crate::library::home::LibraryScope::new(roots, self.text_files(), store_books)
     }
     /// The dark-mode waveform settings the platform needs.
     pub fn dark_refresh(&self) -> DarkRefresh {

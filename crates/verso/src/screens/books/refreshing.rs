@@ -68,8 +68,11 @@ impl Books {
         } else {
             Vec::new()
         };
-        self.shared_names =
-            if self.navigation.folder.is_none() { collections::shared_names(&self.folders) } else { HashSet::new() };
+        self.shared_names = if self.navigation.folder.is_none() {
+            self.collections.shared_names(&self.folders)
+        } else {
+            HashSet::new()
+        };
         if in_groups && self.navigation.browse == Browse::Status {
             // A state change can empty the open group.
             let place = self.navigation.group_place();

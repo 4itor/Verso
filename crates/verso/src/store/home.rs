@@ -67,19 +67,17 @@ impl Store {
         &self,
         index: &LibraryIndex,
         counts: (usize, usize, usize),
-        roots: &[std::path::PathBuf],
-        text_files: crate::library::format::TextFiles,
+        scope: &LibraryScope,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Summary, bool)> {
-        self.rebuild_home_summary_with_ids(index, counts, roots, text_files, None, cancelled)
+        self.rebuild_home_summary_with_ids(index, counts, scope, None, cancelled)
     }
 
     fn rebuild_home_summary_with_ids(
         &self,
         index: &LibraryIndex,
         counts: (usize, usize, usize),
-        roots: &[std::path::PathBuf],
-        text_files: crate::library::format::TextFiles,
+        scope: &LibraryScope,
         saved: Option<BookStateIds>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Summary, bool)> {
@@ -115,7 +113,7 @@ impl Store {
             }
             summary.complete = true;
             summary.set_library_counts(counts);
-            summary.library_scope = Some(LibraryScope::new(roots, text_files));
+            summary.library_scope = Some(scope.clone());
             let mut guard = SUMMARY_WRITE.lock().unwrap();
             if *guard != revision {
                 continue;
@@ -154,13 +152,11 @@ impl Store {
         index: &LibraryIndex,
         touched: &[String],
         counts: (usize, usize, usize),
-        roots: &[std::path::PathBuf],
-        text_files: crate::library::format::TextFiles,
+        scope: &LibraryScope,
     ) -> Result<Option<(Summary, bool)>> {
         let mut guard = SUMMARY_WRITE.lock().unwrap();
         *guard += 1;
-        let Some(original) = self.home_summary().filter(|s| s.complete && !s.library_counts_stale(roots, text_files))
-        else {
+        let Some(original) = self.home_summary().filter(|s| s.complete && !s.library_counts_stale(scope)) else {
             return Ok(None);
         };
         let Some(mut opened) = self.opened().filter(|o| o.complete) else { return Ok(None) };
@@ -188,7 +184,7 @@ impl Store {
         let mut summary = Summary::select(original.books.iter().cloned().chain(added));
         summary.complete = true;
         summary.set_library_counts(counts);
-        summary.library_scope = Some(LibraryScope::new(roots, text_files));
+        summary.library_scope = Some(scope.clone());
         if let Err(error) = self.persist_home(&summary, Some(&original)) {
             self.invalidate_home_locked();
             return Err(error);
@@ -207,9 +203,9 @@ impl Store {
     #[cfg(test)]
     pub fn rebuild_home_summary(&self, index: &LibraryIndex) -> Result<Summary> {
         let roots = self.library_folders();
-        let text_files = self.settings().text_files();
+        let scope = self.settings().library_scope(&roots);
         let counts = crate::library::collections::Collections::from_index(index, &roots).top_level_counts(&roots);
-        self.rebuild_home_summary_until(index, counts, &roots, text_files, &|| false).map(|(summary, _)| summary)
+        self.rebuild_home_summary_until(index, counts, &scope, &|| false).map(|(summary, _)| summary)
     }
 
     /// Confirmed cover/metadata changes need only update the bounded selection.
@@ -582,8 +578,7 @@ mod tests {
             rebuilding.rebuild_home_summary_until(
                 &rebuild_index,
                 (0, 0, 2),
-                &[],
-                crate::library::format::TextFiles::default(),
+                &LibraryScope::new(&[], Default::default(), false),
                 &|| {
                     calls.set(calls.get() + 1);
                     if calls.get() == 2 {
@@ -646,8 +641,7 @@ mod tests {
                 .rebuild_home_summary_until(
                     &index,
                     (0, 0, 0),
-                    &[],
-                    crate::library::format::TextFiles::default(),
+                    &LibraryScope::new(&[], Default::default(), false),
                     &|| true
                 )
                 .is_err()
@@ -679,17 +673,26 @@ mod tests {
         )?;
         let after = store.home_summary().unwrap();
         assert_eq!((after.library_root_count, after.library_folders, after.library_books), (1, 1, 2));
-        // The save keeps the counts' scope: a folder or text-file change
-        // still makes them stale.
+        // The save keeps the counts' scope: a folder, text-file or store-books
+        // change still makes them stale.
         let text_files = store.settings().text_files();
-        assert!(!after.library_counts_stale(&["/books".into()], text_files));
-        assert!(after.library_counts_stale(&["/other".into()], text_files));
+        let scope = |root: &str, text_files, store_books| LibraryScope::new(&[root.into()], text_files, store_books);
+        assert!(!after.library_counts_stale(&scope("/books", text_files, false)));
+        assert!(after.library_counts_stale(&scope("/other", text_files, false)));
         let shown = crate::library::format::TextFiles { show: !text_files.show, ..text_files };
-        assert!(after.library_counts_stale(&["/books".into()], shown));
+        assert!(after.library_counts_stale(&scope("/books", shown, false)));
+        assert!(after.library_counts_stale(&scope("/books", text_files, true)));
+        // A home.json from before store books has no such key. Read on a
+        // device without a store (a Kindle), its counts still match: no
+        // recount on upgrade, and the file it writes stays the same.
+        let saved = std::fs::read_to_string(root.join("home.json"))?;
+        assert!(saved.contains("library_scope") && !saved.contains("store_books"), "{saved}");
+        let old: Summary = serde_json::from_str(&saved)?;
+        assert!(!old.library_counts_stale(&scope("/books", text_files, false)));
         // A complete summary from before scopes existed is recounted once.
         let legacy = Summary { library_scope: None, ..after };
-        assert!(legacy.library_counts_stale(&["/books".into()], text_files));
-        assert!(!Summary { complete: false, ..legacy }.library_counts_stale(&["/books".into()], text_files));
+        assert!(legacy.library_counts_stale(&scope("/books", text_files, false)));
+        assert!(!Summary { complete: false, ..legacy }.library_counts_stale(&scope("/books", text_files, false)));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -713,19 +716,11 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let roots = store.library_folders();
-        let text_files = store.settings().text_files();
-        let (with_set, _) =
-            store.rebuild_home_summary_with_ids(&index, (1, 0, 6), &roots, text_files, None, &|| false)?;
+        let scope = store.settings().library_scope(&store.library_folders());
+        let (with_set, _) = store.rebuild_home_summary_with_ids(&index, (1, 0, 6), &scope, None, &|| false)?;
         let opened_with_set = store.opened();
-        let (without_set, _) = store.rebuild_home_summary_with_ids(
-            &index,
-            (1, 0, 6),
-            &roots,
-            text_files,
-            Some(BookStateIds(None)),
-            &|| false,
-        )?;
+        let (without_set, _) =
+            store.rebuild_home_summary_with_ids(&index, (1, 0, 6), &scope, Some(BookStateIds(None)), &|| false)?;
         let opened_without_set = store.opened();
         assert_eq!(with_set, without_set);
         assert_eq!(opened_with_set, opened_without_set);
@@ -739,7 +734,7 @@ mod tests {
         crate::library::PathChange::Add(Box::new(book)).apply_noting_adds(index, &mut touched);
         let roots = store.library_folders();
         let counts = crate::library::collections::Collections::from_index(index, &roots).top_level_counts(&roots);
-        let added = store.add_to_home(index, &touched, counts, &roots, store.settings().text_files())?.is_some();
+        let added = store.add_to_home(index, &touched, counts, &store.settings().library_scope(&roots))?.is_some();
         if !added {
             store.rebuild_home_summary(index)?;
         }

@@ -270,8 +270,9 @@ impl Books {
         self.apply_update_status(cx);
         if let Some(mut home) = self.pending_home.take()
             && {
-                let text_files = self.store.settings().text_files();
-                let stale = home.library_counts_stale(&self.roots, text_files);
+                let settings = self.store.settings();
+                let text_files = settings.text_files();
+                let stale = home.library_counts_stale(&settings.library_scope(&self.roots));
                 if stale {
                     home.set_library_counts((0, 0, 0));
                 }

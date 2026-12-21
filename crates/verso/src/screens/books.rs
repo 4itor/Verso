@@ -493,7 +493,7 @@ impl Books {
             started.elapsed().as_micros()
         );
         let mut home = home.unwrap_or_default();
-        let library_counts_scanning = home.library_counts_stale(&roots, settings.text_files());
+        let library_counts_scanning = home.library_counts_stale(&settings.library_scope(&roots));
         if library_counts_scanning {
             home.set_library_counts((0, 0, 0));
         }
