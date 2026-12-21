@@ -1135,6 +1135,7 @@ library-folders-count =
        *[other] { $count } folders
     }
 library-store-books = Store books
+library-store-books-folder = Store books
 library-store-books-note =
     { $count ->
         [one] { $count } DRM-protected book is hidden.

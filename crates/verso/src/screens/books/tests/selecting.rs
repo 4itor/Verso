@@ -358,3 +358,79 @@ fn mixed_selection_delete_confirms_once_and_batches_updates() -> anyhow::Result<
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// `id` names a store book shown in the current view: its context menu
+/// hides Select, Move and Delete, and neither the menu nor a bulk selection
+/// takes it.
+fn assert_store_book_protected(books: &mut Books, id: &str, t: &Theme, cx: &mut EventCx) {
+    books.open_menu(id.into(), Point::new(600, 600), t);
+    let labels: Vec<String> = books.menu().unwrap().items.iter().map(|(_, l)| l.clone()).collect();
+    books.overlay = None;
+    assert!(labels.contains(&"Open".into()), "a store book still opens: {labels:?}");
+    for hidden in ["Select", "Move", "Delete"] {
+        assert!(!labels.contains(&hidden.to_owned()), "{labels:?}");
+    }
+    let store = Target::Book(id.into());
+    books.start_selection(store.clone(), cx);
+    assert!(books.selection.is_none(), "the menu cannot select a store book");
+    // With an ordinary book selected, tapping the store book's cell and
+    // Select all both leave it out.
+    let normal = books
+        .shown_books()
+        .find(|b| b.id != id && !crate::library::format::is_store_book(&b.path))
+        .map(|b| b.id.clone());
+    if let Some(normal) = normal {
+        books.start_selection(Target::Book(normal), cx);
+        let index = books.lead() + books.shown_books().position(|b| b.id == id).unwrap();
+        books.toggle_selection(index);
+        assert!(!books.selection.as_ref().unwrap().items.contains(&store), "a tap ticks no store book");
+        let all = books.selection.as_ref().unwrap().all.rect().center();
+        tap(books, all, cx);
+        assert!(!books.selection.as_ref().unwrap().items.contains(&store), "Select all skips store books");
+        books.end_selection(cx);
+    }
+}
+
+#[test]
+fn store_books_hide_actions_and_stay_out_of_bulk_selection() -> anyhow::Result<()> {
+    let (store, root) = store_books_fixture("store-protected")?;
+    let _kobo = crate::platform::storage::override_store_books("/store");
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    with_cx(&t, screen, |cx| {
+        // Folders: inside the store folder, where its books show.
+        books.navigate(Some("/store".into()), cx);
+        assert_eq!(books.shown_books().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["20", "21"]);
+        assert_store_book_protected(&mut books, "20", &t, cx);
+        // The book's details name its file without the hidden folder path.
+        let book = books.index.books.iter().find(|b| b.id == "20").unwrap().clone();
+        let details = Details::new(&t, screen, &book, &BookState::default(), cx.l10n);
+        assert!(details.content.contains("File: 20"), "{}", details.content);
+        assert!(!details.content.contains("kepub"), "{}", details.content);
+
+        // Groups: the Unknown author group holds every fixture book.
+        books.set_browse(Browse::Authors, cx);
+        books.open_group(Some(String::new()), None, cx);
+        assert!(books.shown_books().any(|b| b.id == "20"));
+        assert_store_book_protected(&mut books, "20", &t, cx);
+
+        // Search: "Title 2" matches store and ordinary books alike.
+        books.toggle_search(cx);
+        books.edit_search(&TextInput::Insert("Title 2".into()), cx);
+        cx.now = books.deadline().expect("typing arms the search debounce");
+        books.on_tick(cx);
+        assert!(books.shown_books().any(|b| b.id == "20") && books.shown_books().any(|b| b.id == "2"));
+        assert_store_book_protected(&mut books, "20", &t, cx);
+
+        // Home: a stripped summary entry of the store book.
+        books.toggle_search(cx);
+        let book = books.index.books.iter().find(|b| b.id == "20").unwrap().clone();
+        books.home_active = true;
+        books.books = ShownBooks::Home(vec![book]);
+        assert_store_book_protected(&mut books, "20", &t, cx);
+    });
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

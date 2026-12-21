@@ -93,7 +93,8 @@ pub(super) use sheets::fit_samples;
 pub(crate) use sheets::{ConfirmDelete, Details, synopsis_html};
 use sheets::{ConfirmRequest, JumpEvent, NameEvent, NameOperation, NameSheet, PageJump, refresh_sheet_page};
 use text::{
-    CountNoun, counted, folder_delete_message, folder_subtitle, missing_message, path_tail, smart_counts, status,
+    CountNoun, counted, folder_delete_message, folder_name, folder_subtitle, missing_message, path_tail, smart_counts,
+    status,
 };
 use thumbnails::{CoverSpec, Fit, Thumbnails};
 
@@ -757,9 +758,12 @@ impl Books {
             && self.folders.is_empty()
     }
     /// `New folder` is shown inside any folder during normal browsing and
-    /// Cut-and-paste carrying, hidden at the multi-root list and during multi-select.
+    /// Cut-and-paste carrying, hidden at the multi-root list, during
+    /// multi-select and inside the read-only store books folder.
     pub(super) fn show_new_folder(&self) -> bool {
-        !self.in_groups() && self.navigation.folder.is_some() && (self.selection.is_none() || self.carrying())
+        !self.in_groups()
+            && self.navigation.folder.as_deref().is_some_and(|p| !files::is_store_books_folder(p))
+            && (self.selection.is_none() || self.carrying())
     }
     /// The sort button shows in Search and, like `New folder`, inside folders
     /// outside multi-select (the multi-root list holds only folders). In a

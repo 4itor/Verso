@@ -1,5 +1,5 @@
 //! Text for the Books screens: `status` and `reading_stats` for a book,
-//! `smart_counts` and `counted`, `folder_subtitle` and
+//! `smart_counts` and `counted`, `folder_name`, `folder_subtitle` and
 //! `folder_delete_message`, `path_tail` for shortened paths, and
 //! `missing_message` for missing library folders.
 use super::*;
@@ -103,6 +103,16 @@ pub(super) fn reading_stats(state: &BookState, l10n: L10n) -> Option<String> {
         lines.push(l10n.fmt("book-stats-first-read", &[("date", first.into())]));
     }
     Some(lines.join("\n"))
+}
+/// The name to show for a folder: the store books folder shows its
+/// localized name (Collections sorts it by `STORE_BOOKS_NAME`), every other
+/// folder its own.
+pub(super) fn folder_name(path: &std::path::Path, l10n: L10n) -> String {
+    if files::is_store_books_folder(path) {
+        l10n.t("library-store-books-folder").into_owned()
+    } else {
+        collections::name(path)
+    }
 }
 /// A folder holding only empty folders is not itself "Empty". A library
 /// folder (no parent) with nothing listed may still hold other files, so it

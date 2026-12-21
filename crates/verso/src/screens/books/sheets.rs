@@ -43,7 +43,7 @@ impl NameSheet {
                 (l10n.t("library-new-folder-title"), l10n.t("library-create-button"), String::new())
             }
             NameOperation::Rename(path) => {
-                (l10n.t("library-rename-folder-title"), l10n.t("library-rename-button"), collections::name(path))
+                (l10n.t("library-rename-folder-title"), l10n.t("library-rename-button"), folder_name(path, l10n))
             }
         };
         let mut keyboard = Keyboard::new(layouts);
@@ -185,10 +185,14 @@ impl Details {
         if let Some(name) = crate::library::format::BookFormat::label(&book.path) {
             parts.push(l10n.fmt("book-details-format", &[("format", name.into())]));
         }
-        parts.push(format!(
-            "{}{err}",
-            l10n.fmt("book-details-file", &[("path", book.path.display().to_string().into())])
-        ));
+        // The store folder's real path (.kobo/kepub) stays hidden; the file
+        // name identifies the book.
+        let file = if crate::library::format::is_store_book(&book.path) {
+            book.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            book.path.display().to_string()
+        };
+        parts.push(format!("{}{err}", l10n.fmt("book-details-file", &[("path", file.into())])));
         if let Some(stats) = reading_stats(state, l10n) {
             parts.push(stats);
         }
