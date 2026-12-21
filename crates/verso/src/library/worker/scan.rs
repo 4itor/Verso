@@ -285,6 +285,7 @@ pub fn scan_roots(
             cover: Cover::Pending,
             available: true,
             metadata_pending,
+            drm_protected: false,
         });
     }
     if cancelled() {

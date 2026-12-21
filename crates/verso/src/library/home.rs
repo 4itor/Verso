@@ -107,6 +107,8 @@ fn stripped(book: &Book) -> Book {
             subjects: Vec::new(),
             length: m.length,
             page_progression: m.page_progression,
+            // Read by the metadata read, persisted on the book below.
+            drm_protected: m.drm_protected,
             version: m.version,
         },
         // Only whether there is one.
@@ -114,6 +116,7 @@ fn stripped(book: &Book) -> Book {
         cover: book.cover.clone(),
         available: book.available,
         metadata_pending: book.metadata_pending,
+        drm_protected: book.drm_protected,
     }
 }
 

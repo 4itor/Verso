@@ -63,6 +63,11 @@ pub struct DevicePaths {
     /// KOReader's folder, where it would be installed; None where there is
     /// no KOReader to import from (the simulator).
     pub koreader: Option<PathBuf>,
+    /// The device store's own book folder, whose extensionless books Verso
+    /// shows as read-only EPUBs: the Kobo's `.kobo/kepub`. None where the
+    /// device has no such store; read it through [`store_books`], which
+    /// honors the development and test overrides.
+    pub store_books: Option<PathBuf>,
     /// Scratch files that must not outlive a reboot (crash markers).
     pub temp: PathBuf,
     /// The user's sleep pictures, and the copies prepared for the screen.
@@ -83,6 +88,52 @@ impl DevicePaths {
 pub fn paths() -> &'static DevicePaths {
     static PATHS: LazyLock<DevicePaths> = LazyLock::new(device);
     &PATHS
+}
+
+/// The folder holding the device store's own books, if it has one
+/// ([`DevicePaths::store_books`]). `$VERSO_STORE_BOOKS` names one on desktop
+/// builds, for development and the simulator, like `VERSO_KOREADER`; tests
+/// override it per thread with [`override_store_books`]. Read through this
+/// rather than the field: the overrides don't change [`paths`].
+pub fn store_books() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = STORE_BOOKS.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
+    #[cfg(feature = "desktop")]
+    if let Some(dir) = std::env::var_os("VERSO_STORE_BOOKS") {
+        return Some(PathBuf::from(dir));
+    }
+    paths().store_books.clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The store-books folder for this thread, so tests can exercise store
+    /// books in a desktop build, which has none.
+    static STORE_BOOKS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Overrides the store-books folder for this thread until the returned guard
+/// drops, for tests: [`store_books`] returns it, so `BookFormat` and sync
+/// see the folder a Kobo would have.
+#[cfg(test)]
+#[must_use = "the override ends when the guard drops"]
+pub fn override_store_books(dir: impl Into<PathBuf>) -> StoreBooksOverride {
+    let previous = STORE_BOOKS.with(|slot| slot.replace(Some(dir.into())));
+    StoreBooksOverride(previous)
+}
+
+/// Restores the thread's previous store-books folder when dropped; see
+/// [`override_store_books`].
+#[cfg(test)]
+pub struct StoreBooksOverride(Option<PathBuf>);
+
+#[cfg(test)]
+impl Drop for StoreBooksOverride {
+    fn drop(&mut self) {
+        STORE_BOOKS.with(|slot| slot.replace(self.0.take()));
+    }
 }
 
 #[cfg(feature = "kobo")]
@@ -124,6 +175,7 @@ pub(crate) fn kobo(onboard: &Path) -> DevicePaths {
         system_fonts: None,
         script_fonts: Some(verso.join("fonts/scripts")),
         koreader: Some(adds.join("koreader")),
+        store_books: Some(onboard.join(".kobo/kepub")),
         temp: "/tmp".into(),
         sleep: verso.join("sleep"),
         sleep_cache: verso.join("cache/sleep"),
@@ -169,6 +221,7 @@ fn device() -> DevicePaths {
         system_fonts: Some("/usr/java/lib/fonts".into()),
         script_fonts: Some(us.join("verso/fonts/scripts")),
         koreader: Some(us.join("koreader")),
+        store_books: None,
         temp: "/tmp".into(),
         sleep: us.join("verso/sleep"),
         sleep_cache: us.join("verso/cache/sleep"),
@@ -214,6 +267,7 @@ fn device() -> DevicePaths {
         system_fonts: Some(repo.join("assets/fonts/sim-scripts")),
         script_fonts: Some(repo.join("assets/font-packs/scripts")),
         koreader: None,
+        store_books: None,
         temp: std::env::temp_dir().join("verso-simulator"),
         // Inside Verso's own folders, not loose in the XDG data folder.
         sleep: data_home.join("verso/sleep"),
@@ -296,6 +350,7 @@ mod tests {
         }
         assert_eq!(p.font_packs.as_deref(), Some(verso.join("fonts").as_path()));
         assert_eq!(p.koreader.as_deref(), Some(Path::new("/mnt/onboard/.adds/koreader")));
+        assert_eq!(p.store_books.as_deref(), Some(Path::new("/mnt/onboard/.kobo/kepub")));
         assert_eq!(p.install_root.as_deref(), Some(Path::new("/mnt/onboard/.adds")));
         assert_eq!(p.app(), verso, "components installed to verso/ are Verso's folder");
     }

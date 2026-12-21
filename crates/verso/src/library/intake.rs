@@ -726,6 +726,7 @@ pub fn library_book(target: &Path, mut metadata: Metadata, fingerprint: String) 
         cover: Cover::Pending,
         available: true,
         metadata_pending: false,
+        drm_protected: false,
     })
 }
 

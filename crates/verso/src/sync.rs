@@ -12,6 +12,7 @@
 //! only). `readest` is Readest's sign-in with a code; its login
 //! ([`ReadestLogin`]) is kept apart from the other servers'.
 use crate::document::Position;
+use crate::library::format::BookFormat;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -292,10 +293,10 @@ pub fn fresh(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64) -> b
 
 /// Formats a position syncs for: EPUB's XPointers, and the page of a PDF
 /// or comic (CBZ, CBT). Leaving out Markdown also keeps the user guide
-/// (`crate::guide`) from syncing.
+/// (`crate::guide`) from syncing. Goes by `BookFormat`, so a store book
+/// (an extensionless EPUB) syncs too.
 pub fn syncable(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    ["epub", "pdf", "cbz", "cbt"].iter().any(|known| ext.eq_ignore_ascii_case(known))
+    matches!(BookFormat::from_path(path), Some(BookFormat::Epub | BookFormat::Pdf | BookFormat::Comic))
 }
 
 /// Only a record the reader can be offered may block a send.
@@ -538,9 +539,7 @@ impl Config {
     /// except Readest takes EPUB only (its server takes XPointers).
     pub fn takes(&self, path: &Path) -> bool {
         match self.preset {
-            Preset::Readest => {
-                path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("epub"))
-            }
+            Preset::Readest => BookFormat::from_path(path) == Some(BookFormat::Epub),
             _ => syncable(path),
         }
     }
