@@ -68,11 +68,9 @@ pub struct Bar {
 /// An item this build doesn't know (one a newer build added, read after a
 /// rollback) leaves its slot empty instead of failing the whole
 /// `page_layout`, which would reset every bar and margin to the defaults.
-/// Home's lines (`Settings::home_lines`) are read the same way.
-pub fn read_slots<'de, D: serde::Deserializer<'de>, const N: usize>(d: D) -> Result<[Option<BarItem>; N], D::Error> {
-    let names = Vec::<serde_json::Value>::deserialize(d)?;
-    let slots: Vec<_> = names.into_iter().map(|name| BarItem::deserialize(name).ok()).collect();
-    slots.try_into().map_err(|s: Vec<_>| serde::de::Error::invalid_length(s.len(), &"one item per slot"))
+fn read_slots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[Option<BarItem>; 3], D::Error> {
+    let names = <[serde_json::Value; 3]>::deserialize(d)?;
+    Ok(names.map(|name| BarItem::deserialize(name).ok()))
 }
 
 /// What a slot can show.

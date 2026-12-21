@@ -16,6 +16,7 @@ mod home;
 pub mod navigation;
 pub mod position;
 mod settings;
+mod synopsis;
 use crate::document::Position;
 use crate::library::LibraryIndex;
 use crate::library::collections::{Navigation, distinct_roots, normalize};
@@ -46,6 +47,7 @@ pub use settings::{
 pub(crate) use settings::{DEFAULT_PAGE_FLASH, LEGACY_DRAWER_TILES};
 use settings::{normalize_settings, read_settings};
 use std::path::{Path, PathBuf};
+pub use synopsis::Synopsis;
 
 /// One catalogue's shared login, by catalogue id, with the address and
 /// credentials it was built from (an edit rebuilds it): the scheme and
@@ -643,6 +645,11 @@ impl Store {
     }
     /// A worker keeps the data paths and counters, without owning its service registry.
     pub(crate) fn dictionary_context(&self) -> Self {
+        self.without_services(false)
+    }
+    /// The clone a helper thread that only reads and writes files holds (the
+    /// Home synopsis read): data paths and counters, no service registries.
+    pub(crate) fn file_context(&self) -> Self {
         self.without_services(false)
     }
     /// The clone the library worker holds: strips every lazy service handle,
