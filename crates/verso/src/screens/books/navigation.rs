@@ -384,6 +384,13 @@ impl Books {
         }
         refreshed
     }
+    /// The search scope of `folder`: its path's subtree, plus the store
+    /// folder's books when the tree hangs the store folder from it (the
+    /// folder's counts include them, but they are not beneath it on disk).
+    pub(super) fn collection_scope(&self, folder: PathBuf) -> Scope {
+        let store_books = self.collections.store_books_under(&folder, &self.index);
+        Scope::Collection { folder, store_books }
+    }
     pub(super) fn toggle_search(&mut self, cx: &mut EventCx) {
         self.end_selection(cx);
         if let Some(search) = self.search.take() {
@@ -405,7 +412,7 @@ impl Books {
             } else if self.in_groups() {
                 self.group_scope()
             } else {
-                self.navigation.folder.clone().map(Scope::Collection)
+                self.navigation.folder.clone().map(|folder| self.collection_scope(folder))
             };
             let key = match self.navigation.browse {
                 _ if here.is_none() => "library-scope-folder",

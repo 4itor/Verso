@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -199,6 +200,17 @@ impl Collections {
         let count = indices.len();
         self.folders.insert(store.clone(), Folder { parent, children: BTreeSet::new(), indices, count });
         self.store_books = Some(store);
+    }
+
+    /// The store folder's books, as paths, when `folder` is the folder the
+    /// tree hangs the store folder from: the folder's counts include them, but
+    /// they are not beneath it on disk. `None` for every other folder.
+    pub fn store_books_under(&self, folder: &Path, index: &LibraryIndex) -> Option<Arc<HashSet<PathBuf>>> {
+        let store = self.store_books.as_deref()?;
+        let node = self.folders.get(store)?;
+        (node.parent.as_deref() == Some(folder)).then(|| {
+            Arc::new(node.indices.iter().filter_map(|&i| index.books.get(i)).map(|b| b.path.clone()).collect())
+        })
     }
 
     /// The name `path` sorts by: its own, or [`STORE_BOOKS_NAME`].

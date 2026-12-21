@@ -223,6 +223,33 @@ fn collection_fixture(label: &str) -> anyhow::Result<(Store, PathBuf)> {
     Ok((store, root))
 }
 
+/// One library folder `/books` whose tree hangs a store folder `/store`
+/// outside it (a Kobo whose `.kobo/kepub` is not under the library root):
+/// ids 0–19 are the folder's books, 20–21 the store's, and 22 lies outside
+/// every root. Set `override_store_books(Path::new("/store"))` before
+/// building Books.
+fn store_books_fixture(label: &str) -> anyhow::Result<(Store, PathBuf)> {
+    let root = temp_root(&format!("store-{label}"));
+    let store = Store::at(root.clone());
+    let mut settings = store.settings();
+    settings.library_folders = Some(vec!["/books".into()]);
+    store.save_settings(&settings)?;
+    let mut books: Vec<_> = (0..20)
+        .map(|i| {
+            let mut b = book(i);
+            b.path = if i < 10 { format!("/books/{i}.epub").into() } else { format!("/books/Fiction/{i}.epub").into() };
+            b
+        })
+        .collect();
+    for i in 20..23 {
+        let mut b = book(i);
+        b.path = if i < 22 { format!("/store/{i}").into() } else { "/other/stray.epub".into() };
+        books.push(b);
+    }
+    store.save_library(&LibraryIndex { books, ..Default::default() })?;
+    Ok((store, root))
+}
+
 /// Twelve folders of four books with art (ids 0–47, full covers gray 128
 /// and small ones gray 50), and a thirteenth whose books have none.
 fn preview_fixture(label: &str) -> anyhow::Result<(Store, PathBuf)> {

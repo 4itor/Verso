@@ -221,7 +221,7 @@ impl Screen for Books {
             search.current.draw(cx);
             let label = match &search.scope {
                 Scope::All => counted(self.books.len(), CountNoun::Result, cx.l10n),
-                Scope::Collection(folder) => {
+                Scope::Collection { folder, .. } => {
                     format!(
                         "{} · {}",
                         counted(self.books.len(), CountNoun::Result, cx.l10n),

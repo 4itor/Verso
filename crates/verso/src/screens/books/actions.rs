@@ -387,9 +387,20 @@ impl Books {
             self.refresh(cx.theme);
         }
     }
-    /// Ids of the available books in `folder` and its subfolders.
+    /// Ids of the available books in `folder` and its subfolders, including
+    /// the store folder's books when the tree hangs it from `folder` (the
+    /// folder's counts include them, but they are not beneath it on disk).
     pub(super) fn folder_book_ids(&self, folder: &std::path::Path) -> Vec<String> {
-        self.index.books.iter().filter(|b| b.available && b.path.starts_with(folder)).map(|b| b.id.clone()).collect()
+        let store_books = self.collections.store_books_under(folder, &self.index);
+        self.index
+            .books
+            .iter()
+            .filter(|b| {
+                b.available
+                    && (b.path.starts_with(folder) || store_books.as_ref().is_some_and(|paths| paths.contains(&b.path)))
+            })
+            .map(|b| b.id.clone())
+            .collect()
     }
     pub(super) fn ask_mark_folder(&mut self, path: PathBuf, finished: bool, cx: &mut EventCx) {
         let ids = self.folder_book_ids(&path);

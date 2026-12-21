@@ -860,6 +860,26 @@ fn finishing_and_unfinishing_books_and_folders() -> anyhow::Result<()> {
 }
 
 #[test]
+fn folder_mark_all_picks_the_store_folders_books_by_the_tree() -> anyhow::Result<()> {
+    let (store, root) = store_books_fixture("mark-store")?;
+    let _kobo = crate::platform::storage::override_store_books("/store");
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    let mut ids = books.folder_book_ids("/books".as_ref());
+    ids.sort_by_key(|id| id.parse::<usize>().unwrap());
+    assert_eq!(
+        ids,
+        (0..22).map(|i| i.to_string()).collect::<Vec<_>>(),
+        "the root's counts include the store folder's books"
+    );
+    assert_eq!(books.folder_book_ids("/store".as_ref()), ["20", "21"]);
+    assert_eq!(books.folder_book_ids("/books/Fiction".as_ref()).len(), 10, "an ordinary folder stays prefix-only");
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+#[test]
 fn pinning_books_respects_limit_and_status_rules() -> anyhow::Result<()> {
     let (store, root) = collection_fixture("pinning")?;
     let t = Theme::for_dpi(300);
