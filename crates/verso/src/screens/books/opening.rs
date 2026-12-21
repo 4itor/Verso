@@ -564,8 +564,6 @@ impl Books {
         if !self.apply_pending(cx) {
             self.refresh(cx.theme);
         }
-        // The resume book may be the one just closed: read its synopsis now.
-        self.ensure_synopsis_read();
         self.save_navigation();
         // The end-of-book sheet's Next and Home.
         match leave {

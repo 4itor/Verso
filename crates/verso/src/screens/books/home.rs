@@ -413,9 +413,12 @@ impl Books {
         self.synopsis_read = synopsis::start(&self.store, book, &self.worker.waker());
     }
 
-    /// Starts a read for the resume book, when one is needed: at startup,
-    /// back on Home and when the card's setting changed.
+    /// Starts a read for the resume book, when one is needed: on every
+    /// refresh of Home.
     pub(super) fn ensure_synopsis_read(&mut self) {
+        if self.home_card.under_author != Some(HomeItem::Synopsis) {
+            return;
+        }
         let Some(book) = self.home.resume().map(|e| e.book.clone()) else { return };
         self.start_synopsis_read(&book);
     }

@@ -226,7 +226,12 @@ pub(crate) fn draw(cx: &mut DrawCx, layout: &CardLayout, card: &HomeCard, data: 
         draw_slot(cx, rect, &text, false);
     }
     if let (Some(rect), Some(synopsis)) = (layout.synopsis, data.synopsis) {
-        cx.text.draw_lines(cx.canvas, synopsis, style.synopsis, rect, HAlign::Left, layout.synopsis_lines);
+        // `draw_lines` centres a shorter text in its box: give it only the
+        // lines it fills, so it stays under the author.
+        let (_, h) = cx.text.measure(synopsis, style.synopsis, Some(rect.w as f32));
+        let filled = ((h / style.synopsis.line_height()).round() as usize).clamp(1, layout.synopsis_lines);
+        let rect = Rect { h: filled as i32 * style.synopsis_lh, ..rect };
+        cx.text.draw_lines(cx.canvas, synopsis, style.synopsis, rect, HAlign::Left, filled);
     }
     for (r, rect) in layout.rows.iter().enumerate() {
         if let Some(rect) = rect {

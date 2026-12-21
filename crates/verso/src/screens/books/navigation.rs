@@ -168,9 +168,6 @@ impl Books {
                 self.refresh(cx.theme);
                 cx.refresh(self.screen, RefreshMode::Clean);
             }
-            // Settings may have turned the synopsis on (or off): start the
-            // read it now needs.
-            self.ensure_synopsis_read();
         }
         if settings.library_view != self.view {
             self.choices_unsaved = false;
