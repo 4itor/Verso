@@ -2257,6 +2257,7 @@ web-books-empty = No books in the library yet.
 web-books-formats = Accepts .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown, and .txt files.
 web-books-group-loose = Loose books
 web-books-group-root-loose = { $root } (loose)
+web-books-group-store-books = Store books
 web-books-readonly = Books are read-only until Verso restarts, because you changed its data in Files. Tap Done on the { $device }, then Restart.
 web-books-search-empty = No books match “{ $query }”.
 web-cancel = Cancel
