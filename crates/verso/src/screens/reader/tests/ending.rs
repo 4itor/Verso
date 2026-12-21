@@ -4,6 +4,13 @@
 use super::*;
 use crate::screens::reader::draw::bar_data;
 
+/// Times `r`'s reading in UTC from the noon returned, so a test run near
+/// midnight doesn't split its sitting over two days.
+fn time_from_noon(r: &mut Reader) -> u64 {
+    r.stats = crate::stats::tracker::ReadingTracker::with_zone(|_| Some(0));
+    1_795_435_200 // 2026-11-23 12:00
+}
+
 #[test]
 fn forward_turns_measure_reading_speed_and_it_is_saved_and_carried_over() -> anyhow::Result<()> {
     use crate::geom::Point;
@@ -115,7 +122,7 @@ fn only_the_bare_page_is_timed_and_closing_writes_the_sitting() -> anyhow::Resul
     r.pages = 40;
     r.layout = LayoutState::Idle { trying: false };
     let start = Instant::now();
-    let unix = crate::update::unix_now();
+    let unix = time_from_noon(&mut r);
     let moment = |secs: u64| Moment { mono: start + Duration::from_secs(secs), unix: unix + secs };
     let close_menu = |r: &mut Reader| r.overlay = Overlay::None;
     at(start, &theme, |cx| r.receive(Reply::Page(text_page(0)), cx));
@@ -158,7 +165,7 @@ fn a_two_page_screen_counts_as_two_pages_read() -> anyhow::Result<()> {
     r.pages = 40;
     r.layout = LayoutState::Idle { trying: false };
     let start = Instant::now();
-    let unix = crate::update::unix_now();
+    let unix = time_from_noon(&mut r);
     let moment = |secs: u64| Moment { mono: start + Duration::from_secs(secs), unix: unix + secs };
     r.shown = Some(text_page(0));
     r.stats_turn = Turn::Jump;
@@ -600,8 +607,8 @@ fn the_finished_sheet_counts_saved_and_unwritten_reading() {
         let (mut r, _commands) = end_reader(name, 5, 4, saved.clone());
         r.stats_saved = saved.stats.unwrap_or_default();
         if secs > 0 {
-            let at =
-                Moment { mono: Instant::now() - Duration::from_secs(secs), unix: crate::update::unix_now() - secs };
+            let unix = time_from_noon(&mut r);
+            let at = Moment { mono: Instant::now() - Duration::from_secs(secs), unix };
             r.stats.show(at, PageMark { generation: 1, number: 4, offset: None, pages: 1 }, Turn::Jump);
         }
         tap_side(&mut r, &theme, true, 4);
