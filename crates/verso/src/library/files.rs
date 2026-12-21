@@ -1,5 +1,7 @@
 //! Local folder operations. Symlinks are counted as other files and never
-//! traversed (the library scan skips them, as `discovery` does).
+//! traversed (the library scan skips them, as `discovery` does). The device
+//! store's folder and its books are read-only: edits refuse them as source or
+//! destination.
 use super::LibraryIndex;
 use super::format::{BookFormat, TextFiles};
 use crate::store::Store;

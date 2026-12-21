@@ -7,7 +7,9 @@
 //! stream into a `.part` file while hashing SHA-256 in 64 KB chunks, validate
 //! with the library's metadata readers, resolve name clashes as
 //! `Name (2).<ext>` (keeping `.fb2.zip` whole), and insert into the library
-//! worker via `PathChange::Add` without a scan pass.
+//! worker via `PathChange::Add` without a scan pass. Store books are read-only:
+//! the folder is never a destination, they carry `read_only`, deleting one is
+//! refused, and downloading one names it `.epub`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom, Write};

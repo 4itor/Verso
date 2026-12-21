@@ -219,6 +219,22 @@ A library folder without any books in it still shows in Library, marked
 read, such as Kindle books. Inside a library folder, a subfolder that holds
 only such files is hidden.
 
+**Store books (Kobo and Tolino):** On a Kobo, or a Tolino running Kobo
+firmware, Verso also scans the folder where the store keeps its downloads
+(`/mnt/onboard/.kobo/kepub`). Books downloaded there appear automatically when
+they aren't protected by DRM, without copying or renaming them. They show in a
+**Store books** folder in Library, and in Authors, Series, Genres, Status, All
+books and Search. The folder appears only when at least one readable store book
+is there. Store books and the Store books folder are read-only: you can't
+select, move, rename or delete them in Verso, and the folder isn't offered as an
+upload or download destination in Wi-Fi transfer. In the Wi-Fi transfer
+**Books** tab they download as `.epub` files and have no **Delete** button.
+
+Encrypted store books stay hidden. **Settings → Library → Store books** (on by
+default) turns scanning of the store folder on or off, and shows how many
+protected store books are hidden, such as *12 DRM-protected books are hidden.*
+Turning it off hides the store books and the count without touching the files.
+
 - **Ordering:** subfolders come first, by name, including empty ones. Books
   follow. The **Sort** button, here and in Search, offers:
   - **Title** (default). When a book has a sort title in its metadata, Verso
@@ -1144,7 +1160,9 @@ when you exit to connect over USB, or after 10 minutes without activity.
   most books is chosen for you to start with. A plain FB2 or a text file can
   be at most 256 MB, and a text file the Library would hide (see **Text files**
   above) is refused with the reason. You can also search books
-  (accents don't matter), download them or delete them.
+  (accents don't matter), download them or delete them. Store books are
+  read-only: they have no **Delete** button, and downloading one saves it with
+  an `.epub` name.
 - **Highlights:** the books you highlighted in, with a search of their own.
   Tap a book's title or its eye button to preview its highlights, notes and
   bookmarks on the page, grouped by chapter and shown in each highlight's

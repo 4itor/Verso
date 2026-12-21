@@ -1,4 +1,5 @@
-//! Settings → Library: links to the library folders, text files, Home,
+//! Settings → Library: links to the library folders, text files, the
+//! Kobo/Tolino Store books switch with its hidden protected count, Home,
 //! Covers, Progress bars, Catalogs, Calibre and the KOReader import; the Home, Covers and
 //! Progress bars pages; and the Library folders screen, the one settings page
 //! that pages, since it's a list rather than settings. Home also has Reset
