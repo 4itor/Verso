@@ -168,7 +168,14 @@ fn enumerate_store(
 ) {
     let read = match std::fs::read_dir(dir) {
         Ok(read) => read,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            // With its parent (`.kobo`) gone too, the storage itself may be
+            // away: keep what was known rather than drop the hidden entries.
+            if dir.parent().is_some_and(|parent| !parent.exists()) {
+                uncertain.push(dir.to_owned());
+            }
+            return;
+        }
         Err(e) => {
             uncertain.push(dir.to_owned());
             errors.push(format!("Couldn't read {}: {e}", dir.display()));
@@ -267,6 +274,10 @@ pub fn scan_roots(
         enumerate_store(store.dir, cancelled, &mut paths, &mut uncertain, &mut errors);
     }
     let is_store = |path: &Path| store_books.is_some_and(|s| s.holds(path));
+    if shown_store.is_none() {
+        // A library folder holding the store folder lists its books too.
+        paths.retain(|path| !is_store(path));
+    }
     // Store books are EPUBs by their place alone; read them as such rather
     // than ask `BookFormat` for the folder again.
     let read = |path: &Path| if is_store(path) { epub::read(path) } else { read_metadata(path) };
@@ -397,7 +408,9 @@ pub fn scan_roots(
         let in_uncertain = || uncertain.iter().any(|p| cached.path.starts_with(p));
         if !found.contains(&cached.path) || in_uncertain() {
             let store_book = is_store(&cached.path);
-            if store_book && cached.drm_protected && shown_store.is_some() && !in_uncertain() {
+            // Hidden for protection or a failed read, it has no reading state.
+            let hidden = cached.drm_protected || cached.error.is_some();
+            if store_book && hidden && shown_store.is_some() && !in_uncertain() {
                 continue;
             }
             let mut b = cached.clone();

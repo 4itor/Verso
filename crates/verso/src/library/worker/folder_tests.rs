@@ -525,12 +525,21 @@ fn store_books_list_direct_files_and_show_once_read_and_readable() -> Result<()>
     let hidden = scan(&changed.index, off, &mut checkpoints);
     assert_eq!((hidden.index.books.len(), available(&hidden.index)), (4, vec![own.clone()]));
     assert_eq!(hidden_store_books(&hidden.index, Some(off)), 0);
-    // Gone: a protected one is dropped rather than kept as a tombstone, and
-    // leaves the count; a readable one keeps its entry, like any book.
+    // Storage away (the store folder's parent gone too): nothing is dropped.
+    let away = dir.path().join("kobo-away");
+    std::fs::rename(dir.path().join(".kobo"), &away)?;
+    let missing = scan(&changed.index, shown, &mut checkpoints);
+    assert!(book(&missing.index, &plain).is_some_and(|b| b.drm_protected));
+    std::fs::rename(&away, dir.path().join(".kobo"))?;
+    // Gone: a protected or unreadable one is dropped rather than kept as a
+    // tombstone, and leaves the count; a readable one keeps its entry, like
+    // any book.
     std::fs::remove_file(&plain)?;
     std::fs::remove_file(&locked)?;
+    std::fs::remove_file(&partial)?;
     let gone = scan(&changed.index, shown, &mut checkpoints);
     assert!(book(&gone.index, &plain).is_none());
+    assert!(book(&gone.index, &partial).is_none());
     assert!(book(&gone.index, &locked).is_some_and(|b| !b.available));
     assert_eq!(hidden_store_books(&gone.index, Some(shown)), 0);
     Ok(())
