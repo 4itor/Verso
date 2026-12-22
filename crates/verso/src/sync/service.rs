@@ -32,7 +32,8 @@
 //!   nothing backs off, and BookOrbit and Readest don't report it when
 //!   every book was rejected. A book whose record can't be read is skipped
 //!   the same way but stays pending; *Sync now* reports it only when no book
-//!   went through.
+//!   went through. So is a 409: Komga holds two copies of the book and can't
+//!   tell which is meant.
 //! - Readest takes EPUB books only ([`Config::takes`]): pulls, pushes,
 //!   backfill and wake sends skip a book it doesn't take, so PDFs and comics
 //!   cost no request; a pending PDF or comic found under Readest is dropped
@@ -1467,8 +1468,8 @@ impl Worker {
     /// Sends every pending position (open book first, then newest `local.at`
     /// first, tie-broken by `id`), each after reading the server's record.
     /// Stops at the first error, keeping the rest pending, except a book's
-    /// `PUT` 404/422 (or 400 under Readest) (dropped) or unreadable record
-    /// (kept): those skip it.
+    /// `PUT` 404/422 (or 400 under Readest) (dropped), or an unreadable
+    /// record or a 409 (kept): those skip it.
     fn flush(&mut self, config: &Config, open: Option<&Book>) -> Result<(), SyncError> {
         let open_id = open.map(|b| b.id.as_str());
         let mut ids: Vec<String> = self.state.pending.keys().cloned().collect();
@@ -1542,7 +1543,7 @@ impl Worker {
                 }
                 // One book's record says nothing about the others, nor
                 // about the network: no back-off (but see below).
-                Err(e @ (SyncError::Unreadable | SyncError::NotKept)) => {
+                Err(e @ (SyncError::Unreadable | SyncError::NotKept | SyncError::Status(409))) => {
                     log::info!("sync: book {id}: {}; keeping it for later", loggable(&e));
                     not_kept += usize::from(e == SyncError::NotKept);
                     unreadable = Some(e);
@@ -1780,6 +1781,11 @@ impl Worker {
             }
             Err(e @ SyncError::Network(_)) if self.deadline.is_some() => {
                 log::info!("sync: before sleep: {}", loggable(e));
+            }
+            // About one book (two copies of it on Komga), not the server.
+            Err(e @ SyncError::Status(409)) => {
+                log::info!("sync: {}", loggable(e));
+                self.backoff.succeed();
             }
             Err(SyncError::TooManyRequests { retry_after }) => {
                 log::info!("sync: the server is busy");

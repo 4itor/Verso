@@ -1376,10 +1376,22 @@ fn put_404_and_422_drop_book_without_backoff_and_surface_only_for_other_when_all
     }
 }
 
-/// A book whose record can't be read is skipped and kept pending while the
-/// rest go, without back-off; Sync now reports it only when nothing went.
+/// A book whose record can't be read, or that the server holds twice (409),
+/// is skipped and kept pending while the rest go, without back-off; Sync now
+/// reports it only when nothing went.
 #[test]
-fn an_unreadable_record_skips_only_its_book() {
+fn an_unreadable_record_or_a_409_skips_only_its_book() {
+    for error in [SyncError::Unreadable, SyncError::Status(409)] {
+        skips_only_its_book(error);
+    }
+    // Nor does checking such a book back off.
+    let t = setup(Some(Direction::Automatic));
+    lock(&t.fake.pull_errors).insert("a.epub".into(), SyncError::Status(409));
+    t.pull(Trigger::Open);
+    t.pull(Trigger::Open);
+    assert_eq!(t.fake.requests(), ["GET a.epub", "GET a.epub"]);
+}
+fn skips_only_its_book(error: SyncError) {
     let t = setup(Some(Direction::Automatic));
     let b_path = t.file("b.epub");
     let c_path = t.file("c.epub");
@@ -1388,7 +1400,7 @@ fn an_unreadable_record_skips_only_its_book() {
         opened("b", b_path, "/body/p[2]", 20),
         opened("c", c_path, "/body/p[3]", 10),
     ]);
-    lock(&t.fake.pull_errors).insert("b.epub".into(), SyncError::Unreadable);
+    lock(&t.fake.pull_errors).insert("b.epub".into(), error.clone());
     assert_eq!(t.sync_now(), Ok(()));
     let state = t.state();
     assert!(state.pushed.contains_key("a") && state.pushed.contains_key("c"));
@@ -1400,7 +1412,7 @@ fn an_unreadable_record_skips_only_its_book() {
     assert_eq!(t.fake.requests()[before..], ["GET a.epub", "PUT a.epub /body/p[4]", "GET b.epub"]);
 
     // Nothing else to send: Sync now reports it.
-    assert_eq!(t.sync_now(), Err(SyncError::Unreadable));
+    assert_eq!(t.sync_now(), Err(error));
     lock(&t.fake.pull_errors).clear();
     assert_eq!(t.sync_now(), Ok(()));
     assert!(t.state().pending.is_empty());

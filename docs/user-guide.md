@@ -1301,7 +1301,8 @@ Below them are the **Server** page, the **Sync options** page and **Sync now**.
 **Sync now** sends your place in the open book, sends any other positions that
 haven't been sent yet, and checks the open book. If the server's record for one
 book can't be read, that book is skipped and tried again next time, and the
-others are still sent. The same happens when the server accepts a book's first
+others are still sent. The same happens when the server answers 409 for a book,
+as Komga does when its library holds two copies of it, and when the server accepts a book's first
 position but then has no record of it. This usually means the address or
 username isn't the account you look at elsewhere, and the line under **Sync
 now** says so. If the server keeps none of the books Verso sends, automatic
