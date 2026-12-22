@@ -106,7 +106,7 @@ impl<'a> DrawCx<'a> {
     /// A small uppercase section label ("BUTTONS"), left-aligned.
     pub fn section_label(&mut self, text: &str, rect: Rect) {
         let style = self.theme.section;
-        self.text.line(self.canvas, &text.to_uppercase(), style, rect, HAlign::Left);
+        self.text.line(self.canvas, &self.l10n.upper(text), style, rect, HAlign::Left);
     }
 
     /// A battery outline filled to its level, or with a bolt while charging.

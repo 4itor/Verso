@@ -7,7 +7,8 @@ impl Books {
     /// are where a translation is longer than the room left of the battery
     /// on a 6" screen.
     pub(super) fn top_title_fit(&self, text: &mut crate::gfx::TextRenderer, title: &str, t: &Theme) -> TextStyle {
-        crate::ui::widgets::button::shrink_to_fit(text, title, top_title_style(t, self.screen), self.title_rect.w)
+        // Lower than a button label goes: Turkish "Ana sayfa" on a 6" screen.
+        crate::ui::widgets::button::shrink_to(text, title, top_title_style(t, self.screen), self.title_rect.w, 0.7)
     }
     /// Library folder header subtitle: `paste_reason_with(l10n)` whenever Paste
     /// is disabled, otherwise `"Scanning…"` or the smart folder/book count

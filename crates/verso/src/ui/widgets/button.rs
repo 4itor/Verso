@@ -37,10 +37,15 @@ pub fn fit_label(
 
 /// `style`, shrunk to at most 85% so `label` fits `width`, as button
 /// labels are; past that the label is cut short.
-pub fn shrink_to_fit(text: &mut TextRenderer, label: &str, mut style: TextStyle, width: i32) -> TextStyle {
+pub fn shrink_to_fit(text: &mut TextRenderer, label: &str, style: TextStyle, width: i32) -> TextStyle {
+    shrink_to(text, label, style, width, 0.85)
+}
+
+/// [`shrink_to_fit`] down to `least` of the size.
+pub fn shrink_to(text: &mut TextRenderer, label: &str, mut style: TextStyle, width: i32, least: f32) -> TextStyle {
     let fit = width as f32 / text.width(label, style).max(1.0);
     if fit < 1.0 {
-        style.size = (style.size * fit.max(0.85)).floor();
+        style.size = (style.size * fit.max(least)).floor();
     }
     style
 }
