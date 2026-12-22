@@ -1330,6 +1330,10 @@ On the **Server** page:
   With *Other*, **Test connection** says *"The address answered, but not as a
   sync server"*, because Verso reaches BookOrbit's website instead of its sync
   service.
+  For Komga, choose *Other* and enter your Komga address with `/koreader` at
+  the end. The username is an API key from your Komga account, and the password
+  can be anything. In Komga, the library needs its option to compute hashes for
+  KOReader turned on (see *Syncing with Komga* below).
   Enter the address the server finally answers at. If the server sends Verso
   on to another address, for example from `http://` to `https://` or to the
   same address with a slash at the end, **Test connection** and **Sync now**
@@ -1421,6 +1425,15 @@ positions. After you switch to another server or account, the first
 **Sync now** sends all your books again. If another device read further in a
 book on the new account, Verso offers that position instead of sending over
 it.
+
+### Syncing with Komga
+
+Things to know:
+
+- Komga remembers only the chapter in an EPUB, not the page. **Go there** takes
+  you to the start of the chapter the other device was in. PDFs and comics sync
+  to the page.
+- Komga doesn't say when a position was saved, so the card shows no time.
 
 ### Syncing with Readest
 

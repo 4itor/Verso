@@ -244,6 +244,8 @@ fn refused_keeps_the_newest_and_follows_the_login() {
     assert_eq!(state.refused["b1"].timestamp, 101, "an older record doesn't replace a newer one");
     state.refuse("b1", remote(900, "PHONE", Some("/b"), None), "me");
     assert_eq!(state.refused["b1"].timestamp, 900);
+    state.refuse("b1", remote(900, "TAB", Some("/c"), None), "me");
+    assert_eq!(state.refused["b1"].device_id, "TAB", "undated records share a number: the last read stays");
     state.refuse("b2", remote(1, "PHONE", None, Some(0.1)), "you");
     assert_eq!(state.refused.keys().collect::<Vec<_>>(), ["b2"], "another login starts over");
     let long = "/body/p".repeat(state::MAX_REFUSED_BYTES / 7);

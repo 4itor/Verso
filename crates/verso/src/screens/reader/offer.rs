@@ -40,11 +40,19 @@ pub(super) enum Source {
 }
 impl Source {
     /// When it was saved, Unix seconds: the sidecar's modified time, or the
-    /// server's timestamp.
+    /// server's timestamp. An undated record's number is far below any time,
+    /// so KOReader's position goes first and the server's comes up next open.
     pub fn at(&self) -> u64 {
         match self {
             Source::Koreader(p) => p.modified,
             Source::Server(r, _) => r.timestamp,
+        }
+    }
+    /// [`Self::at`] as the card shows it: None for an undated record.
+    fn shown_at(&self) -> Option<LocalDateTime> {
+        match self {
+            Source::Server(r, _) if r.undated => None,
+            _ => LocalDateTime::at(self.at()),
         }
     }
     pub fn position(&self) -> Option<&Position> {
@@ -322,7 +330,7 @@ impl Card {
         let device = crate::gfx::isolate_bidi(&dev_name);
         let title = l10n
             .fmt("offer-card-title", &[("device", device.into()), ("page", label.into()), ("percent", percent.into())]);
-        let age = now.zip(LocalDateTime::at(source.at())).map(|(now, at)| ago(at, now, l10n));
+        let age = now.zip(source.shown_at()).map(|(now, at)| ago(at, now, l10n));
         let ahead = page > here.1;
         let detail = match age {
             Some(age) => l10n.fmt(if ahead { "offer-ahead-at" } else { "offer-behind-at" }, &[("age", age.into())]),
@@ -735,7 +743,12 @@ mod tests {
         let card = Card::new(Source::Server(remote.clone(), 0), 213, "214", true, 62, (1, 4), None, &t, area, l10n);
         assert_eq!((card.title.as_str(), card.jump.as_ref()), ("Phone: p. 214 · 62%", None));
         remote.device.clear();
-        let card = Card::new(Source::Server(remote, 0), 213, "214", true, 62, (1, 4), None, &t, area, l10n);
+        let card = Card::new(Source::Server(remote.clone(), 0), 213, "214", true, 62, (1, 4), now, &t, area, l10n);
         assert_eq!(card.title, "Another device: p. 214 · 62%");
+        assert_eq!(card.detail, "3 days ago · ahead of this page");
+        // Komga's record has no time to show.
+        remote.undated = true;
+        let card = Card::new(Source::Server(remote, 0), 213, "214", true, 62, (1, 4), now, &t, area, l10n);
+        assert_eq!(card.detail, "Ahead of this page");
     }
 }

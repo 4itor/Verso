@@ -102,7 +102,7 @@
 use super::state::State;
 use super::{
     Config, Details, Key, Local, Login, Preset, ReadestLogin, Remote, Seen, Server, SyncError, WifiRule, fresh,
-    may_push,
+    may_push, next_number,
 };
 use crate::document::Position;
 use crate::lock::MutexExt;
@@ -1601,6 +1601,7 @@ impl Worker {
         let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &fingerprint));
         self.answered = true;
         let pushed = self.pushed(id, remote.as_ref(), Some(&local.position));
+        let remote = remote.map(|r| r.number(seen, pushed));
         let pre_timestamp = remote.as_ref().map(|r| r.timestamp);
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
@@ -1623,6 +1624,7 @@ impl Worker {
                 let readest = config.preset == Preset::Readest;
                 match self.server(config).push(key, &local, details.as_ref()) {
                     Ok(timestamp) => {
+                        let timestamp = timestamp.unwrap_or_else(|| next_number(seen, pushed));
                         let stale = readest && pre_timestamp.is_some_and(|t| t >= timestamp);
                         let kept = if first || stale {
                             self.in_time()?;
@@ -1631,7 +1633,8 @@ impl Worker {
                                 Err(SyncError::Status(404)) if readest => Ok(None),
                                 Err(e) => Err(e),
                             }?;
-                            back.map(|r| r.read_under(config.matching, key, &fingerprint)).filter(|r| !r.is_empty())
+                            back.map(|r| r.read_under(config.matching, key, &fingerprint).number(seen, pushed))
+                                .filter(|r| !r.is_empty())
                         } else {
                             None
                         };
@@ -1725,13 +1728,14 @@ impl Worker {
         if self.check_due == Some(generation) {
             self.check_due = None;
         }
+        let pushed = self.pushed(&book.id, remote.as_ref(), None);
+        let remote = remote.map(|r| r.number(book.seen.as_ref(), pushed));
         // The server is authoritative: what it has now, even nothing,
         // supersedes the record it had when it stopped our send.
         if self.state.refused.get(&book.id).is_some_and(|old| remote.as_ref() != Some(old)) {
             self.state.refused.remove(&book.id);
             self.save();
         }
-        let pushed = self.pushed(&book.id, remote.as_ref(), None);
         let ours = self.state.device_id.clone();
         self.reply(Reply::Pulled { generation, id: book.id.clone(), remote, pushed, ours });
         Ok(true)

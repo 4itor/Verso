@@ -28,6 +28,8 @@ pub(crate) struct Fake {
     /// Answers a `PUT` with a timestamp and keeps nothing (another
     /// account's or server's record, as far as the reader can tell).
     forget: Mutex<bool>,
+    /// Gives no times, as Komga: neither in a record nor for a `PUT`.
+    undated: Mutex<bool>,
     highlights: clippings::FakeClippings,
 }
 impl Fake {
@@ -60,10 +62,13 @@ impl Server for Handle {
                 remote.device = "Readest".into();
                 remote.device_id = "readest".into();
             }
+            if *lock(&self.0.undated) {
+                (remote.timestamp, remote.undated) = (0, true);
+            }
             remote
         }))
     }
-    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<u64, SyncError> {
+    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<Option<u64>, SyncError> {
         self.0.answer(format!("PUT {} {}", key.0, local.position.0))?;
         lock(&self.0.details).push(details.cloned());
         if let Some(err) = lock(&self.0.push_errors).get(&key.0).cloned() {
@@ -75,11 +80,11 @@ impl Server for Handle {
             *clock
         };
         if *lock(&self.0.forget) {
-            return Ok(timestamp);
+            return Ok(Some(timestamp));
         }
         let readest = self.3 == Preset::Readest;
         if readest && lock(&self.0.records).get(&key.0).is_some_and(|r| r.timestamp >= timestamp) {
-            return Ok(timestamp);
+            return Ok(Some(timestamp));
         }
         let remote = Remote {
             position: Some(local.position.clone()),
@@ -91,7 +96,7 @@ impl Server for Handle {
         };
         let linked = lock(&self.0.linked).clone().filter(|_| details.is_some() || readest);
         lock(&self.0.records).insert(key.0.clone(), linked.unwrap_or(remote));
-        Ok(timestamp)
+        Ok((!*lock(&self.0.undated)).then_some(timestamp))
     }
     fn check(&self) -> Result<(), SyncError> {
         self.0.answer("check".into())
@@ -351,6 +356,45 @@ fn our_own_record_is_overwritten_and_a_pull_carries_the_generation() {
         panic!("one pull reply for generation 7");
     };
     assert_eq!((id.as_str(), remote.device_id.as_str()), ("a", "KINDLE"));
+}
+
+/// Komga gives no times: our own record never stops a send, another
+/// device's stops it and is offered until dealt with, and after our next
+/// send that device is offered again, even back at the same place.
+#[test]
+fn a_server_without_times_still_orders_records() {
+    let mut t = setup(Some(Direction::Automatic));
+    *lock(&t.fake.undated) = true;
+    let offered = |t: &Setup| {
+        t.service.take_replies();
+        t.pull(Trigger::Open);
+        let [Reply::Pulled { remote: Some(remote), pushed, ours, .. }] = &t.service.take_replies()[..] else {
+            panic!("one record");
+        };
+        fresh(remote, ours, t.book.seen.as_ref(), *pushed).then(|| remote.clone())
+    };
+    t.push("/body/p[1]");
+    t.push("/body/p[2]");
+    assert_eq!(lock(&t.fake.records)["a.epub"].position, Some(Position("/body/p[2]".into())));
+    assert!(t.state().pending.is_empty() && offered(&t).is_none(), "ours");
+
+    for round in 0..2 {
+        t.record("PHONE", 0);
+        t.push("/body/p[3]");
+        assert_eq!(lock(&t.fake.records)["a.epub"].device_id, "PHONE", "not overwritten, round {round}");
+        let phone = offered(&t).expect("offered");
+        assert_eq!(t.state().refused.get("a"), Some(&phone), "the same record is still remembered");
+        t.book.seen = Some(Seen::of(&phone));
+        assert!(offered(&t).is_none(), "dealt with, round {round}");
+        t.push("/body/p[4]");
+        assert_eq!(lock(&t.fake.records)["a.epub"].device_id, "KINDLE", "sent over it, round {round}");
+    }
+
+    // Two moves of the phone without a send between.
+    t.record("PHONE", 0);
+    t.book.seen = offered(&t).as_ref().map(Seen::of);
+    lock(&t.fake.records).get_mut("a.epub").unwrap().position = Some(Position("/body/p[1]".into()));
+    assert!(offered(&t).is_some(), "moved back");
 }
 
 /// Each direction works on its own: checking asks at open and wake, sending
