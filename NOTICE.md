@@ -54,7 +54,7 @@ time (see `crates/crengine-sys/build.rs` and `crates/mupdf-sys/build.rs`).
 | Charis (serif font pack, a download) | `assets/font-packs/serif/Charis-*` | SIL Open Font License 1.1 |
 | Source Serif 4 (serif font pack, a download) | `assets/font-packs/serif/SourceSerif4-*` | SIL Open Font License 1.1 |
 | EB Garamond (serif font pack, a download) | `assets/font-packs/serif/EBGaramond-*` | SIL Open Font License 1.1 |
-| Atkinson Hyperlegible (sans-serif font pack, a download) | `assets/font-packs/sans/AtkinsonHyperlegible-*` | SIL Open Font License 1.1 |
+| Atkinson Hyperlegible Next (sans-serif font pack, a download) | `assets/font-packs/sans/AtkinsonHyperlegibleNext-*` | SIL Open Font License 1.1 |
 | Noto Serif (scripts font pack, a download) | `assets/font-packs/scripts/NotoSerif*`, `NotoSerif-LICENSE.txt` | SIL Open Font License 1.1 |
 | Padauk (scripts font pack, a download) | `assets/font-packs/scripts/Padauk-*`, `Padauk-LICENSE.txt` | SIL Open Font License 1.1 |
 | Noto Sans and Noto Sans CJK script fonts (desktop simulator only, not in releases) | `assets/fonts/sim-scripts/Noto*`, `Noto-LICENSE.txt` | SIL Open Font License 1.1 |

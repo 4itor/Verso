@@ -37,7 +37,7 @@ COMPONENTS = [
     {'id': 'fonts-serif', 'install': 'verso/fonts/serif', 'required': False,
      'name': 'Serif fonts', 'description': 'Charis, Source Serif 4, EB Garamond and Libron'},
     {'id': 'fonts-sans', 'install': 'verso/fonts/sans', 'required': False,
-     'name': 'Sans-serif font', 'description': 'Atkinson Hyperlegible'},
+     'name': 'Sans-serif font', 'description': 'Atkinson Hyperlegible Next'},
 ]
 # Module sizes, in random (incompressible) bytes, for realistic download sizes.
 SIZES = {'wordforms-ru': 2_800_000, 'fonts-serif': 4_800_000, 'fonts-sans': 1_500_000}

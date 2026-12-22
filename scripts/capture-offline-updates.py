@@ -36,7 +36,7 @@ COMPONENTS = [
      'name': 'Serif fonts', 'description': 'Charis, Source Serif 4, EB Garamond and Libron'},
     # Never installed on the old version: the Downloads scene installs it from its file.
     {'id': 'fonts-sans', 'install': 'verso/fonts/sans', 'required': False,
-     'name': 'Sans-serif font', 'description': 'Atkinson Hyperlegible'},
+     'name': 'Sans-serif font', 'description': 'Atkinson Hyperlegible Next'},
 ]
 OLD_COMPONENTS = [c for c in COMPONENTS if c['id'] != 'fonts-sans']
 KINDLE, KOBO = 'pw6', 'clara-bw'

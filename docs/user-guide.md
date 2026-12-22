@@ -1576,7 +1576,7 @@ and lists optional extras that updates then keep up to date:
 
 - Russian word forms
 - serif fonts: Charis, Source Serif 4, EB Garamond and Libron
-- Atkinson Hyperlegible
+- Atkinson Hyperlegible Next
 - **Scripts** fonts for Thai, Armenian, Georgian, Khmer, Myanmar, Ethiopic,
   Sinhala, Gurmukhi and Odia. Arabic, Hebrew, Indic and CJK text already uses
   the Kindle's own fonts, in the interface, the lookup card and books.
