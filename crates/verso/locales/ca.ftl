@@ -921,6 +921,7 @@ settings-what-format-tags = les etiquetes de format
 settings-what-settings = la configuració
 settings-what-skip-hidden = l’omissió de seccions ocultes
 settings-what-sleep-screen = la pantalla de repòs
+settings-what-store-books = els llibres de la botiga
 settings-what-stretch-covers = l’estirament de les cobertes
 settings-what-sync-address = l’adreça de sincronització
 settings-what-sync-options = les opcions de sincronització
@@ -1133,6 +1134,13 @@ library-folders-count =
         [one] { $count } carpeta
        *[other] { $count } carpetes
     }
+library-store-books = Llibres de la botiga
+library-store-books-folder = Llibres de la botiga
+library-store-books-note =
+    { $count ->
+        [one] S’amaga { $count } llibre protegit amb DRM.
+       *[other] S’amaguen { $count } llibres protegits amb DRM.
+    }
 library-covers-grids = Quadrícules de cobertes
 library-covers-stacked = Cobertes apilades
 library-covers-latest = Cobertes més recents
@@ -1147,6 +1155,7 @@ library-covers-formats = formats
 library-koreader-import = importació de KOReader
 library-kw-folders = llibres, ubicació, afegeix una carpeta
 library-kw-text-files = txt, text sense format
+library-kw-store-books = kobo, kepub, drm, protegits, ocults
 library-kw-home = recents, estadístiques, estadístiques de lectura
 library-kw-covers = miniatures, distintius, estira, proporció, marges
 library-kw-koreader = progrés, posicions, koreader
@@ -2261,6 +2270,7 @@ web-books-empty = Encara no hi ha llibres a la biblioteca.
 web-books-formats = Admet els formats .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown i .txt.
 web-books-group-loose = Llibres fora de les carpetes
 web-books-group-root-loose = { $root } (fora de carpetes)
+web-books-group-store-books = Llibres de la botiga
 web-books-readonly = Els llibres són de només lectura fins que Verso es reiniciï, perquè has modificat les seves dades a «Fitxers». Toca «Fet» al { $device } i després «Reinicia».
 web-books-search-empty = Cap llibre coincideix amb «{ $query }».
 web-cancel = Cancel·la
