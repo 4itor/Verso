@@ -12,7 +12,7 @@ decimal-separator = ,
 ## Common Actions & Switches
 
 action-cancel = İptal
-action-done = Bitti
+action-done = Tamam
 action-ok = Tamam
 action-reset-default = Varsayılana sıfırla
 action-save = Kaydet
@@ -232,10 +232,10 @@ sort-series = Seri
 sort-recently-read = Son okunan
 sort-recently-added = Son eklenen
 bar-item-chapter-title = Bölüm başlığı
-bar-item-chapter-pages-left = Bölüm ve kalan sayfalar
+bar-item-chapter-pages-left = Bölüm ve kalan sayfa
 bar-item-book-title = Kitap başlığı
 bar-item-author = Yazar
-bar-item-pages-left = Bölümde kalan sayfalar
+bar-item-pages-left = Bölümde kalan sayfa
 bar-item-page-in-chapter = Bölümdeki sayfa
 bar-item-time-left-chapter = Bölümde kalan süre
 bar-item-percent = Yüzde
@@ -290,9 +290,9 @@ update-err-stale = Sunucu, daha önce sunulandan daha eski bir sürüm verdi; yo
 update-err-unread = Verso’nun güncelleme kayıtları okunamadı. Bir dakika sonra yeniden deneyin.
 update-err-unknown = Son denetim başarısız oldu.
 update-status-checking = Denetleniyor…
-update-status-error-tried = Denendi: { $tried }: { $error }
+update-status-error-tried = Denendi ({ $tried }): { $error }
 update-status-error-checked = { $error } Son denetim: { $checked }.
-update-status-error-tried-checked = Denendi: { $tried }: { $error } Son denetim: { $checked }.
+update-status-error-tried-checked = Denendi ({ $tried }): { $error } Son denetim: { $checked }.
 update-status-available = Verso { $version } kullanılabilir, indirme boyutu { $size }.
 update-status-available-checked = Verso { $version } kullanılabilir, indirme boyutu { $size }. Denetlendi: { $checked }.
 update-status-available-skipped = Verso { $version } kullanılabilir, indirme boyutu { $size }. Bu sürümü atladınız.
@@ -324,7 +324,7 @@ update-dl-err-wifi-off = Ayarlar → Wi-Fi ve aktarım bölümünden Wi-Fi’yi 
 update-dl-err-not-connected = Wi-Fi açık ama henüz bir ağa katılmadı. Birazdan yeniden deneyin.
 update-dl-err-manifest = Sürüm bilgileri bozuk olduğu için hiçbir şey indirilmedi. Daha sonra yeniden deneyin.
 update-dl-err-unsigned = Sürüm Verso tarafından imzalanmadığı için hiçbir şey indirilmedi.
-update-dl-err-low-battery = Pil { $percent }% seviyesinde. Güncellemek için { $min }%’e kadar şarj edin ya da şarj aletine takın.
+update-dl-err-low-battery = Pil %{ $percent } seviyesinde. Güncellemek için en az %{ $min } seviyesine kadar şarj edin ya da şarj aletine takın.
 update-dl-err-no-space = Güncelleme için { $device } cihazında { $size } daha yer gerekiyor. Bazı kitapları silip yeniden deneyin.
 update-dl-err-disk-full = İndirme sırasında { $device } cihazının belleği doldu. Bazı kitapları silip yeniden deneyin.
 update-dl-err-up-to-date = Verso zaten güncel.
@@ -352,7 +352,7 @@ dict-dl-err-catalog-unsigned = Sözlük listesi Verso tarafından imzalanmamış
 dict-dl-err-stale = Sunucu daha eski bir sözlük listesi gönderdi; yok sayıldı.
 dict-dl-err-not-offered = Bu sözlük artık sunulmuyor.
 dict-dl-err-update-verso = Bu sözlük, Verso { $version } veya daha yeni bir sürüm gerektiriyor.
-dict-dl-err-low-battery = Pil { $percent }% seviyesinde. En az { $min }%’e kadar şarj edin ya da bir şarj aleti bağlayın.
+dict-dl-err-low-battery = Pil %{ $percent } seviyesinde. En az %{ $min } seviyesine kadar şarj edin ya da bir şarj aleti bağlayın.
 dict-dl-err-no-space = Bunun için { $needed } boş yer gerekiyor, ama { $free } boş. Önce bazı kitapları ya da sözlükleri silin.
 dict-dl-err-disk-full = Bellek doldu. Biraz yer açıp yeniden deneyin.
 dict-dl-err-download = İndirme durdu. Kaldığı yerden devam etmek için yeniden deneyin.
@@ -386,7 +386,7 @@ net-err-ssh-stop-wifi-on = SSH durdurulamadı. Wi-Fi açık bırakıldı.
 net-err-ssh-start = SSH başlatılamadı
 net-err-ssh-stop = SSH durdurulamadı
 ssh-not-installed = Kurulu değil ({ $path } eksik)
-ssh-no-keys = SSH anahtarı yok: { $path } klasörüne bir tane ekleyin
+ssh-no-keys = SSH anahtarı yok: { $path } dosyasına bir tane ekleyin
 
 ## App Shell, Prompts, Sleep, Reports & Screenshots
 
@@ -403,12 +403,12 @@ usb-title = USB bağlandı
 usb-message =
     { $device ->
         [Kindle] Verso, şarj olurken kitaplarınızı kullanılabilir tutar. Bilgisayarınızdan kitap aktarmak için çıkın.
-       *[other] Verso, şarj olurken kitaplarınızı kullanılabilir tutar. Bilgisayarınıza bağlanıp kitap aktarmak için { $device } cihazından çıkın.
+       *[other] Verso, şarj olurken kitaplarınızı kullanılabilir tutar. Bilgisayarınıza bağlanıp kitap aktarmak için { $device } cihazına dönün.
     }
 usb-exit-button =
     { $device ->
         [Kindle] Bilgisayara bağlanmak için çık
-       *[other] { $device } cihazından çık
+       *[other] { $device } cihazına dön
     }
 usb-keep-reading = Okumaya devam et
 sleep-refused-downloading = Güncelleme indirilirken uyku moduna geçilemez
@@ -451,7 +451,7 @@ developer-keep-awake-error = Uyanık tut değiştirilemedi
 
 ## Top Drawer & Rotation
 
-tile-dark-mode = Karanlık mod
+tile-dark-mode = Karanlık
 tile-orientation = Yön
 tile-refresh = Yenile
 tile-transfer = Wi-Fi aktarımı
@@ -464,7 +464,7 @@ tile-report = Rapor
 tile-page-animation = Sayfa çevirme animasyonu
 tile-swap-page-buttons = Sayfa düğmelerini değiştir
 tile-sync = İlerleme eşitlemesi
-tile-screenshot = Ekran görüntüsü
+tile-screenshot = Yakala
 tile-about = Hakkında
 drawer-turning-on = Açılıyor…
 drawer-turning-off = Kapanıyor…
@@ -487,7 +487,7 @@ drawer-to-device = { $device } cihazına
 drawer-problem-report = Sorun raporu
 drawer-ram-cpu = RAM ve CPU
 drawer-tile-animation = Animasyon
-drawer-tile-swap-keys = Tuşları değiştir
+drawer-tile-swap-keys = Tuş takası
 drawer-tile-sync = Eşitle
 drawer-in-seconds = { $seconds } saniye içinde
 drawer-wifi-off = Wi-Fi kapalı
@@ -506,7 +506,7 @@ orientation-landscape-left = Yatay, sol
 orientation-portrait-flipped = Dikey, baş aşağı
 orientation-landscape-flipped = Yatay, baş aşağı
 rotation-tap-top = Üst olması gereken kenara dokunun.
-rotation-auto-rotate = Otomatik döndürme
+rotation-auto-rotate = Otomatik dönüş
 keyboard-search = Ara
 pager-counter = { $current } / { $total }
 
@@ -552,7 +552,7 @@ folder-picker-title = Klasör ekle
 folder-open-error = Bu klasör açılamadı.
 folder-up-to = Üst: { $folder }
 folder-no-subfolders = Alt klasör yok
-folder-choice-no-books = Bu { $device } cihazında henüz kitap yok. Verso; EPUB, PDF, FB2, TXT, çizgi roman ve Markdown açar, ama Amazon’un AZW3, KFX ya da MOBI kitaplarını açmaz. Bilgisayardan ya da telefondan Wi-Fi ile birkaç kitap gönderin.
+folder-choice-no-books = { $device } cihazında henüz kitap yok. Verso EPUB, PDF, FB2, TXT, çizgi roman ve Markdown açar, ama Amazon’un AZW3, KFX ya da MOBI kitaplarını açmaz. Wi-Fi ile kitap gönderin.
 folder-choice-loose-cap = { $device } cihazının en üstünde, hiçbir klasörde olmayan 1.000’den fazla kitap var. Verso buraya bakmaz. Bunları USB ile ya da Wi-Fi aktarımındaki Dosyalar ile bir klasöre taşıyın.
 folder-choice-loose =
     { $count ->
@@ -590,7 +590,7 @@ dict-folders-limit = Çok fazla dosya · { $count }
 dict-folders-always-included = Her zaman dahil · { $status }
 dict-folders-limit-detail = Verso burada taramayı durdurdu, bu yüzden bazı sözlükler eksik olabilir.
 dict-folders-verso-detail = Verso kendi klasörünü her zaman tarar. StarDict sözlüklerini buraya, herhangi bir alt klasöre kopyalayın.
-dict-folders-downloads-detail = Sözlükler bölümünden alınan sözlükler buraya kurulur. Kaldırmak için orada kaldırın.
+dict-folders-downloads-detail = Sözlük indir bölümünden alınan sözlükler buraya kurulur. Onları orada kaldırın.
 dict-folders-list-heading = Sözlükler:
 dict-folders-config-error = Sözlük klasörü ayarları okunamadı, bu yüzden yalnızca Verso’nun klasörü taranıyor. Bir klasör eklemek bunları değiştirir. { $error }
 dict-folders-note = Verso bu klasörleri ve alt klasörlerini tarar. Bir klasörü kaldırmak hiçbir şeyi silmez. Ayrıntılar için bir klasöre dokunun.
@@ -636,7 +636,7 @@ ko-import-empty = KOReader ilerlemesi ya da vurgusu bulunamadı.
 ko-import-empty-note = KOReader, her kitabın ilerlemesini ve vurgularını kitabın yanındaki .sdr klasöründe tutar.
 ko-import-found-progress =
     { $count ->
-       *[other] { $count } kitap için KOReader ilerlemesi bulundu:
+       *[other] { $count } kitap için KOReader ilerlemesi:
     }
 ko-import-not-started =
     { $count ->
@@ -666,7 +666,7 @@ ko-import-dnf-only =
     { $count ->
        *[other] { "    " }{ $count } yarım bırakıldı olarak işaretlendi
     }
-ko-import-finished-and-dnf = { "    " }{ $finished } bitti, { $dnf } yarım bırakıldı olarak işaretlendi
+ko-import-finished-and-dnf = { "    " }{ $finished } bitti, { $dnf } yarım bırakıldı
 ko-import-hl-count =
     { $count ->
        *[other] { $count } vurgu
@@ -683,7 +683,7 @@ ko-import-with-highlights = { $books } kitapta yeni vurgular: { $kinds }
 ko-import-unreadable = { $count } kitap okunamadı: { $names }
 ko-import-unreadable-more = { $count } kitap okunamadı: { $names } ve { $more } tane daha
 ko-import-note-up-to-date = İçe aktarılacak bir şey yok: Verso’da zaten hepsi var.
-ko-import-note-one-way = Tek yönlü içe aktarıldı; KOReader’ın dosyaları değiştirilmedi.
+ko-import-note-one-way = Tek yönlü aktarıldı; KOReader dosyaları değişmedi.
 
 ## Updates, Rollback & What's New
 
@@ -874,7 +874,8 @@ settings-what-format-tags = biçim etiketleri
 settings-what-settings = ayarlar
 settings-what-skip-hidden = gizli bölümleri atlama
 settings-what-sleep-screen = uyku ekranı
-settings-what-stretch-covers = kapakları gerdir
+settings-what-store-books = mağaza kitapları
+settings-what-stretch-covers = kapakları gerdirme
 settings-what-sync-address = eşitleme adresi
 settings-what-sync-options = eşitleme seçenekleri
 settings-what-sync-password = eşitleme parolası
@@ -931,7 +932,7 @@ advanced-shaping-full = Tam
 advanced-shaping-light = Hafif
 advanced-shaping-full-note = Ligatürlü HarfBuzz; “fi” ve “Th” gibi ligatürler ve Arapça ya da Hintçe gibi yazılar için tam destek. Bir kitabı yerleştirmesi en yavaş olan seçenek.
 advanced-shaping-light-note = Kerninglı HarfBuzz, ama ligatür yok; kitaplar %10–30 daha hızlı yerleşir. Arapça, İbranice ve diğer karmaşık yazılar otomatik olarak Tam’ı kullanır. Varsayılan.
-advanced-shaping-freetype-note = En basit şekillendirme. Kitaplar yaklaşık üç kat hızlı yerleşir, ama ligatür yoktur ve aralık ile tire ile bölme daha kaba görünebilir.
+advanced-shaping-freetype-note = En basit şekillendirme. Kitaplar yaklaşık üç kat hızlı yerleşir, ama ligatür yoktur ve aralık ile heceleme daha kaba görünebilir.
 advanced-summary-shaping = { $shaping } metin şekillendirme
 advanced-summary-hanging = asılı noktalama
 advanced-summary-confirm-exit = çıkış onayı
@@ -959,11 +960,11 @@ advanced-kw-developer = hata ayıklama
 
 ## Settings: Dark Mode & Display & Interface
 
-dark-preset-fewer-flashes = Daha az parlama
+dark-preset-fewer-flashes = Az parlama
 dark-preset-fewer-flashes-note = Karanlık mod hiç parlamaz. Sayfalarda ve resimlerde hayalet görüntü birikir.
 dark-preset-balanced = Dengeli
 dark-preset-balanced-note = Açık moddaki kadar sık parlar ve resimlerde yalnızca değişen kısımlar. Varsayılan.
-dark-preset-less-ghosting = Daha az hayalet görüntü
+dark-preset-less-ghosting = Az hayalet
 dark-preset-less-ghosting-note = Her 12 sayfada, bölüm başlarında ve resimlerde parlar. En az hayalet görüntü.
 dark-preset-custom = Özel
 dark-preset-custom-note = Kendi karışımınız. Bir ön ayara dokunarak ondan başlayın.
@@ -971,7 +972,7 @@ dark-use = Karanlık modu kullan
 dark-preset = Ön ayar
 dark-preset-search = Karanlık mod ön ayarı
 dark-full-refresh = Tam yenileme
-dark-refresh-as-light = Açık moddaki gibi
+dark-refresh-as-light = Açık mod
 dark-refresh-every-6 = Her 6
 dark-refresh-every-12 = Her 12
 dark-refresh-every-24 = Her 24
@@ -989,7 +990,7 @@ dark-kw-refresh = hayalet görüntü, parlama
 dark-kw-pictures = parlama, görseller
 display-auto-rotate-portrait = Dikeyde otomatik döndür
 display-auto-rotate-landscape = Yatayda otomatik döndür
-display-summary-no-refresh = tam yenileme yok
+display-summary-no-refresh = yenileme yok
 display-summary-refresh-every-page = her sayfada tam yenileme
 display-summary-refresh-every-pages =
     { $count ->
@@ -1081,6 +1082,12 @@ library-folders-count =
     { $count ->
        *[other] { $count } klasör
     }
+library-store-books = Mağaza kitapları
+library-store-books-folder = Mağaza kitapları
+library-store-books-note =
+    { $count ->
+       *[other] { $count } DRM korumalı kitap gizli.
+    }
 library-covers-grids = Kapak ızgaraları
 library-covers-stacked = Üst üste kapaklar
 library-covers-latest = Son kapaklar
@@ -1095,6 +1102,7 @@ library-covers-formats = biçimler
 library-koreader-import = KOReader içe aktarma
 library-kw-folders = kitaplar, konum, klasör ekle
 library-kw-text-files = txt, düz metin
+library-kw-store-books = kobo, kepub, drm, korumalı, gizli
 library-kw-home = son okunanlar, istatistik, okuma istatistikleri
 library-kw-covers = küçük resimler, rozetler, gerdirme, en boy oranı, kenar boşlukları
 library-kw-koreader = ilerleme, konumlar, koreader
@@ -1220,7 +1228,7 @@ covers-kw-previews = küçük resimler
 covers-kw-stretch = en boy oranı, kenar boşlukları, kenarlıklar, sığdırma
 covers-kw-series = rozetler
 covers-format-tags = Kitaplardaki biçimler
-covers-format-tags-note = PDF, CBZ, FB2 ve diğer biçimleri kapaklarda ve Liste görünümünde gösterir. En yaygın biçim olan EPUB gösterilmez.
+covers-format-tags-note = PDF, CBZ, FB2 ve diğer biçimleri kapaklarda ve Listede gösterir. En yaygını olan EPUB gösterilmez.
 covers-kw-formats = pdf, epub, cbz, fb2, dosya türü, uzantı, rozetler
 progress-style-solid = Düz
 progress-style-dotted = Noktalı
@@ -1271,7 +1279,7 @@ zones-summary-mark = okuma işareti kapalı
 zones-label = Dokunma alanları
 zones-corner = Yer imi eklemek için sağ üst köşeye dokunun
 zones-reading-mark = Bir satırı işaretlemek için bir kenar boşluğuna uzun basın
-zones-rtl = RTL kitaplarda sayfa çevirmeyi ters çevir
+zones-rtl = Sağdan sola kitaplarda sayfa çevirmeyi ters çevir
 zones-rtl-note = Arapça, İbranice ve diğer sağdan sola yazılan kitaplarda dokunma, kaydırma, sayfa animasyonu, ilerleme çubuğu ve menü kaydırıcısı sağdan sola çalışır.
 zones-kw-label = dokunma, sayfa çevirme, solak
 zones-kw-corner = yer imini kaldır
@@ -1285,7 +1293,7 @@ pages-book = Kitap sayfaları
 pages-summary-notes-out = notlar ilerlemenin dışında
 pages-summary-notes-skipped = notlar atlandı
 pages-numbers = Sayfa numaraları
-pages-numbers-note = İçindekiler, Okuyucu menüsü ile vurgu ve arama sonuçlarının listelerinde kullanılır. Kitapta varsa kitap sayfaları yayıncının sayfalarıdır.
+pages-numbers-note = İçindekiler’de, Okuyucu menüsünde ve vurgu ile arama sonuçlarının listelerinde kullanılır. Kitapta varsa kitap sayfaları yayıncının sayfalarıdır.
 pages-hide-notes = Notları ilerlemenin dışında bırak
 pages-hide-notes-note = Notları işaretlenmiş kitaplar için; İçindekiler bunu tek bir kitap için ayarlar.
 pages-skip-hidden = Sayfa çevirirken gizli bölümleri atla
@@ -1365,8 +1373,8 @@ sleep-pictures-note =
 sleep-pictures-note-skipped =
     { $ready ->
         [0] Hazır resim yok: bunun yerine kitap kapağı gösterilir
-       *[other] { $ready } resim hazır, { $skipped } atlandı
-    }. { $folder }
+       *[other] { $ready } resim hazır
+    }, { $skipped } atlandı. { $folder }
 sleep-kw-show = ekran koruyucu, duvar kağıdı, kapak, resimler
 sleep-kw-cover-fill = ekran koruyucu, kırp, yakınlaştır, ölçek, çubuklar, sığdır
 sleep-kw-cover-background = ekran koruyucu, beyaz, siyah, çubuklar
@@ -1494,7 +1502,7 @@ sync-search = İlerleme eşitlemesi
 sync-off-note = BookOrbit ya da KOReader eşitleme sunucusu üzerinden; bir telefonda, web okuyucuda ya da başka bir e-okuyucuda kaldığınız yerden devam edin.
 sync-check-server = Sunucuyu denetle
 sync-send-position = Konumumu gönder
-sync-options-row = Eşitleme seçenekleri
+sync-options-row = Seçenekler
 sync-kw-sync = eşitleme, konum, bookorbit, koreader, crosspoint, readest, sunucu
 sync-kw-check = eşitleme, otomatik, elle, çek
 sync-kw-send = eşitleme, otomatik, elle, it
@@ -1558,8 +1566,8 @@ sync-opt-minutes =
     { $count ->
        *[other] { $count } dk
     }
-sync-opt-never = Hiçbir zaman
-sync-opt-always = Her zaman
+sync-opt-never = Asla
+sync-opt-always = Daima
 sync-opt-open-only = yalnızca açılışta
 sync-opt-wake-only = yalnızca uyanınca
 sync-opt-checks-off = denetimler kapalı
@@ -1663,7 +1671,7 @@ dicts-note-sets = Değişiklikler hemen kaydedilir. Yönetmek için bir satıra 
 dicts-note-warnings = Bazı klasörlerde ya da tercihlerde sorunlar var. Ayrıntılar için buraya dokunun.
 dicts-note-wordforms = Bir sözlükte kelimenin girdisi yoksa temel biçimlerini bulmak için kullanılır. Ayrıntılar için bir satıra dokunun.
 dicts-problems-title = Sözlük sorunları
-dicts-rename = Yeniden adlandır
+dicts-rename = Adını değiştir
 dicts-rescan = Yeniden tara
 dicts-retry-reading = Okumayı yeniden dene
 dicts-save-prefs-error = Sözlük tercihleri kaydedilemedi: { $error }
@@ -1717,6 +1725,7 @@ lookup-bar-translate = Çevir
 lookup-bar-wiki = Vikipedi
 lookup-base-forms-of =
     { $count ->
+        [one] “{ $query }” kelimesinin temel biçimi
        *[other] “{ $query }” kelimesinin temel biçimleri
     }
 lookup-char-count =
@@ -1918,7 +1927,7 @@ calibre-connected-note = { $host } üzerinde. Calibre’dan kitap gönderin; kit
 calibre-not-found-title = Calibre bulunamadı
 calibre-not-found-note = Calibre’da Bağlan/paylaş’a, ardından Kablosuz cihaz bağlantısını başlat’a tıklayın. Bilgisayarınız aynı Wi-Fi ağında olmalı. Hâlâ bulunamıyorsa Ayarlar → Kitaplık → Calibre bölümüne calibre’ın adresini yazın.
 calibre-failed-address-title = Calibre’ın adresi geçersiz
-calibre-failed-address-note = Ayarlar → Kitaplık → Calibre bölümünden kontrol edin. 192.168.1.20:9090 gibi görünmeli.
+calibre-failed-address-note = Ayarlar → Kitaplık → Calibre bölümünden denetleyin. 192.168.1.20:9090 gibi görünmeli.
 calibre-failed-connect-title = { $host } adresine bağlanılamadı
 calibre-failed-connect-note = Calibre’ın kablosuz cihaz bağlantısının hâlâ açık olduğunu denetleyip yeniden deneyin.
 calibre-failed-connect-typed-note = Ayarlar → Kitaplık → Calibre bölümünden calibre’ın adresini ve kablosuz cihaz bağlantısının açık olduğunu denetleyin.
@@ -1928,7 +1937,7 @@ calibre-failed-lost-note = Calibre ya da Wi-Fi ağı yanıt vermeyi kesti.
 calibre-ended-title = Calibre bağlantıyı kesti
 calibre-ended-note = Calibre bağlantıyı sonlandırdı.
 calibre-wrong-password-title = Parola yanlış
-calibre-wrong-password-note = Calibre bir parola istiyor. Ayarlar → Kitaplık → Calibre bölümünden kontrol edin.
+calibre-wrong-password-note = Calibre bir parola istiyor. Ayarlar → Kitaplık → Calibre bölümünden denetleyin.
 calibre-busy-title = Calibre meşgul
 calibre-busy-note = Calibre, { $device } cihazına bağlı. Orada bağlantıyı kesip yeniden deneyin.
 calibre-busy-another = başka bir cihaz
@@ -2092,16 +2101,16 @@ stats-goal-pages-left =
     }
 stats-goal-pages-pill =
     { $count ->
-       *[other] Hedef: { $goal } sayfa
+       *[other] Hedef { $goal } sayfa
     }
 stats-goal-pages-today-progress =
     { $count ->
-       *[other] Bugün: { $done } / { $goal } sayfa
+       *[other] Bugün { $done }/{ $goal } sayfa
     }
 stats-goal-pill = Hedef: { $goal }
-stats-goal-today-progress = Bugün: { $done } / { $goal }
+stats-goal-today-progress = Bugün { $done }/{ $goal }
 stats-group-by-book = Kitaba göre grupla
-stats-kpi-avg-day = Okuma gününe ort.
+stats-kpi-avg-day = Günlük ort.
 stats-kpi-books-finished = Bitirilen kitap
 stats-kpi-days-read = Okunan gün
 stats-kpi-pages-read = Okunan sayfa
@@ -2157,7 +2166,7 @@ stats-thousands-sep = .
 stats-title = Okuma istatistikleri
 stats-under-min-short = <1dk
 stats-untimed-finished = Bitti olarak işaretlendi. Verso’da okuma süresi kaydedilmedi (içe aktarıldı ya da daha önce bitirildi).
-stats-untimed-finished-on = { $date } tarihinde bitti olarak işaretlendi. Verso’da okuma süresi kaydedilmedi (içe aktarıldı ya da daha önce bitirildi).
+stats-untimed-finished-on = { $date } tarihinde bitti olarak işaretlendi. Okuma süresi kaydedilmedi (içe aktarıldı ya da önceden bitirildi).
 stats-untitled = Adsız
 stats-zero-mins = 0 dk
 
@@ -2180,6 +2189,7 @@ web-books-empty = Kitaplıkta henüz kitap yok.
 web-books-formats = .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown ve .txt dosyalarını kabul eder.
 web-books-group-loose = Klasörsüz kitaplar
 web-books-group-root-loose = { $root } (klasörsüz)
+web-books-group-store-books = Mağaza kitapları
 web-books-readonly = Dosyalarda verilerinizi değiştirdiğiniz için Verso yeniden başlayana kadar kitaplar salt okunur. { $device } üzerinde Tamam’a dokunun, sonra Yeniden başlat’a basın.
 web-books-search-empty = “{ $query }” ile eşleşen kitap yok.
 web-cancel = İptal
@@ -2285,7 +2295,7 @@ web-folder-create-failed = Klasör oluşturulamadı.
 web-folder-created = “{ $name }” klasörü oluşturuldu.
 web-folder-empty = Bu klasör boş.
 web-folder-holds = Bu klasörde { $files } ve { $folders } var ({ $size }). İçindeki her şey silinir.
-web-folder-holds-more = Bu klasörde { $files } ve { $folders } fazlası var ({ $size }). İçindeki her şey silinir.
+web-folder-holds-more = Bu klasörde { $files } ve { $folders } dışında da öğeler var ({ $size }). İçindeki her şey silinir.
 web-folder-name-placeholder = Klasör adı
 web-folder-open-failed = Bu klasör açılamadı.
 web-folder-readonly = Bu klasör salt okunur.
@@ -2401,7 +2411,7 @@ web-shots-count =
     { $count ->
        *[other] { $count } ekran görüntüsü
     }
-web-shots-empty = Henüz ekran görüntüsü yok. { $device } cihazında, 3 saniye sonra yakalamak için üst çekmecedeki Ekran görüntüsü kutucuğuna dokunun.
+web-shots-empty = Henüz ekran görüntüsü yok. { $device } cihazında, 3 saniye sonra yakalamak için üst çekmecedeki Yakala kutucuğuna dokunun.
 web-shots-newest = En yeni
 web-shots-oldest = En eski
 web-shots-sort-label = Ekran görüntülerini sırala
@@ -2499,7 +2509,7 @@ font-more-faces = { $faces } · { $size } indirme
 font-more-size = { $size } indirme
 reader-menu-contents = İçindekiler
 reader-menu-notes = Notlar
-reader-menu-view = Görünüm
+reader-menu-view = Sayfa
 reader-menu-layout = Düzen
 layout-title = Sayfa düzeni
 layout-bar-top = Üst çubuk
@@ -2515,8 +2525,8 @@ layout-picker-nothing = Yok
 layout-bars-cap = ÇUBUKLAR
 layout-progress-line-cap = İLERLEME ÇİZGİSİ
 layout-chapter-marks = Bölüm işaretleri
-layout-margins-cap = KENAR BOŞLUKLARI
-layout-margins-mm-cap = KENAR BOŞLUKLARI (MM)
+layout-margins-cap = KENARLAR
+layout-margins-mm-cap = KENARLAR (MM)
 layout-reset = Sıfırla
 layout-two-pages = Yatayda iki sayfa
 layout-text-to-footer = Metni alt bilgiye uzat
@@ -2524,7 +2534,7 @@ layout-tap-slot-hint = Neyin gösterileceğini değiştirmek için bir alana dok
 reader-opening-book = Kitap açılıyor
 reader-laying-out = Sayfalar düzenleniyor…
 reader-book-fallback = Kitap
-reader-save-place-error = Yerinizi kaydedemedi
+reader-save-place-error = Yeriniz kaydedilemedi
 reader-save-text-error = Metin ayarları kaydedilemedi
 reader-open-picture-error = Bu resim açılamadı
 reader-no-panels-found = Bu sayfada kare bulunamadı
@@ -2565,7 +2575,7 @@ search-submit = Ara
 search-return = Dön
 search-return-page = { $page }. sayfaya dön
 search-result-page = { $chapter } · s. { $page }
-search-results = Sonuçlar
+search-results = Sonuç
 search-show-bar = Çubuğu göster
 search-counter = { $current } / { $total }
 search-prompt = Bir kelime ya da ifade yazın
@@ -2661,16 +2671,16 @@ book-details-language = Dil: { $language }
 book-details-metadata-error = Meta veri hatası: { $error }
 book-details-series = Seri: { $series }
 book-details-status = Durum: { $status }
-book-details-status-pinned = Durum: { $status } (Ana sayfaya sabitli)
+book-details-status-pinned = Durum: { $status } (Ana sayfaya sabitlendi)
 book-details-status-removed = Durum: { $status } (Ana sayfadan kaldırıldı)
 book-details-title = Ayrıntılar
 book-stats-days-read = Okunan gün: { $days }
-book-stats-first-read = İlk okuma: { $date }
+book-stats-first-read = İlk okunma: { $date }
 book-stats-heading = Okuma istatistikleri
 book-stats-pace = Okuma hızı: dakikada { $pace } kelime
 book-stats-pages-read = Okunan sayfa: { $pages }
 book-stats-time-read = Okuma süresi: { $duration }
-book-status-did-not-finish = Bitirilmedi
+book-status-did-not-finish = Yarım bırakıldı
 book-status-finished = Bitti
 book-status-new = Yeni
 book-status-rereading = yeniden okunuyor %{ $percent }
@@ -2690,11 +2700,11 @@ home-folder-missing = Verso kitaplık klasörünüzü bulamıyor. Adı değişti
 home-no-books = Henüz kitap yok. Verso; EPUB, PDF, FB2, çizgi roman, Markdown ve metin dosyalarını okur.
 home-open-library-prompt = Okumaya başlamak için Kitaplık’tan bir kitap açın
 home-recent-heading = Son kitaplar
-home-send-books = Wi-Fi üzerinden kitap gönderin
+home-send-books = Wi-Fi üzerinden kitap gönder
 home-start-reading = Okumaya başla
-home-stats-goal-met = Hedef tamam · bugün { $amount }
-home-stats-goal-met-short = Bugünkü hedef tamam
-home-stats-goal-min = Bugün { $done } / { $goal }
+home-stats-goal-met = Hedef tamam · { $amount }
+home-stats-goal-met-short = Bugün hedef tamam
+home-stats-goal-min = Bugün { $done }/{ $goal }
 home-stats-goal-min-short = { $done }/{ $goal }
 home-stats-goal-pages-short =
     { $count ->
@@ -2719,7 +2729,7 @@ library-action-details = Ayrıntılar
 library-action-folder-details = Ayrıntılar
 library-action-mark-all-finished = Tümünü bitti olarak işaretle
 library-action-mark-all-unfinished = Tümünü bitmemiş olarak işaretle
-library-action-mark-dnf = Bitirilmedi olarak işaretle
+library-action-mark-dnf = Yarım bırakıldı olarak işaretle
 library-action-mark-finished = Bitti olarak işaretle
 library-action-mark-unfinished = Bitmemiş olarak işaretle
 library-action-move = Taşı
@@ -2732,7 +2742,7 @@ library-action-rename = Yeniden adlandır…
 library-action-search-folder = Bu klasörde ara
 library-action-search-group = Bu grupta ara
 library-action-select = Seç
-library-action-select-all = Tümünü seç
+library-action-select-all = Tümü
 library-action-synopsis = Özet
 library-action-unpin = Ana sayfadan sabitlemeyi kaldır
 library-add-books-hint = Kitap ekleyin, sonra Yenile’ye dokunun.
@@ -2828,7 +2838,7 @@ library-mark-group-unfinished-body =
     }
 library-mark-group-unfinished-title = Tümü bitmemiş olarak işaretlensin mi?
 library-mark-group-unfinished-unknown-body = “{ $name }” içindeki kitaplar bitmemiş olarak işaretlensin mi? Kaldıkları yere döner.
-library-marked-dnf = Bitirilmedi olarak işaretlendi
+library-marked-dnf = Yarım bırakıldı olarak işaretlendi
 library-marked-finished = Bitti olarak işaretlendi
 library-marked-group-finished = “{ $name }” içindeki { $books } bitti olarak işaretlendi
 library-marked-group-partial = Kitap durumu kaydedilemedi: { $error }. { $books } işaretlendi.
@@ -2877,7 +2887,7 @@ library-pinned = Ana sayfaya sabitlendi
 library-removed-from-home = Ana sayfadan kaldırıldı
 library-rename-button = Yeniden adlandır
 library-rename-folder-title = Klasörü yeniden adlandır
-library-row-dnf = Bitmedi
+library-row-dnf = Yarım
 library-save-choices-error = Sıralama ve görünüm kaydedilemedi: { $error }
 library-save-nav-error = Kitaplık gezinmesi kaydedilemedi: { $error }
 library-save-status-error = Kitap durumu kaydedilemedi: { $error }

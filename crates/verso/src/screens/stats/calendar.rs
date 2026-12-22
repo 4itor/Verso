@@ -364,7 +364,7 @@ impl Calendar {
         let short = self.landscape && self.compact;
         for (i, column) in (0..7).zip(self.l.weekdays.columns(7, self.gap(t))) {
             let name = if short { weekday_initial(i, l10n) } else { weekday_short(i, l10n) };
-            cx.line(&name.to_uppercase(), t.section, column, HAlign::Center);
+            cx.line(&l10n.upper(&name), t.section, column, HAlign::Center);
         }
         let picked = if self.landscape { Some(self.shown(history)) } else { self.selected };
         let styles = CellStyles::new(t, self.landscape, self.compact);
@@ -753,7 +753,7 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
     let weekday = (0..7)
         .map(|i| {
             let name = if c.landscape && c.compact { weekday_initial(i, l10n) } else { weekday_short(i, l10n) };
-            text.width(&name.to_uppercase(), t.section).ceil() as i32
+            text.width(&l10n.upper(&name), t.section).ceil() as i32
         })
         .max()
         .unwrap_or(0);

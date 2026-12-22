@@ -730,7 +730,7 @@ impl Chart {
                 ],
             ),
         });
-        let room = header.w - t.mm(2.0) - cx.text.width(&title.to_uppercase(), t.section).ceil() as i32;
+        let room = header.w - t.mm(2.0) - cx.text.width(&l10n.upper(&title), t.section).ceil() as i32;
         let meta = goal.into_iter().chain([read]).find(|m| cx.text.width(m, t.caption) <= room as f32);
         if let Some(meta) = meta {
             cx.line(&meta, t.caption.gray(INK2), header, HAlign::Right);
@@ -864,7 +864,7 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
         l10n.t("stats-kpi-pages-read"),
         l10n.t("stats-kpi-books-finished"),
     ]) {
-        let needed = text.width(&label.to_uppercase(), t.section).ceil() as i32;
+        let needed = text.width(&l10n.upper(&label), t.section).ceil() as i32;
         parts.push(Parts::new("Reading stats total label", panel, []).title(*cell, needed));
         let value = text.width(&duration(999 * 3600 + 59 * 60, l10n), z.kpi_value).ceil() as i32;
         parts.push(Parts::new("Reading stats total", panel, []).title(*cell, value));
