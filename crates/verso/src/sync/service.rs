@@ -32,7 +32,8 @@
 //!   nothing backs off, and BookOrbit and Readest don't report it when
 //!   every book was rejected. A book whose record can't be read is skipped
 //!   the same way but stays pending; *Sync now* reports it only when no book
-//!   went through.
+//!   went through. So is a 409: Komga holds two copies of the book and can't
+//!   tell which is meant.
 //! - Readest takes EPUB books only ([`Config::takes`]): pulls, pushes,
 //!   backfill and wake sends skip a book it doesn't take, so PDFs and comics
 //!   cost no request; a pending PDF or comic found under Readest is dropped
@@ -102,7 +103,7 @@
 use super::state::State;
 use super::{
     Config, Details, Key, Local, Login, Preset, ReadestLogin, Remote, Seen, Server, SyncError, WifiRule, fresh,
-    may_push,
+    may_push, next_number,
 };
 use crate::document::Position;
 use crate::lock::MutexExt;
@@ -1467,8 +1468,8 @@ impl Worker {
     /// Sends every pending position (open book first, then newest `local.at`
     /// first, tie-broken by `id`), each after reading the server's record.
     /// Stops at the first error, keeping the rest pending, except a book's
-    /// `PUT` 404/422 (or 400 under Readest) (dropped) or unreadable record
-    /// (kept): those skip it.
+    /// `PUT` 404/422 (or 400 under Readest) (dropped), or an unreadable
+    /// record or a 409 (kept): those skip it.
     fn flush(&mut self, config: &Config, open: Option<&Book>) -> Result<(), SyncError> {
         let open_id = open.map(|b| b.id.as_str());
         let mut ids: Vec<String> = self.state.pending.keys().cloned().collect();
@@ -1542,7 +1543,7 @@ impl Worker {
                 }
                 // One book's record says nothing about the others, nor
                 // about the network: no back-off (but see below).
-                Err(e @ (SyncError::Unreadable | SyncError::NotKept)) => {
+                Err(e @ (SyncError::Unreadable | SyncError::NotKept | SyncError::Status(409))) => {
                     log::info!("sync: book {id}: {}; keeping it for later", loggable(&e));
                     not_kept += usize::from(e == SyncError::NotKept);
                     unreadable = Some(e);
@@ -1601,6 +1602,7 @@ impl Worker {
         let remote = self.server(config).pull(key)?.map(|r| r.read_under(config.matching, key, &fingerprint));
         self.answered = true;
         let pushed = self.pushed(id, remote.as_ref(), Some(&local.position));
+        let remote = remote.map(|r| r.number(seen, pushed));
         let pre_timestamp = remote.as_ref().map(|r| r.timestamp);
         let outcome = match remote.clone() {
             Some(remote) if !may_push(Some(&remote), &device_id, seen, pushed) => {
@@ -1623,6 +1625,7 @@ impl Worker {
                 let readest = config.preset == Preset::Readest;
                 match self.server(config).push(key, &local, details.as_ref()) {
                     Ok(timestamp) => {
+                        let timestamp = timestamp.unwrap_or_else(|| next_number(seen, pushed));
                         let stale = readest && pre_timestamp.is_some_and(|t| t >= timestamp);
                         let kept = if first || stale {
                             self.in_time()?;
@@ -1631,7 +1634,8 @@ impl Worker {
                                 Err(SyncError::Status(404)) if readest => Ok(None),
                                 Err(e) => Err(e),
                             }?;
-                            back.map(|r| r.read_under(config.matching, key, &fingerprint)).filter(|r| !r.is_empty())
+                            back.map(|r| r.read_under(config.matching, key, &fingerprint).number(seen, pushed))
+                                .filter(|r| !r.is_empty())
                         } else {
                             None
                         };
@@ -1725,13 +1729,14 @@ impl Worker {
         if self.check_due == Some(generation) {
             self.check_due = None;
         }
+        let pushed = self.pushed(&book.id, remote.as_ref(), None);
+        let remote = remote.map(|r| r.number(book.seen.as_ref(), pushed));
         // The server is authoritative: what it has now, even nothing,
         // supersedes the record it had when it stopped our send.
         if self.state.refused.get(&book.id).is_some_and(|old| remote.as_ref() != Some(old)) {
             self.state.refused.remove(&book.id);
             self.save();
         }
-        let pushed = self.pushed(&book.id, remote.as_ref(), None);
         let ours = self.state.device_id.clone();
         self.reply(Reply::Pulled { generation, id: book.id.clone(), remote, pushed, ours });
         Ok(true)
@@ -1776,6 +1781,11 @@ impl Worker {
             }
             Err(e @ SyncError::Network(_)) if self.deadline.is_some() => {
                 log::info!("sync: before sleep: {}", loggable(e));
+            }
+            // About one book (two copies of it on Komga), not the server.
+            Err(e @ SyncError::Status(409)) => {
+                log::info!("sync: {}", loggable(e));
+                self.backoff.succeed();
             }
             Err(SyncError::TooManyRequests { retry_after }) => {
                 log::info!("sync: the server is busy");

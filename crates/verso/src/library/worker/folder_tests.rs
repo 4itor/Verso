@@ -1,8 +1,9 @@
-//! Folder rules in scans: empty and hidden folders, text files, cancelled
-//! scans, queued edits and the shared store handle.
+//! Folder rules in scans: empty and hidden folders, text files, store books,
+//! cancelled scans, queued edits and the shared store handle.
 
-use super::scan::{Cancelled, fingerprint, scan_roots};
+use super::scan::{Cancelled, StoreBooks, fingerprint, hidden_store_books, scan_roots};
 use super::*;
+use crate::library::epub::tests::fixture;
 use crate::library::{collections::Collections, files};
 #[test]
 fn empty_rule_nested_hidden_sidecars_and_other_formats() -> Result<()> {
@@ -25,7 +26,8 @@ fn empty_rule_nested_hidden_sidecars_and_other_formats() -> Result<()> {
     }
     let library = |folder: &Path| {
         let folders = [folder.to_owned()];
-        scan_roots(&folders, Some(&root), &Default::default(), &Default::default(), false, &|| false, |_| {}).unwrap()
+        scan_roots(&folders, Some(&root), &Default::default(), None, &Default::default(), false, &|| false, |_| {})
+            .unwrap()
     };
     let in_documents = library(&documents).index.books.len();
     std::fs::remove_dir_all(&documents)?;
@@ -271,6 +273,7 @@ fn shared_store_handle_reads_current_without_emptying_take_and_adds_without_scan
             cover: Cover::Pending,
             available: true,
             metadata_pending: false,
+            drm_protected: false,
         })
         .expect("book inserted");
     assert_eq!(added.fingerprint, fp);
@@ -444,6 +447,154 @@ fn text_file_rule_lists_matching_files_and_hiding_keeps_reading_state() -> Resul
     Ok(())
 }
 
+/// An EPUB named like a store download, readable or scrambled like Kobo's DRM.
+fn store_book(path: &Path, title: &str, locked: bool) -> Result<()> {
+    let opf = format!(
+        r#"<package unique-identifier="id"><metadata><identifier id="id">{title}</identifier><title>{title}</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#
+    );
+    let text: &[u8] = if locked { &[0x9f, 0x2b, 0x00, 0xff, 0xc3, 0x28, 0x81, 0x7f] } else { b"<html>Hello</html>" };
+    fixture(path, &opf, &[("OPS/one.xhtml", text)])
+}
+
+fn available(index: &LibraryIndex) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = index.books.iter().filter(|b| b.available).map(|b| b.path.clone()).collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn store_books_list_direct_files_and_show_once_read_and_readable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let library = dir.path().join("library");
+    let kepub = dir.path().join(".kobo/kepub");
+    std::fs::create_dir_all(&library)?;
+    std::fs::create_dir_all(kepub.join("sub"))?;
+    let own = library.join("own.epub");
+    fixture(&own, "<package/>", &[])?;
+    let (plain, locked, partial) = (kepub.join("2edaaf40-plain"), kepub.join("9c1b-locked"), kepub.join("partial"));
+    store_book(&plain, "Plain", false)?;
+    store_book(&locked, "Locked", true)?;
+    std::fs::write(&partial, b"a download cut short")?;
+    // Not store books: a dotfile, a name with an extension, a subfolder's file, a symlink.
+    for name in [".hidden", "named.epub", "sub/inner"] {
+        store_book(&kepub.join(name), "Other", false)?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&plain, kepub.join("link"))?;
+    let shown = StoreBooks { dir: &kepub, shown: true };
+    let scan = |previous: &LibraryIndex, store: StoreBooks, checkpoints: &mut Vec<LibraryIndex>| {
+        let roots = std::slice::from_ref(&library);
+        let checkpoint = |index: &LibraryIndex| checkpoints.push(index.clone());
+        scan_roots(roots, None, &TextFiles::default(), Some(store), previous, false, &|| false, checkpoint).unwrap()
+    };
+    let book = |index: &LibraryIndex, path: &Path| index.books.iter().find(|b| b.path == path).cloned();
+    let mut checkpoints = Vec::new();
+    let first = scan(&LibraryIndex::default(), shown, &mut checkpoints);
+    // New store books get identities like any book, but the early
+    // checkpoint shows only the library's own one.
+    assert_eq!(first.index.books.len(), 4);
+    assert!(first.index.books.iter().all(|b| !b.id.is_empty()));
+    assert_eq!((checkpoints[0].books.len(), available(&checkpoints[0])), (4, vec![own.clone()]));
+    // Once read, the readable one shows with its title; the protected and
+    // the unreadable ones stay hidden.
+    assert_eq!(first.metadata_reads, 4);
+    assert_eq!(available(&first.index), [plain.clone(), own.clone()]);
+    assert_eq!(book(&first.index, &plain).unwrap().metadata.title, "Plain");
+    assert!(book(&first.index, &locked).is_some_and(|b| b.drm_protected && !b.available));
+    assert!(book(&first.index, &partial).is_some_and(|b| b.error.is_some() && !b.available));
+    assert_eq!(hidden_store_books(&first.index, Some(shown)), 1);
+    // Unchanged, nothing is read again and the protected one stays hidden.
+    let again = scan(&first.index, shown, &mut checkpoints);
+    assert_eq!((again.metadata_reads, available(&again.index)), (0, available(&first.index)));
+    // Changed, each is read again and protection follows the file.
+    store_book(&plain, "Plain, now locked", true)?;
+    store_book(&locked, "Unlocked", false)?;
+    let changed = scan(&again.index, shown, &mut checkpoints);
+    assert_eq!(changed.metadata_reads, 2);
+    let now_locked = book(&changed.index, &plain).unwrap();
+    assert_eq!((now_locked.drm_protected, now_locked.available), (true, false));
+    let unlocked = book(&changed.index, &locked).unwrap();
+    assert_eq!(
+        (unlocked.drm_protected, unlocked.available, unlocked.metadata.title.as_str()),
+        (false, true, "Unlocked")
+    );
+    assert_eq!(hidden_store_books(&changed.index, Some(shown)), 1);
+    // Hidden by the setting: every store book stays in the index, unavailable,
+    // and none counts as hidden for its protection.
+    let off = StoreBooks { shown: false, ..shown };
+    let hidden = scan(&changed.index, off, &mut checkpoints);
+    assert_eq!((hidden.index.books.len(), available(&hidden.index)), (4, vec![own.clone()]));
+    assert_eq!(hidden_store_books(&hidden.index, Some(off)), 0);
+    // Storage away (the store folder's parent gone too): nothing is dropped.
+    let away = dir.path().join("kobo-away");
+    std::fs::rename(dir.path().join(".kobo"), &away)?;
+    let missing = scan(&changed.index, shown, &mut checkpoints);
+    assert!(book(&missing.index, &plain).is_some_and(|b| b.drm_protected));
+    std::fs::rename(&away, dir.path().join(".kobo"))?;
+    // Gone: a protected or unreadable one is dropped rather than kept as a
+    // tombstone, and leaves the count; a readable one keeps its entry, like
+    // any book.
+    std::fs::remove_file(&plain)?;
+    std::fs::remove_file(&locked)?;
+    std::fs::remove_file(&partial)?;
+    let gone = scan(&changed.index, shown, &mut checkpoints);
+    assert!(book(&gone.index, &plain).is_none());
+    assert!(book(&gone.index, &partial).is_none());
+    assert!(book(&gone.index, &locked).is_some_and(|b| !b.available));
+    assert_eq!(hidden_store_books(&gone.index, Some(shown)), 0);
+    Ok(())
+}
+
+#[test]
+fn store_books_switch_hides_them_and_recounts_home() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let library = dir.path().join("library");
+    let kepub = dir.path().join("kepub");
+    std::fs::create_dir_all(&library)?;
+    std::fs::create_dir_all(&kepub)?;
+    let own = library.join("own.epub");
+    fixture(&own, "<package/>", &[])?;
+    let plain = kepub.join("plain");
+    store_book(&plain, "Plain", false)?;
+    store_book(&kepub.join("locked"), "Locked", true)?;
+    let store = Store::at(dir.path().join("data"));
+    // The worker takes the store folder from where it's built, as on a Kobo.
+    let _kobo = crate::platform::storage::override_store_books(&kepub);
+    let worker = Worker::new(store.clone(), vec![library.clone()], Waker::new(|| {}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Waits for the index to list `want` and Home to count it, and returns
+    // the Home summary.
+    let settled = |want: &[PathBuf], counts: (usize, usize, usize)| loop {
+        let summary = store.home_summary().filter(|s| {
+            (s.library_root_count, s.library_folders, s.library_books) == counts
+                && !s.library_counts_stale(&store.settings().library_scope(std::slice::from_ref(&library)))
+        });
+        if let Some(summary) = summary.filter(|_| available(&worker.current()) == want) {
+            return summary;
+        }
+        assert!(Instant::now() < deadline, "listed {:?}, want {want:?}", available(&worker.current()));
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // Shown by default: the store's folder beside the library's books.
+    let summary = settled(&[plain.clone(), own.clone()], (1, 1, 2));
+    assert!(summary.library_scope.is_some_and(|s| s.show_store_books));
+    assert_eq!(worker.hidden_store_books(), 1);
+    let id = worker.current().books.iter().find(|b| b.path == plain).unwrap().id.clone();
+    // Switched off as Settings does: Home is recounted without them.
+    store.update_settings(|s| s.show_store_books = false)?;
+    assert!(worker.set_show_store_books(false));
+    assert!(!worker.set_show_store_books(false), "the setting already asked for starts no pass");
+    let summary = settled(std::slice::from_ref(&own), (1, 0, 1));
+    assert!(summary.library_scope.is_some_and(|s| !s.show_store_books));
+    assert_eq!(worker.hidden_store_books(), 0);
+    // On again: the same book.
+    store.update_settings(|s| s.show_store_books = true)?;
+    assert!(worker.set_show_store_books(true));
+    settled(&[plain.clone(), own], (1, 1, 2));
+    assert_eq!(worker.current().books.iter().find(|b| b.path == plain).unwrap().id, id);
+    Ok(())
+}
+
 #[test]
 fn scans_mixed_epub_md_and_markdown_roots() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -553,6 +704,7 @@ fn added_book_gets_cover_without_full_pass_or_orphan_sweep_and_updates_home() ->
             cover: Cover::Pending,
             available: true,
             metadata_pending: false,
+            drm_protected: false,
         })
         .expect("book inserted");
 
@@ -618,6 +770,7 @@ fn replaced_book_removes_old_cover_and_keeps_new_cover() -> Result<()> {
         cover: Cover::Pending,
         available: true,
         metadata_pending: false,
+        drm_protected: false,
     };
     worker.add_book(replacement.clone()).expect("replacement inserted");
     assert!(!store.cover_path(&old_key).exists(), "replaced book's old cover must be removed");

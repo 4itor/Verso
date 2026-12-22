@@ -16,7 +16,7 @@ impl Background {
         if cancelled() {
             return;
         }
-        let collections = hierarchy(&mut self.collections, &self.index, &self.roots);
+        let collections = hierarchy(&mut self.collections, &self.index, &self.roots, self.store_books.as_deref());
         if request.navigation.browse != Browse::Folders || request.per_page == 0 {
             // Only Folders prepares a page; group views and state-only
             // requests (`per_page == 0`) ask for every book's reading state
@@ -92,7 +92,7 @@ impl Background {
         let ranks_for_picks = ranks.as_ref().filter(|_| previews);
 
         let shared_names = if navigation.folder.is_none() && !page_folders.is_empty() {
-            collections::shared_names(&folders)
+            collections.shared_names(&folders)
         } else {
             HashSet::new()
         };

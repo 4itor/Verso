@@ -56,12 +56,12 @@ instead.
   permission or database error, run each one as
   `/var/local/kmc/bin/su -c "<command>"` instead.
 - **KPM without Wi-Fi:** this needs kTerm already installed, or SSH. Download
-  the `.kpkg` file from the release, such as `verso-0.6.7.kpkg`. Copy it over
+  the `.kpkg` file from the release, such as `verso-0.6.8.kpkg`. Copy it over
   USB to the top folder of the Kindle drive, next to the `documents` folder,
   not inside it. Keep its name exactly as it is; some browsers add `.gz` or
   `.tar` to it, so remove anything added. Eject the Kindle, open kTerm and run
   the command with the real file name, for example
-  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.7.kpkg`.
+  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.8.kpkg`.
 - **KUAL:** the same zip adds a KUAL entry. Open **KUAL → Verso → Start Verso**.
 
 **Copying from Windows to newer Kindles:** newer Kindles connect to a
@@ -218,6 +218,22 @@ A library folder without any books in it still shows in Library, marked
 **No books**. This happens when it's empty or holds only files Verso doesn't
 read, such as Kindle books. Inside a library folder, a subfolder that holds
 only such files is hidden.
+
+**Store books (Kobo and Tolino):** On a Kobo, or a Tolino running Kobo
+firmware, Verso also scans the folder where the store keeps its downloads
+(`/mnt/onboard/.kobo/kepub`). Books downloaded there appear automatically when
+they aren't protected by DRM, without copying or renaming them. They show in a
+**Store books** folder in Library, and in Authors, Series, Genres, Status, All
+books and Search. The folder appears only when at least one readable store book
+is there. Store books and the Store books folder are read-only: you can't
+select, move, rename or delete them in Verso, and the folder isn't offered as an
+upload or download destination in Wi-Fi transfer. In the Wi-Fi transfer
+**Books** tab they download as `.epub` files and have no **Delete** button.
+
+Encrypted store books stay hidden. **Settings → Library → Store books** (on by
+default) turns scanning of the store folder on or off, and shows how many
+protected store books are hidden, such as *12 DRM-protected books are hidden.*
+Turning it off hides the store books and the count without touching the files.
 
 - **Ordering:** subfolders come first, by name, including empty ones. Books
   follow. The **Sort** button, here and in Search, offers:
@@ -1147,7 +1163,9 @@ when you exit to connect over USB, or after 10 minutes without activity.
   most books is chosen for you to start with. A plain FB2 or a text file can
   be at most 256 MB, and a text file the Library would hide (see **Text files**
   above) is refused with the reason. You can also search books
-  (accents don't matter), download them or delete them.
+  (accents don't matter), download them or delete them. Store books are
+  read-only: they have no **Delete** button, and downloading one saves it with
+  an `.epub` name.
 - **Highlights:** the books you highlighted in, with a search of their own.
   Tap a book's title or its eye button to preview its highlights, notes and
   bookmarks on the page, grouped by chapter and shown in each highlight's
@@ -1286,7 +1304,8 @@ Below them are the **Server** page, the **Sync options** page and **Sync now**.
 **Sync now** sends your place in the open book, sends any other positions that
 haven't been sent yet, and checks the open book. If the server's record for one
 book can't be read, that book is skipped and tried again next time, and the
-others are still sent. The same happens when the server accepts a book's first
+others are still sent. The same happens when the server answers 409 for a book,
+as Komga does when its library holds two copies of it, and when the server accepts a book's first
 position but then has no record of it. This usually means the address or
 username isn't the account you look at elsewhere, and the line under **Sync
 now** says so. If the server keeps none of the books Verso sends, automatic
@@ -1315,6 +1334,10 @@ On the **Server** page:
   With *Other*, **Test connection** says *"The address answered, but not as a
   sync server"*, because Verso reaches BookOrbit's website instead of its sync
   service.
+  For Komga, choose *Other* and enter your Komga address with `/koreader` at
+  the end. The username is an API key from your Komga account, and the password
+  can be anything. In Komga, the library needs its option to compute hashes for
+  KOReader turned on (see *Syncing with Komga* below).
   Enter the address the server finally answers at. If the server sends Verso
   on to another address, for example from `http://` to `https://` or to the
   same address with a slash at the end, **Test connection** and **Sync now**
@@ -1406,6 +1429,15 @@ positions. After you switch to another server or account, the first
 **Sync now** sends all your books again. If another device read further in a
 book on the new account, Verso offers that position instead of sending over
 it.
+
+### Syncing with Komga
+
+Things to know:
+
+- Komga remembers only the chapter in an EPUB, not the page. **Go there** takes
+  you to the start of the chapter the other device was in. PDFs and comics sync
+  to the page.
+- Komga doesn't say when a position was saved, so the card shows no time.
 
 ### Syncing with Readest
 
@@ -1561,7 +1593,7 @@ and lists optional extras that updates then keep up to date:
 
 - Russian word forms
 - serif fonts: Charis, Source Serif 4, EB Garamond and Libron
-- Atkinson Hyperlegible
+- Atkinson Hyperlegible Next
 - **Scripts** fonts for Thai, Armenian, Georgian, Khmer, Myanmar, Ethiopic,
   Sinhala, Gurmukhi and Odia. Arabic, Hebrew, Indic and CJK text already uses
   the Kindle's own fonts, in the interface, the lookup card and books.
@@ -1641,7 +1673,7 @@ Two pages are worth a note:
   file comes back. Thin fonts can be hard to read at small sizes on e-ink.
 - **Language** (in Display → Interface) sets the language of Verso's menus,
   buttons and messages: English, Russian, Catalan, Brazilian Portuguese,
-  European Portuguese, Bulgarian, Spanish or French. The change applies at once, with one full
+  European Portuguese, Bulgarian, Spanish, French or Turkish. The change applies at once, with one full
   refresh. Text that isn't translated yet shows in English. Choosing a
   language also adds its keyboard layout, when Verso has one.
 - **Advanced → Background prelayout** lets Verso prepare books you’re likely

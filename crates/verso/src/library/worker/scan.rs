@@ -1,10 +1,11 @@
 //! The scan of the library folders: `scan_roots` lists book files with
-//! `enumerate`, reuses entries whose `stamp` is unchanged and returns a `Scan`;
-//! `fingerprint` hashes a file for its identity. The test-only `scan` and
-//! `fingerprint_for_test` call them directly.
+//! `enumerate` (and the device store's books with `enumerate_store`, shown
+//! only once read and readable), reuses entries whose `stamp` is unchanged
+//! and returns a `Scan`; `fingerprint` hashes a file for its identity. The
+//! test-only `scan` and `fingerprint_for_test` call them directly.
 use super::types::{push_error, working_time};
 use super::*;
-use crate::library::format;
+use crate::library::{epub, format};
 
 pub struct Scan {
     pub index: LibraryIndex,
@@ -14,6 +15,29 @@ pub struct Scan {
     pub missing: Vec<PathBuf>,
     pub metadata_reads: usize,
 }
+/// The device store's book folder ([`crate::platform::storage::store_books`])
+/// and whether the library lists its books (`Settings::show_store_books`).
+/// The scan takes it from the worker rather than reading the folder itself,
+/// so the scan and its tests don't depend on where they run.
+#[derive(Clone, Copy, Debug)]
+pub struct StoreBooks<'a> {
+    pub dir: &'a Path,
+    pub shown: bool,
+}
+impl StoreBooks<'_> {
+    pub fn holds(&self, path: &Path) -> bool {
+        format::is_store_book_in(path, self.dir)
+    }
+}
+
+/// The store books `index` hides because they're DRM-protected, for
+/// Settings → Library's note: none while store books aren't shown. Missing
+/// ones aren't kept (see `scan_roots`), so these are the ones on the device.
+pub(super) fn hidden_store_books(index: &LibraryIndex, store_books: Option<StoreBooks<'_>>) -> usize {
+    let Some(store) = store_books.filter(|s| s.shown) else { return 0 };
+    index.books.iter().filter(|b| b.drm_protected && store.holds(&b.path)).count()
+}
+
 pub(crate) fn stamp(meta: &std::fs::Metadata) -> Result<Stamp> {
     let modified = meta.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
     Ok(Stamp { size: meta.len(), modified_secs: modified.as_secs(), modified_nanos: modified.subsec_nanos() })
@@ -131,10 +155,71 @@ fn enumerate(
     }
 }
 
+/// The store's books: regular files directly in `dir` named like store books
+/// (`format::is_store_book_in`). The folder belongs to the device's store,
+/// so subfolders, dotfiles and symlinks are never followed or listed. A store
+/// folder that isn't there is a store with no downloads yet, not an error.
+fn enumerate_store(
+    dir: &Path,
+    cancelled: &impl Fn() -> bool,
+    files: &mut Vec<PathBuf>,
+    uncertain: &mut Vec<PathBuf>,
+    errors: &mut Vec<String>,
+) {
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            // With its parent (`.kobo`) gone too, the storage itself may be
+            // away: keep what was known rather than drop the hidden entries.
+            if dir.parent().is_some_and(|parent| !parent.exists()) {
+                uncertain.push(dir.to_owned());
+            }
+            return;
+        }
+        Err(e) => {
+            uncertain.push(dir.to_owned());
+            errors.push(format!("Couldn't read {}: {e}", dir.display()));
+            return;
+        }
+    };
+    for item in read {
+        if cancelled() {
+            return;
+        }
+        let item = match item {
+            Ok(item) => item,
+            Err(e) => {
+                uncertain.push(dir.to_owned());
+                errors.push(format!("Couldn't enumerate {}: {e}", dir.display()));
+                continue;
+            }
+        };
+        let path = item.path();
+        if !format::is_store_book_in(&path, dir) {
+            continue;
+        }
+        match item.file_type() {
+            Ok(kind) if kind.is_file() => files.push(path),
+            Ok(_) => {}
+            Err(e) => {
+                errors.push(format!("Couldn't inspect {}: {e}", path.display()));
+                uncertain.push(path);
+            }
+        }
+    }
+}
+
+/// Lists and reads the books of `roots` and of `store_books` when shown.
+/// Store books show only once read and readable: one that is DRM-protected
+/// or fails to read stays in the index, hidden (`available` false), so later
+/// scans don't read it again; one protected and gone is dropped, since it
+/// has no reading state to keep.
+#[allow(clippy::too_many_arguments)]
 pub fn scan_roots(
     roots: &[PathBuf],
     storage_root: Option<&Path>,
     text_files: &TextFiles,
+    store_books: Option<StoreBooks<'_>>,
     previous: &LibraryIndex,
     retry: bool,
     cancelled: &impl Fn() -> bool,
@@ -184,6 +269,20 @@ pub fn scan_roots(
             empty_folders.push(root.to_owned());
         }
     }
+    let shown_store = store_books.filter(|s| s.shown);
+    if let Some(store) = shown_store {
+        enumerate_store(store.dir, cancelled, &mut paths, &mut uncertain, &mut errors);
+    }
+    let is_store = |path: &Path| store_books.is_some_and(|s| s.holds(path));
+    if shown_store.is_none() {
+        // A library folder holding the store folder lists its books too.
+        paths.retain(|path| !is_store(path));
+    }
+    // Store books are EPUBs by their place alone; read them as such rather
+    // than ask `BookFormat` for the folder again.
+    let read = |path: &Path| if is_store(path) { epub::read(path) } else { read_metadata(path) };
+    // Readable store books show; the others stay hidden in the index.
+    let shows = |book: &Book| !is_store(&book.path) || (!book.drm_protected && book.error.is_none());
     paths.sort();
     paths.dedup();
     log::info!(
@@ -220,7 +319,7 @@ pub fn scan_roots(
         };
         // Too small to be a text book: like a missing file, it keeps its
         // entry as a tombstone, and its state, for when it shows again.
-        if !BookFormat::listed(&path, text_files, || Some(file_stamp.size)) {
+        if !is_store(&path) && !BookFormat::listed(&path, text_files, || Some(file_stamp.size)) {
             found.remove(&path);
             continue;
         }
@@ -232,7 +331,7 @@ pub fn scan_roots(
             && !cached.metadata_pending
         {
             let mut b = (*cached).clone();
-            b.available = true;
+            b.available = shows(&b);
             // Read by an older `read_metadata`: read it again in the
             // background, keeping the record shown meanwhile.
             if b.metadata.version < Metadata::VERSION && b.error.is_none() {
@@ -256,15 +355,20 @@ pub fn scan_roots(
         };
         let mut metadata_pending = true;
         let mut error = None;
+        let mut drm_protected = false;
         if let Some(cached) = cached.filter(|_| changed) {
             reads += 1;
-            match read_metadata(&path) {
-                Ok(parsed) => metadata = parsed,
+            match read(&path) {
+                Ok(parsed) => {
+                    drm_protected = parsed.drm_protected;
+                    metadata = parsed;
+                }
                 // Keeps what was shown, like the dirty loop below: a read that
                 // failed in passing would otherwise leave a filename title
                 // that later scans reuse. The error retries on a manual rescan.
                 Err(e) => {
                     metadata = cached.metadata.clone();
+                    drm_protected = cached.drm_protected;
                     error = Some(format!("{e:#}"));
                 }
             }
@@ -272,7 +376,7 @@ pub fn scan_roots(
         } else {
             dirty.insert(path.clone());
         }
-        books.push(Book {
+        let mut book = Book {
             metadata,
             path,
             id: String::new(),
@@ -285,7 +389,11 @@ pub fn scan_roots(
             cover: Cover::Pending,
             available: true,
             metadata_pending,
-        });
+            drm_protected,
+        };
+        // New books stay available until identities are assigned below.
+        book.available = metadata_pending || shows(&book);
+        books.push(book);
     }
     if cancelled() {
         return None;
@@ -297,10 +405,21 @@ pub fn scan_roots(
         if cancelled() {
             return None;
         }
-        if !found.contains(&cached.path) || uncertain.iter().any(|p| cached.path.starts_with(p)) {
+        let in_uncertain = || uncertain.iter().any(|p| cached.path.starts_with(p));
+        if !found.contains(&cached.path) || in_uncertain() {
+            let store_book = is_store(&cached.path);
+            // Hidden for protection or a failed read, it has no reading state.
+            let hidden = cached.drm_protected || cached.error.is_some();
+            if store_book && hidden && shown_store.is_some() && !in_uncertain() {
+                continue;
+            }
             let mut b = cached.clone();
-            b.available = roots.iter().any(|root| cached.path.starts_with(root))
-                && uncertain.iter().any(|p| cached.path.starts_with(p));
+            b.available = in_uncertain()
+                && if store_book {
+                    shown_store.is_some() && shows(&b)
+                } else {
+                    roots.iter().any(|root| cached.path.starts_with(root))
+                };
             if present.insert(b.path.clone()) {
                 books.push(b);
             }
@@ -321,10 +440,16 @@ pub fn scan_roots(
     );
     empty_folders.sort();
     empty_folders.dedup();
+    // New store books went through identity assignment like any book, but
+    // show only once read: a protected or partly downloaded one must never
+    // flash in, nor its UUID filename stand in for a title.
+    for book in books.iter_mut().filter(|b| b.metadata_pending && is_store(&b.path)) {
+        book.available = false;
+    }
     let mut index = LibraryIndex { books, empty_folders, ..LibraryIndex::default() };
     // New books appear with filename titles before their metadata is read. An
     // unchanged, edit-only, or version-only scan has nothing to show early.
-    if index.books.iter().any(|b| b.metadata_pending) {
+    if index.books.iter().any(|b| b.metadata_pending && b.available) {
         checkpoint(&index);
     }
     for i in 0..index.books.len() {
@@ -336,11 +461,17 @@ pub fn scan_roots(
             continue;
         }
         reads += 1;
-        match read_metadata(&book.path) {
-            Ok(metadata) => book.metadata = metadata,
+        match read(&book.path) {
+            Ok(metadata) => {
+                book.drm_protected = metadata.drm_protected;
+                book.metadata = metadata;
+            }
             Err(e) => book.error = Some(format!("{e:#}")),
         }
         book.metadata_pending = false;
+        if is_store(&book.path) {
+            book.available = shows(book);
+        }
         if reads % 64 == 0 {
             checkpoint(&index);
         }
@@ -361,5 +492,5 @@ pub fn scan(
     cancelled: &impl Fn() -> bool,
     checkpoint: impl FnMut(&LibraryIndex),
 ) -> Option<Scan> {
-    scan_roots(&[root.to_owned()], None, &TextFiles::default(), previous, retry, cancelled, checkpoint)
+    scan_roots(&[root.to_owned()], None, &TextFiles::default(), None, previous, retry, cancelled, checkpoint)
 }

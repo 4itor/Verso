@@ -7,10 +7,11 @@
 //! `hierarchy` and `groups` build the cached Collections hierarchy and groups
 //! each publication ships.
 use super::cover_work::{cover_key, stale_cover_keys};
-use super::scan::scan_roots;
+use super::scan::{self, scan_roots};
 use super::types::{push_error, working_time};
 use super::*;
 use crate::library::files;
+use crate::library::home::LibraryScope;
 
 /// Changed books between index checkpoints, so an interrupted pass keeps progress.
 pub(super) const SAVE_EVERY: usize = 64;
@@ -18,7 +19,10 @@ pub(super) const SAVE_EVERY: usize = 64;
 impl Background {
     pub(super) fn run(mut self) {
         {
-            self.channel.lock().current = Some(Arc::new(self.index.clone()));
+            let mut state = self.channel.lock();
+            state.current = Some(Arc::new(self.index.clone()));
+            state.hidden_store_books = scan::hidden_store_books(&self.index, self.store_scan());
+            drop(state);
             self.channel.notify_applied();
         }
         // First: a book opened early pauses the passes that prepare pictures,
@@ -107,6 +111,12 @@ impl Background {
                     && text_files != self.text_files
                 {
                     self.text_files = text_files;
+                    self.roots_changed = true;
+                }
+                if let Some(show) = state.show_store_books.take()
+                    && show != self.show_store_books
+                {
+                    self.show_store_books = show;
                     self.roots_changed = true;
                 }
                 if let Some(stretch) = state.stretch_covers.take()
@@ -298,6 +308,8 @@ impl Background {
         let mut checkpoint_index: Option<Arc<LibraryIndex>> = None;
         let unread = self.index_unread.is_some();
         let result = {
+            // Not `store_scan`: the closure below borrows other fields mutably.
+            let store_books = self.store_books.as_deref().map(|dir| StoreBooks { dir, shown: self.show_store_books });
             let (channel, store, roots, text_files) = (&self.channel, &self.store, &self.roots, &self.text_files);
             let (built, grouped) = (&mut self.collections, &mut self.groups);
             // Checkpoints happen only when the scan found new files to read.
@@ -306,6 +318,7 @@ impl Background {
                 roots,
                 storage_root.as_deref(),
                 text_files,
+                store_books,
                 &self.index,
                 retry,
                 &|| channel.yield_point(),
@@ -313,7 +326,7 @@ impl Background {
                     if !unread && let Err(e) = store.save_library(checkpoint) {
                         push_error(&mut errors, format!("Couldn't save library: {e}"));
                     }
-                    let collections = hierarchy(built, checkpoint, roots);
+                    let collections = hierarchy(built, checkpoint, roots, store_books.map(|s| s.dir));
                     let groups = groups(grouped, checkpoint, roots, &collections);
                     let index = Arc::new(checkpoint.clone());
                     channel.content(Snapshot {
@@ -343,11 +356,12 @@ impl Background {
         log::debug!("scan completed with {} metadata reads", scan.metadata_reads);
         errors.extend(scan.errors);
         self.missing = scan.missing;
+        self.channel.hidden_store_books(scan::hidden_store_books(&scan.index, self.store_scan()));
         let roots_changed = std::mem::take(&mut self.roots_changed);
         if checkpointed
             || self.index != scan.index
             || roots_changed
-            || self.store.home_summary().is_none_or(|s| s.library_counts_stale(&self.roots, self.text_files))
+            || self.store.home_summary().is_none_or(|s| s.library_counts_stale(&self.scope()))
         {
             if checkpointed || self.index != scan.index {
                 let stale = stale_cover_keys(&self.index, &scan.index, self.store.color_mode(), self.stretch_covers);
@@ -606,7 +620,7 @@ impl Background {
         let changed = std::mem::take(&mut self.unpublished);
         if changed || !self.published {
             let started = Instant::now();
-            let collections = hierarchy(&mut self.collections, &self.index, &self.roots);
+            let collections = self.hierarchy();
             let groups = groups(&mut self.groups, &self.index, &self.roots, &collections);
             self.channel.content(Snapshot {
                 index: Arc::new(self.index.clone()),
@@ -650,12 +664,9 @@ impl Background {
         if self.index_unread.is_some() {
             return;
         }
-        let counts = hierarchy(&mut self.collections, &self.index, &self.roots).top_level_counts(&self.roots);
+        let counts = self.hierarchy().top_level_counts(&self.roots);
         let channel = &self.channel;
-        match self
-            .store
-            .rebuild_home_summary_until(&self.index, counts, &self.roots, self.text_files, &|| channel.stopped())
-        {
+        match self.store.rebuild_home_summary_until(&self.index, counts, &self.scope(), &|| channel.stopped()) {
             Ok(rebuilt) => channel.rebuilt(rebuilt, self.revision),
             Err(_) if channel.stopped() => {}
             Err(error) => log::warn!("rebuilding Home summary: {error:#}"),
@@ -667,12 +678,24 @@ impl Background {
         if self.index_unread.is_some() {
             return;
         }
-        let counts = hierarchy(&mut self.collections, &self.index, &self.roots).top_level_counts(&self.roots);
-        match self.store.add_to_home(&self.index, touched, counts, &self.roots, self.text_files) {
+        let counts = self.hierarchy().top_level_counts(&self.roots);
+        match self.store.add_to_home(&self.index, touched, counts, &self.scope()) {
             Ok(Some(rebuilt)) => self.channel.rebuilt(rebuilt, self.revision),
             Ok(None) => self.rebuild_home(),
             Err(error) => log::warn!("updating Home after an add: {error:#}"),
         }
+    }
+    /// The store folder for the scan, with whether its books are shown.
+    pub(super) fn store_scan(&self) -> Option<StoreBooks<'_>> {
+        self.store_books.as_deref().map(|dir| StoreBooks { dir, shown: self.show_store_books })
+    }
+    /// What Home's Library counts depend on besides the index.
+    fn scope(&self) -> LibraryScope {
+        LibraryScope::new(&self.roots, self.text_files, self.store_books.is_some() && self.show_store_books)
+    }
+    /// The Collections hierarchy of the current index.
+    pub(super) fn hierarchy(&mut self) -> Arc<Collections> {
+        hierarchy(&mut self.collections, &self.index, &self.roots, self.store_books.as_deref())
     }
     pub(super) fn refresh_home_metadata(&mut self) {
         match self.store.refresh_home_metadata(&self.index) {
@@ -683,15 +706,17 @@ impl Background {
     }
 }
 
-/// `index`'s Collections hierarchy under `roots`, reusing `cache` when no
-/// book path, availability, empty folder or root changed.
+/// `index`'s Collections hierarchy under `roots` and the store folder,
+/// reusing `cache` when no book path, availability, empty folder or root
+/// changed.
 pub(super) fn hierarchy(
     cache: &mut Option<(u64, Arc<Collections>)>,
     index: &LibraryIndex,
     roots: &[PathBuf],
+    store_books: Option<&Path>,
 ) -> Arc<Collections> {
     let mut hasher = DefaultHasher::new();
-    roots.hash(&mut hasher);
+    (roots, store_books).hash(&mut hasher);
     for book in &index.books {
         (book.available, &book.path).hash(&mut hasher);
     }
@@ -702,7 +727,7 @@ pub(super) fn hierarchy(
     {
         return collections.clone();
     }
-    let collections = Arc::new(Collections::from_index(index, roots));
+    let collections = Arc::new(Collections::with_store_books(index, roots, store_books));
     *cache = Some((key, collections.clone()));
     collections
 }

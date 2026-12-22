@@ -5,6 +5,10 @@
 //! `TextCounter`: text characters, because file sizes mostly measure images,
 //! fonts and markup, and page counts need the book opened. It is most of a
 //! metadata read's time, on the library worker only.
+//!
+//! DRM detection is here too: `META-INF/encryption.xml` when it names an
+//! algorithm, and the opening bytes of every non-empty HTML spine item
+//! (Kobo's DRM scrambles entries while leaving the OPF readable).
 use super::{Metadata, squash};
 use anyhow::{Context, Result, ensure};
 use quick_xml::{Reader, events::Event};
@@ -194,6 +198,13 @@ const FONT_OBFUSCATION: [&str; 2] = ["http://www.idpf.org/2008/embedding", "http
 
 pub const DRM_MESSAGE: &str = "This book is DRM-protected, so Verso can't open it. Verso opens DRM-free books only.";
 
+/// The opening bytes of each spine item inspected for Kobo's DRM, which
+/// scrambles entries while leaving the OPF readable.
+const DRM_SAMPLE: usize = 512;
+
+/// The spine items [`refuse_drm`] samples when a book is opened.
+const REFUSE_ITEMS: usize = 8;
+
 /// Whether the book's content is DRM-encrypted: an `EncryptionMethod` in
 /// `META-INF/encryption.xml` other than font obfuscation. Streams the file,
 /// so a book with thousands of encrypted entries isn't "too complex".
@@ -224,10 +235,20 @@ fn encrypted<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<bool> {
 }
 
 /// Refuses a DRM-protected EPUB with [`DRM_MESSAGE`], before crengine shows
-/// its encrypted text as garbage. A file this can't read is left for the
-/// engine to judge.
+/// its encrypted text as garbage: `META-INF/encryption.xml`, or Kobo's DRM,
+/// whose scrambled entries don't start with readable markup
+/// ([`spine_encrypted`]). A file this can't read is left for the engine to
+/// judge.
 pub fn refuse_drm(path: &Path) -> Result<()> {
-    let drm = open(path).and_then(|mut zip| encrypted(&mut zip)).unwrap_or(false);
+    let drm = open(path)
+        .and_then(|mut zip| {
+            if encrypted(&mut zip)? {
+                return Ok(true);
+            }
+            let (package_path, package) = package(&mut zip)?;
+            Ok(spine_encrypted(&mut zip, &package_path, &package))
+        })
+        .unwrap_or(false);
     ensure!(!drm, DRM_MESSAGE);
     Ok(())
 }
@@ -300,32 +321,41 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
             candidates.push((item.attr("href"), true));
         }
     }
-    let (mut tried, mut pages) = (HashSet::new(), 0);
-    for (href, page) in candidates {
-        let Ok(mut cover) = resolve(&package_path, href) else { continue };
-        if !tried.insert(cover.clone()) {
-            continue;
-        }
-        if page {
-            // Some EPUB 2 guides link directly to the image.
-            let is_image = cover.rsplit('.').next().is_some_and(|ext| {
-                ["jpg", "jpeg", "png", "webp", "gif", "svg"].iter().any(|x| ext.eq_ignore_ascii_case(x))
-            });
-            if !is_image {
-                if pages == COVER_PAGES {
-                    break;
+    // Kobo's DRM scrambles entries while leaving the OPF readable, and
+    // `META-INF/encryption.xml` doesn't reliably name it. Both checks run
+    // before the cover and length work, which an encrypted book would waste.
+    let mut drm_protected = encrypted(&mut zip).unwrap_or(false);
+    if !drm_protected {
+        let (mut tried, mut pages) = (HashSet::new(), 0);
+        for (href, page) in candidates {
+            let Ok(mut cover) = resolve(&package_path, href) else { continue };
+            if !tried.insert(cover.clone()) {
+                continue;
+            }
+            if page {
+                // Some EPUB 2 guides link directly to the image.
+                let is_image = cover.rsplit('.').next().is_some_and(|ext| {
+                    ["jpg", "jpeg", "png", "webp", "gif", "svg"].iter().any(|x| ext.eq_ignore_ascii_case(x))
+                });
+                if !is_image {
+                    if pages == COVER_PAGES {
+                        break;
+                    }
+                    pages += 1;
+                    let Some(image) = cover_page(&mut zip, &cover) else { continue };
+                    cover = image;
                 }
-                pages += 1;
-                let Some(image) = cover_page(&mut zip, &cover) else { continue };
-                cover = image;
+            }
+            if zip.by_name(&cover).is_ok() {
+                result.cover = Some(cover);
+                break;
             }
         }
-        if zip.by_name(&cover).is_ok() {
-            result.cover = Some(cover);
-            break;
-        }
+        let (length, spine_drm) = spine_length(&mut zip, &package_path, &package, LENGTH_LIMIT);
+        result.length = length;
+        drm_protected = spine_drm;
     }
-    result.length = spine_length(&mut zip, &package_path, &package, LENGTH_LIMIT);
+    result.drm_protected = drm_protected;
     if let Some(spine) = package.find("spine") {
         let dir = spine.attr("page-progression-direction").trim();
         result.page_progression = if dir.eq_ignore_ascii_case("rtl") {
@@ -342,11 +372,68 @@ pub fn read_metadata(path: &Path) -> Result<Metadata> {
 /// Decompressed spine bytes read when counting a book's length.
 pub const LENGTH_LIMIT: u64 = 64 * 1024 * 1024;
 
+/// Fills `sample` with up to its length of the opening bytes of `file` and
+/// returns how many were read, or None when the entry is empty or the read
+/// fails (counted like an unreadable item). The caller keeps reading from
+/// where this stopped.
+fn read_sample(file: &mut impl Read, sample: &mut [u8]) -> Option<usize> {
+    let mut filled = 0;
+    while filled < sample.len() {
+        match file.read(&mut sample[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return None,
+        }
+    }
+    (filled > 0).then_some(filled)
+}
+
+/// Whether `bytes` are the start of readable text: UTF-16 with a BOM that
+/// decodes, or else 8-bit text (UTF-8, or the Latin-1 and other legacy
+/// encodings old EPUBs still use) without the control characters XML
+/// forbids. Ciphertext (Kobo's DRM) is random bytes, so a sample of it all
+/// but always holds one: 29 of the 256 byte values are such controls.
+/// Decoding the 8-bit sample as UTF-8 instead would refuse Latin-1 books,
+/// which crengine reads.
+fn looks_like_xhtml(bytes: &[u8]) -> bool {
+    let control = |c: u32| c < 0x20 && !matches!(c, 0x09 | 0x0A | 0x0C | 0x0D);
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16_text(rest, true).is_some_and(|t| !t.chars().any(|c| control(c as u32))),
+        [0xFE, 0xFF, rest @ ..] => utf16_text(rest, false).is_some_and(|t| !t.chars().any(|c| control(c as u32))),
+        _ => !bytes.iter().any(|&b| control(b.into())),
+    }
+}
+
+/// The text of a UTF-16 sample, or None when it isn't valid UTF-16. A high
+/// surrogate as the last unit may be a character cut by the sample's end.
+fn utf16_text(bytes: &[u8], little_endian: bool) -> Option<String> {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| if little_endian { u16::from_le_bytes(*b) } else { u16::from_be_bytes(*b) })
+        .collect();
+    if let Ok(text) = String::from_utf16(&units) {
+        return Some(text);
+    }
+    match units.last() {
+        Some(&last) if (0xD800..=0xDBFF).contains(&last) => String::from_utf16(&units[..units.len() - 1]).ok(),
+        _ => None,
+    }
+}
+
 /// The book's length in text characters: every HTML spine item streamed
 /// through [`TextCounter`], reading at most `limit` decompressed bytes in
-/// all. Best effort: a missing, corrupt or non-HTML item counts 0.
-fn spine_length<R: Read + Seek>(zip: &mut ZipArchive<R>, package_path: &str, package: &Node, limit: u64) -> u32 {
-    let (Some(manifest), Some(spine)) = (package.find("manifest"), package.find("spine")) else { return 0 };
+/// all. Best effort: a missing, corrupt or non-HTML item counts 0. The
+/// second value says an item's opening bytes aren't readable text: Kobo's
+/// DRM, whose ciphertext follows, so the count stops there.
+fn spine_length<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    package_path: &str,
+    package: &Node,
+    limit: u64,
+) -> (u32, bool) {
+    let (Some(manifest), Some(spine)) = (package.find("manifest"), package.find("spine")) else { return (0, false) };
     let mut remaining = limit;
     let mut total = 0u64;
     let mut buffer = vec![0; 32 * 1024];
@@ -357,9 +444,20 @@ fn spine_length<R: Read + Seek>(zip: &mut ZipArchive<R>, package_path: &str, pac
             continue;
         }
         let Ok(name) = resolve(package_path, item.attr("href")) else { continue };
-        let Ok(file) = zip.by_name(&name) else { continue };
-        let mut file = file.take(remaining);
+        let Ok(mut file) = zip.by_name(&name) else { continue };
+        if file.size() == 0 {
+            continue;
+        }
+        let mut sample = [0u8; DRM_SAMPLE];
+        let cap = sample.len().min(remaining as usize);
+        let Some(filled) = read_sample(&mut file, &mut sample[..cap]) else { continue };
+        if !looks_like_xhtml(&sample[..filled]) {
+            return (total.min(u32::MAX as u64) as u32, true);
+        }
+        remaining -= filled as u64;
         let mut counter = TextCounter::default();
+        sample[..filled].iter().for_each(|&b| counter.feed(b));
+        let mut file = file.take(remaining);
         let ok = loop {
             match file.read(&mut buffer) {
                 Ok(0) => break true,
@@ -377,7 +475,39 @@ fn spine_length<R: Read + Seek>(zip: &mut ZipArchive<R>, package_path: &str, pac
             break;
         }
     }
-    total.min(u32::MAX as u64) as u32
+    (total.min(u32::MAX as u64) as u32, false)
+}
+
+/// Whether one of the first [`REFUSE_ITEMS`] non-empty HTML spine items
+/// doesn't start with readable text: Kobo's DRM scrambles the entries while
+/// leaving the OPF readable, and `META-INF/encryption.xml` doesn't reliably
+/// name them. For [`refuse_drm`], on every book open, so it samples a few
+/// items rather than all: Kobo encrypts every chapter, and the metadata read
+/// already checks them all.
+fn spine_encrypted<R: Read + Seek>(zip: &mut ZipArchive<R>, package_path: &str, package: &Node) -> bool {
+    let (Some(manifest), Some(spine)) = (package.find("manifest"), package.find("spine")) else { return false };
+    let items = manifest.items_by_id();
+    let mut checked = 0;
+    for itemref in spine.all("itemref") {
+        if checked == REFUSE_ITEMS {
+            break;
+        }
+        let Some(item) = items.get(itemref.attr("idref")) else { continue };
+        if !item.attr("media-type").contains("html") {
+            continue;
+        }
+        let Ok(name) = resolve(package_path, item.attr("href")) else { continue };
+        let Ok(mut file) = zip.by_name(&name) else { continue };
+        if file.size() == 0 {
+            continue;
+        }
+        checked += 1;
+        let mut sample = [0u8; DRM_SAMPLE];
+        if read_sample(&mut file, &mut sample).is_some_and(|filled| !looks_like_xhtml(&sample[..filled])) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Counts the characters a reader sees in (X)HTML, one byte at a time so
@@ -744,12 +874,17 @@ pub(crate) mod tests {
         fixture(
             &path,
             r#"<package><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="gone" href="gone.xhtml" media-type="application/xhtml+xml"/><item id="pic" href="pic.png" media-type="image/png"/><item id="two" href="text/two.html" media-type="text/html"/></manifest><spine><itemref idref="one"/><itemref idref="gone"/><itemref idref="pic"/><itemref idref="none"/><itemref idref="two"/></spine></package>"#,
-            &[("OPS/one.xhtml", one), ("OPS/pic.png", b"png bytes"), ("OPS/text/two.html", b"abcdef")],
+            &[("OPS/one.xhtml", one), ("OPS/pic.png", b"png bytes"), ("OPS/text/two.html", b"<html>abcdef</html>")],
         )?;
         assert_eq!(read(&path)?.length, 11);
         let mut zip = open(&path)?;
         let (package_path, package) = package(&mut zip)?;
-        assert_eq!(spine_length(&mut zip, &package_path, &package, one.len() as u64 + 3), 8);
+        // The limit cuts the second item's opening tag and three letters of
+        // its text; the count stops there and the cut isn't taken for DRM.
+        assert_eq!(
+            spine_length(&mut zip, &package_path, &package, one.len() as u64 + "<html>abc".len() as u64),
+            (8, false)
+        );
         std::fs::remove_file(path)?;
         Ok(())
     }
@@ -938,6 +1073,70 @@ pub(crate) mod tests {
             if let Err(e) = result {
                 assert_eq!(format!("{e:#}"), DRM_MESSAGE);
             }
+        }
+        // Kobo's DRM: no `encryption.xml`, the OPF is readable and the
+        // entries are scrambled. `refuse_drm` is the safety net for those.
+        let package = r#"<package><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#;
+        fixture(&path, package, &[("OPS/one.xhtml", &[0x9f, 0x2b, 0x00, 0xff, 0xc3, 0x28])])?;
+        let result = refuse_drm(&path);
+        assert_eq!(format!("{:#}", result.unwrap_err()), DRM_MESSAGE);
+        fixture(&path, package, &[("OPS/one.xhtml", b"<html>ok</html>")])?;
+        assert!(refuse_drm(&path).is_ok(), "readable entries are not refused");
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    /// Kobo's DRM has no reliable `encryption.xml`: the OPF stays readable
+    /// and the entries are scrambled. The opening bytes of each spine item
+    /// decide, and the first scrambled item stops the length count.
+    #[test]
+    fn kobo_style_drm_flags_metadata_and_stops_the_length() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("verso-kobo-drm-{}.epub", std::process::id()));
+        let package = r#"<package><manifest>
+            <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+            <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>
+            <item id="three" href="three.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine><itemref idref="one"/><itemref idref="two"/><itemref idref="three"/></spine></package>"#;
+        let ciphertext: &[u8] = &[0x9f, 0x2b, 0x00, 0xff, 0xc3, 0x28, 0x81, 0x7f];
+        // `encryption.xml` flags the book without reading any spine item.
+        let enc = r#"<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></enc:EncryptedData></encryption>"#;
+        fixture(
+            &path,
+            package,
+            &[("OPS/one.xhtml", b"<html>Hello</html>"), ("META-INF/encryption.xml", enc.as_bytes())],
+        )?;
+        let meta = read_metadata(&path)?;
+        assert!(meta.drm_protected);
+        assert_eq!(meta.length, 0, "an encrypted book's length is not counted");
+        // A readable first item, then ciphertext: the count stops there.
+        fixture(
+            &path,
+            package,
+            &[
+                ("OPS/one.xhtml", b"<html>Hello</html>"),
+                ("OPS/two.xhtml", ciphertext),
+                ("OPS/three.xhtml", b"<html>World</html>"),
+            ],
+        )?;
+        let meta = read_metadata(&path)?;
+        assert!(meta.drm_protected);
+        assert_eq!(meta.length, 5, "the count stops at the ciphertext, before 'World'");
+        // Readable opening bytes pass: UTF-8 with a BOM, a multi-byte
+        // character cut by byte 512, UTF-16 with a BOM, and Latin-1.
+        let bom = b"\xEF\xBB\xBF<html>Hello</html>".to_vec();
+        let mut straddle = b"<html>".to_vec();
+        straddle.extend(vec![b'a'; DRM_SAMPLE - 6 - 2]);
+        straddle.extend_from_slice("€".as_bytes());
+        straddle.extend_from_slice(b"</html>");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("<html>Hello</html>".encode_utf16().flat_map(u16::to_le_bytes));
+        let mut utf16_be = vec![0xFE, 0xFF];
+        utf16_be.extend("<html>Hello</html>".encode_utf16().flat_map(u16::to_be_bytes));
+        let latin1: &[u8] = b"<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><html>Caf\xE9</html>";
+        for bytes in [bom.as_slice(), straddle.as_slice(), utf16.as_slice(), utf16_be.as_slice(), latin1] {
+            fixture(&path, package, &[("OPS/one.xhtml", bytes)])?;
+            let meta = read_metadata(&path)?;
+            assert!(!meta.drm_protected, "{bytes:?}");
         }
         std::fs::remove_file(path)?;
         Ok(())

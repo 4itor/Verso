@@ -513,7 +513,7 @@ impl Books {
             cx.hint(press_rect, RefreshMode::Fast);
         }
         cx.line(
-            &cx.l10n.t("home-continue-reading").to_uppercase(),
+            &cx.l10n.upper(&cx.l10n.t("home-continue-reading")),
             t.section,
             Rect::new(text_x, section_y, text_w, m.section_h),
             HAlign::Center,

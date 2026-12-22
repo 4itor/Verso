@@ -4,6 +4,10 @@
 //! `Path::extension` reads as `zip`, so formats match on the lowercased file
 //! name and [`split_name`] keeps the whole extension when a name is split.
 //!
+//! Store books (the device store's own downloads; see [`is_store_book`]) are
+//! extensionless files directly inside their folder, and are EPUBs by their
+//! place, not their name.
+//!
 //! [`TextFiles`] is the rule for which `.txt` files are books, so READMEs,
 //! licences and notes stay out of the library.
 
@@ -48,6 +52,24 @@ fn matched(name: &str) -> Option<(&str, BookFormat)> {
     })
 }
 
+/// Whether `path` is a store book under `store_dir`: a direct child file of
+/// the folder (not below a subfolder), with a name that is neither empty nor
+/// a dotfile and has no `.` at all. The device store's downloads (Kobo's
+/// `.kobo/kepub`) are named like this and are EPUBs.
+pub fn is_store_book_in(path: &Path, store_dir: &Path) -> bool {
+    path.parent() == Some(store_dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !name.is_empty() && !name.starts_with('.') && !name.contains('.'))
+}
+
+/// Whether `path` is one of the device's store books, directly inside its
+/// store folder ([`crate::platform::storage::store_books`]).
+pub fn is_store_book(path: &Path) -> bool {
+    crate::platform::storage::store_books().is_some_and(|dir| is_store_book_in(path, &dir))
+}
+
 /// Splits a file name into stem and extension, keeping a book's two-part
 /// extension whole: `Book.fb2.zip` gives (`Book`, `fb2.zip`). Other names
 /// split like `Path::file_stem` and `Path::extension`.
@@ -62,9 +84,16 @@ pub fn split_name(name: &str) -> (&str, Option<&str>) {
 }
 
 impl BookFormat {
-    /// Classifies `path` by its file name's extension (case-insensitive).
+    /// Classifies `path` by its file name's extension (case-insensitive). A
+    /// store book (see [`is_store_book`]) is an EPUB: its name has no
+    /// extension at all.
     pub fn from_path(path: &Path) -> Option<Self> {
-        matched(path.file_name()?.to_str()?).map(|(_, format)| format)
+        // A known extension first: a store book's name has none, and this
+        // keeps the store folder's lookup off the common path.
+        match matched(path.file_name()?.to_str()?) {
+            Some((_, format)) => Some(format),
+            None => is_store_book(path).then_some(Self::Epub),
+        }
     }
 
     /// True if `path` has a supported book extension.
@@ -97,9 +126,11 @@ impl BookFormat {
     }
 
     /// The name of the format of the book at `path`, a comic by its own
-    /// extension (CBZ or CBT).
+    /// extension (CBZ or CBT). A store book is an EPUB by its place.
     pub fn label(path: &Path) -> Option<&'static str> {
-        let (ext, format) = matched(path.file_name()?.to_str()?)?;
+        let Some((ext, format)) = matched(path.file_name()?.to_str()?) else {
+            return is_store_book(path).then(|| Self::Epub.name());
+        };
         Some(if format == Self::Comic && ext.eq_ignore_ascii_case("cbt") { "CBT" } else { format.name() })
     }
 
@@ -286,5 +317,30 @@ mod tests {
         let mut all = BookFormat::ALL_EXTENSIONS.to_vec();
         all.sort();
         assert_eq!(listed, all);
+    }
+
+    #[test]
+    fn store_books_are_epubs_by_their_place() {
+        let store = Path::new("/mnt/onboard/.kobo/kepub");
+        for (path, store_book) in [
+            ("/mnt/onboard/.kobo/kepub/2edaaf40-6f9e-4f2e", true),
+            ("/mnt/onboard/.kobo/kepub/.part", false),
+            ("/mnt/onboard/.kobo/kepub/sub/book", false),
+            ("/mnt/onboard/.kobo/kepub/book.epub", false),
+            ("/mnt/onboard/.kobo/kepub/book.zip", false),
+            ("/mnt/onboard/books/2edaaf40-6f9e-4f2e", false),
+            ("/mnt/onboard/.kobo/kepub", false),
+        ] {
+            assert_eq!(is_store_book_in(Path::new(path), store), store_book, "{path}");
+        }
+        let _store = crate::platform::storage::override_store_books(store);
+        let book = Path::new("/mnt/onboard/.kobo/kepub/2edaaf40-6f9e-4f2e");
+        assert_eq!(BookFormat::from_path(book), Some(BookFormat::Epub));
+        assert_eq!(BookFormat::label(book), Some("EPUB"));
+        // Only the store folder's own direct children are store books.
+        assert_eq!(BookFormat::from_path(Path::new("/mnt/onboard/.kobo/kepub/sub/book")), None);
+        assert_eq!(BookFormat::from_path(Path::new("/mnt/onboard/.kobo/kepub/book.zip")), None);
+        assert_eq!(BookFormat::label(Path::new("/mnt/onboard/.kobo/kepub/.part")), None);
+        assert_eq!(BookFormat::from_path(Path::new("/mnt/onboard/books/plain")), None);
     }
 }

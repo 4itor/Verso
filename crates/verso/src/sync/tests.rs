@@ -244,6 +244,8 @@ fn refused_keeps_the_newest_and_follows_the_login() {
     assert_eq!(state.refused["b1"].timestamp, 101, "an older record doesn't replace a newer one");
     state.refuse("b1", remote(900, "PHONE", Some("/b"), None), "me");
     assert_eq!(state.refused["b1"].timestamp, 900);
+    state.refuse("b1", remote(900, "TAB", Some("/c"), None), "me");
+    assert_eq!(state.refused["b1"].device_id, "TAB", "undated records share a number: the last read stays");
     state.refuse("b2", remote(1, "PHONE", None, Some(0.1)), "you");
     assert_eq!(state.refused.keys().collect::<Vec<_>>(), ["b2"], "another login starts over");
     let long = "/body/p".repeat(state::MAX_REFUSED_BYTES / 7);
@@ -372,6 +374,23 @@ fn long_book_details_are_cut_at_a_character_boundary() {
     let metadata = crate::library::Metadata { title: "字".repeat(5000), authors: "Ann".into(), ..Default::default() };
     let details = Details::of(Path::new("/books/a.epub"), &metadata);
     assert_eq!((details.title, details.authors), ("字".repeat(341), "Ann".into()));
+}
+
+/// Store books are extensionless EPUBs, so both the syncable formats and
+/// Readest (EPUB only) take them; a file with an extension in the same
+/// folder is not a store book.
+#[test]
+fn sync_takes_store_books_as_epubs() {
+    let store = Path::new("/mnt/onboard/.kobo/kepub");
+    let _store = crate::platform::storage::override_store_books(store);
+    let book = store.join("2edaaf40-6f9e-4f2e");
+    assert!(syncable(&book));
+    let config = Config { preset: Preset::Readest, ..Default::default() };
+    assert!(config.takes(&book));
+    assert!(!config.takes(&store.join("book.fb2")));
+    assert!(!syncable(&store.join("notes.txt")), "text files never sync");
+    assert!(!syncable(Path::new("/books/notes.txt")));
+    assert!(!config.takes(Path::new("/books/novel.fb2")), "Readest takes EPUB only");
 }
 
 #[test]

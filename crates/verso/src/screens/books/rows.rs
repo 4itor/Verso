@@ -6,7 +6,7 @@
 //! with `Ui` instead of `Clean`.
 use super::cover_draw::{format_tag, library_grid_dims, library_grid_gaps};
 use super::progress::{self, Fill};
-use super::text::{CountNoun, counted, folder_subtitle, path_tail};
+use super::text::{CountNoun, counted, folder_name, folder_subtitle, path_tail};
 use super::{Books, Target};
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon, Weight};
@@ -140,7 +140,8 @@ impl Books {
             return;
         } else if let Some(book) = self.grid_book(i) {
             self.draw_book_row(cx, book, inner, pressed, status, fg, sub);
-            selecting.then(|| Target::Book(book.id.clone()))
+            // Store books take no tick (see `draw_tick`).
+            (selecting && !crate::library::format::is_store_book(&book.path)).then(|| Target::Book(book.id.clone()))
         } else {
             return;
         };
@@ -163,7 +164,7 @@ impl Books {
         sub: u8,
     ) {
         let Some(folder) = self.collections.folders.get(path) else { return };
-        let name = collections::name(path);
+        let name = folder_name(path, cx.l10n);
         let (end, rest) = self.draw_named_row(cx, &name, &folder_subtitle(folder, cx.l10n), r, one_line, fg, sub);
         // Two roots with one name: the parent tells them apart.
         let t = cx.theme;

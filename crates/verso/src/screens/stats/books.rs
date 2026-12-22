@@ -640,7 +640,7 @@ pub(super) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Vec<crate::ui:
         l10n.t("stats-kpi-pages-read"),
         l10n.t("stats-kpi-days-read"),
     ]) {
-        let needed = text.width(&label.to_uppercase(), t.section).ceil() as i32;
+        let needed = text.width(&l10n.upper(&label), t.section).ceil() as i32;
         parts.push(Parts::new("Reading stats book sheet total label", panel, []).title(*cell, needed));
         let value = text.width(&duration(999 * 3600 + 59 * 60, l10n), z.kpi_value).ceil() as i32;
         parts.push(Parts::new("Reading stats book sheet total", panel, []).title(*cell, value));

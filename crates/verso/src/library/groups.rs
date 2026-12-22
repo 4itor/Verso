@@ -550,6 +550,7 @@ fn generated(books: usize) -> LibraryIndex {
             cover: super::Cover::Pending,
             available: true,
             metadata_pending: false,
+            drm_protected: false,
         };
         let author = i % 240;
         let (first, last) = (FIRST[author % FIRST.len()], LAST[author / FIRST.len()]);

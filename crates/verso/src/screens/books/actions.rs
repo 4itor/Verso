@@ -48,14 +48,18 @@ impl Books {
         {
             push(BookAction::RemoveFromHome, Icon::Close, "library-action-remove-home");
         }
-        if !self.is_home() {
+        // Store books are read-only: no Select, Move or Delete.
+        let store_book = self.book(&id).is_some_and(|b| crate::library::format::is_store_book(&b.path));
+        if !self.is_home() && !store_book {
             push(BookAction::Select, Icon::SquareCheck, "library-action-select");
         }
         // Moving is about folders: not in Search's or Browse by's groups.
-        if !self.is_home() && !(self.search.is_none() && self.in_groups()) {
+        if !store_book && !self.is_home() && !(self.search.is_none() && self.in_groups()) {
             push(BookAction::Move, Icon::FolderInput, "library-action-move");
         }
-        push(BookAction::Delete, Icon::Trash, "library-action-delete-dots");
+        if !store_book {
+            push(BookAction::Delete, Icon::Trash, "library-action-delete-dots");
+        }
         // Keep the top bar readable; on a short screen the menu opens beside the book.
         let area = Rect { y: self.screen.y + t.top_bar, h: self.screen.h - t.top_bar, ..self.screen };
         let menu = PopupMenu::open(items, anchor, area, t);
@@ -387,13 +391,24 @@ impl Books {
             self.refresh(cx.theme);
         }
     }
-    /// Ids of the available books in `folder` and its subfolders.
+    /// Ids of the available books in `folder` and its subfolders, including
+    /// the store folder's books when the tree hangs it from `folder` (the
+    /// folder's counts include them, but they are not beneath it on disk).
     pub(super) fn folder_book_ids(&self, folder: &std::path::Path) -> Vec<String> {
-        self.index.books.iter().filter(|b| b.available && b.path.starts_with(folder)).map(|b| b.id.clone()).collect()
+        let store_books = self.collections.store_books_under(folder, &self.index);
+        self.index
+            .books
+            .iter()
+            .filter(|b| {
+                b.available
+                    && (b.path.starts_with(folder) || store_books.as_ref().is_some_and(|paths| paths.contains(&b.path)))
+            })
+            .map(|b| b.id.clone())
+            .collect()
     }
     pub(super) fn ask_mark_folder(&mut self, path: PathBuf, finished: bool, cx: &mut EventCx) {
         let ids = self.folder_book_ids(&path);
-        self.ask_mark_books(collections::name(&path), ids, finished, true, cx);
+        self.ask_mark_books(folder_name(&path, self.l10n), ids, finished, true, cx);
     }
     /// Asks before marking `ids`, the books of the folder or group `name`
     /// (a folder's include its subfolders').
@@ -504,14 +519,19 @@ impl Books {
         };
         cx.toast(msg, None);
     }
+    /// Folders that can be neither selected, moved nor deleted: the
+    /// ancestors of a library root (moving one would move the root) and the
+    /// read-only store books folder.
     pub(super) fn folder_protected(&self, path: &std::path::Path) -> bool {
-        self.roots.iter().any(|r| r.starts_with(path))
+        self.roots.iter().any(|r| r.starts_with(path)) || files::is_store_books_folder(path)
     }
     /// A new folder must land inside a library folder, or no scan would ever
     /// show it. A folder that only contains a root lies outside every one,
-    /// and nothing can be made in a library folder that is missing.
+    /// nothing can be made in a library folder that is missing, and the store
+    /// books folder is read-only.
     pub(super) fn folder_creatable(&self, path: &std::path::Path) -> bool {
         self.roots.iter().any(|r| path.starts_with(r) && !self.missing_roots.contains(r))
+            && !files::is_store_books_folder(path)
     }
     pub(super) fn open_folder_menu(&mut self, path: PathBuf, anchor: Point, t: &Theme) {
         let ids = self.folder_book_ids(&path);
@@ -571,7 +591,14 @@ impl Books {
         let books = counted(count, CountNoun::Book, self.l10n);
         let books_line =
             self.l10n.fmt("library-folder-books-including-subfolders", &[("books", books.as_str().into())]);
-        let body = format!("{}\n\n{books_line}\n\n{}", collections::name(path), path.display());
+        let name = folder_name(path, self.l10n);
+        // The store folder's real path (.kobo/kepub) stays hidden: the name
+        // alone identifies it.
+        let body = if files::is_store_books_folder(path) {
+            format!("{name}\n\n{books_line}")
+        } else {
+            format!("{name}\n\n{books_line}\n\n{}", path.display())
+        };
         self.overlay = Some(Overlay::Details(Details::from_text(
             t,
             self.screen,
@@ -751,7 +778,7 @@ impl Books {
         };
         let (request, message) = match request {
             ConfirmRequest::CountItem(Target::Folder(path)) => {
-                let message = folder_delete_message(&collections::name(&path), &contents, cx.l10n);
+                let message = folder_delete_message(&folder_name(&path, cx.l10n), &contents, cx.l10n);
                 (ConfirmRequest::Item(Target::Folder(path)), message)
             }
             ConfirmRequest::CountSelection(targets) => {
@@ -818,7 +845,7 @@ impl Books {
                     changes.extend(self.library.add_empty_folder(parent.to_owned()));
                 }
                 self.apply_changes(changes, cx);
-                let name = collections::name(&path);
+                let name = folder_name(&path, cx.l10n);
                 let msg = cx.l10n.fmt("library-deleted-name", &[("name", name.as_str().into())]);
                 cx.toast(msg, None);
             }

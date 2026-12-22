@@ -24,7 +24,7 @@ fn a_push_sends_the_login_and_the_record() {
     });
     assert_eq!(
         kosync(&server).push(&Key("abc".into()), &local("/body/DocFragment[3]/p[2]/text().0", 6234), None),
-        Ok(1700)
+        Ok(Some(1700))
     );
     let put = server.request(0);
     assert_eq!((put.method.as_str(), put.path.as_str()), ("PUT", "/syncs/progress"));
@@ -58,8 +58,15 @@ fn a_push_without_a_timestamp_reads_it_back() {
         "PUT" => json(202, ""),
         _ => json(200, r#"{"progress":"/a","percentage":0.1,"device":"Verso","device_id":"KINDLE","timestamp":42}"#),
     });
-    assert_eq!(kosync(&server).push(&Key("abc".into()), &local("/a", 1000), None), Ok(42));
+    assert_eq!(kosync(&server).push(&Key("abc".into()), &local("/a", 1000), None), Ok(Some(42)));
     assert_eq!(server.paths(), ["/syncs/progress", "/syncs/progress/abc"]);
+
+    // Komga: an empty answer, and no timestamp in the record either.
+    let komga = Server::answering(|r| match r.method.as_str() {
+        "PUT" => json(200, ""),
+        _ => json(200, r#"{"progress":"/a","percentage":0.1,"device":"Verso","device_id":"KINDLE"}"#),
+    });
+    assert_eq!(kosync(&komga).push(&Key("abc".into()), &local("/a", 1000), None), Ok(None));
 }
 
 #[test]
@@ -73,6 +80,12 @@ fn a_pull_reads_the_record_or_nothing() {
         "/syncs/progress/empty" => json(200, "{}"),
         // Kavita's record for a book nobody has read.
         "/syncs/progress/unread" => json(200, r#"{"percentage":0,"device_id":"K","timestamp":-62135596800}"#),
+        // Komga's record, and a time that isn't one.
+        "/syncs/progress/komga" => json(
+            200,
+            r#"{"document":"komga","percentage":0.56457144,"progress":"/body/DocFragment[36].0","device":"m3quew","device_id":"W"}"#,
+        ),
+        "/syncs/progress/odd" => json(200, r#"{"percentage":0.5,"device_id":"W","timestamp":"now"}"#),
         _ => Reply::Status(404),
     });
     let k = kosync(&server);
@@ -99,6 +112,9 @@ fn a_pull_reads_the_record_or_nothing() {
     assert_eq!(pull("empty"), Ok(None));
     let unread = pull("unread").unwrap().unwrap();
     assert_eq!((unread.percent, unread.timestamp), (Some(0.0), 0), "a negative time is 0");
+    let komga = pull("komga").unwrap().unwrap();
+    assert_eq!((komga.position, komga.undated), (Some(Position("/body/DocFragment[36].0".into())), true));
+    assert_eq!(pull("odd"), Err(SyncError::Unreadable));
     assert_eq!(pull("missing"), Ok(None));
     let headers = server.request(0);
     assert_eq!((headers.header("x-auth-user"), headers.header("x-auth-key")), (Some("reader"), Some("5f4dcc3b")));
@@ -316,7 +332,7 @@ fn the_default_send_clippings_answers_404() {
         fn pull(&self, _key: &Key) -> Result<Option<Remote>, SyncError> {
             Ok(None)
         }
-        fn push(&self, _key: &Key, _local: &Local, _details: Option<&Details>) -> Result<u64, SyncError> {
+        fn push(&self, _key: &Key, _local: &Local, _details: Option<&Details>) -> Result<Option<u64>, SyncError> {
             Err(SyncError::Off)
         }
         fn check(&self) -> Result<(), SyncError> {

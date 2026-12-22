@@ -47,9 +47,9 @@ impl ClashSheet {
             MoveItem::Book(path) => l10n.fmt("library-clash-book", &[("name", collections::name(path).into())]),
             // A plain file can take a folder's name too.
             MoveItem::Folder(path) if path.file_name().is_some_and(|n| !destination.join(n).is_dir()) => {
-                l10n.fmt("library-clash-file", &[("name", collections::name(path).into())])
+                l10n.fmt("library-clash-file", &[("name", folder_name(path, l10n).into())])
             }
-            MoveItem::Folder(path) => l10n.fmt("library-clash-folder", &[("name", collections::name(path).into())]),
+            MoveItem::Folder(path) => l10n.fmt("library-clash-folder", &[("name", folder_name(path, l10n).into())]),
         };
         let all_label = Rect::new(c.x, text.bottom() + t.mm(2.0), c.w - t.mm(15.0), t.target);
         let mut all = Toggle::new(false);
@@ -140,6 +140,9 @@ impl Books {
         let Some(dest) = &self.navigation.folder else {
             return Some(l10n.t("library-paste-choose-dest"));
         };
+        if files::is_store_books_folder(dest) {
+            return Some(l10n.t("library-paste-choose-other"));
+        }
         if carry.items.iter().any(|item| item.path().parent() == Some(dest.as_path())) {
             return Some(l10n.t("library-paste-choose-other"));
         }

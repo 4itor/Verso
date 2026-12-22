@@ -997,6 +997,32 @@ fn a_text_files_change_rescans() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Saving the store-books switch in Settings asks the library worker for a
+/// pass: the device store's books are listed or hidden like the text-file
+/// rule's.
+#[test]
+fn a_store_books_change_asks_the_worker() -> anyhow::Result<()> {
+    let root = temp_root("store-books-change");
+    let library = root.join("books");
+    std::fs::create_dir_all(&library)?;
+    let kepub = root.join(".kobo/kepub");
+    std::fs::create_dir_all(&kepub)?;
+    let _kobo = crate::platform::storage::override_store_books(&kepub);
+    let store = Store::at(root.join("data"));
+    store.save_library_folders(vec![library])?;
+    let (t, screen) = (Theme::for_dpi(300), Rect::new(0, 0, 1272, 1696));
+    let mut books = Books::with_store(&t, screen, Rc::new(Worker::stub()), store.clone());
+    wait_while(&mut books, &t, screen, |b| b.scanning || b.working);
+    store.update_settings(|s| s.show_store_books = false)?;
+    with_cx(&t, screen, |cx| books.apply_folder_changes(cx));
+    assert!(books.scanning, "the new setting starts a pass");
+    assert!(!books.library.set_show_store_books(false), "the pass was asked for the saved value");
+    wait_while(&mut books, &t, screen, |b| b.scanning || b.working);
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[test]
 fn finding_notices_animate_dots_after_five_seconds_and_stop_when_done() -> anyhow::Result<()> {
     let root = temp_root("finding-dots");

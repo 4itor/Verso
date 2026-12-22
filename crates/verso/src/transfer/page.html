@@ -1428,7 +1428,7 @@ function renderBooks() {
       del.addEventListener("click", () => askDelete(b));
 
       meta.append(prog, sz, dl);
-      if (!booksLocked) meta.appendChild(del);
+      if (!booksLocked && !b.read_only) meta.appendChild(del);
       li.append(info, meta);
       ul.appendChild(li);
     }

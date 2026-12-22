@@ -207,6 +207,12 @@ impl L10n {
         self.0.name
     }
 
+    /// `text` in capitals, for labels drawn that way: Turkish writes a
+    /// dotted «İ» for «i».
+    pub fn upper(self, text: &str) -> String {
+        if self.code() == "tr" { text.replace('i', "İ").to_uppercase() } else { text.to_uppercase() }
+    }
+
     /// Formats a message with no arguments, borrowing `'static` text when literal
     /// and falling back to English when a key is absent or invalid in `self`.
     pub fn t(self, id: &str) -> Cow<'static, str> {
@@ -336,6 +342,13 @@ mod tests {
 
     fn leaked(code: &'static str, name: &'static str, src: &'static str) -> L10n {
         L10n(Box::leak(Box::new(LocaleData::new(code, name, src))))
+    }
+
+    #[test]
+    fn turkish_capitals_keep_the_dot() {
+        for (code, want) in [("en", "KIRIK IÇIN"), ("tr", "KIRIK İÇİN")] {
+            assert_eq!(leaked(code, "", "").upper("Kırık için"), want, "{code}");
+        }
     }
 
     /// Fresh entries, so tests sharing the global registry can't interfere.

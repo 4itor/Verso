@@ -1,11 +1,20 @@
 //! A filesystem-free view of the available index. Paths identify folders;
 //! book identities and all reading/cover state remain in the library.
+//!
+//! The device store's books (`format::is_store_book_in`) have a folder of
+//! their own, keyed by the store folder's path (Kobo's `.kobo/kepub`) but
+//! never linked through its parents: with one library folder it is a child
+//! of that root, so Library keeps skipping the root chooser; with several it
+//! is a root beside them. It sorts as [`STORE_BOOKS_NAME`], never makes roots
+//! show their parents (`shared_names`), and is left out while it has no
+//! available book.
 use super::LibraryIndex;
 use super::groups::Browse;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -91,20 +100,41 @@ pub struct Folder {
     pub count: usize,
 }
 
+/// The name the store books' folder sorts by, as the screen shows it.
+pub const STORE_BOOKS_NAME: &str = "Store books";
+
 /// Built off the UI thread by the library worker (see `worker::Snapshot`),
 /// and shared with the screen without copying.
 #[derive(Default)]
 pub struct Collections {
     pub folders: HashMap<PathBuf, Folder>,
     pub roots: BTreeSet<PathBuf>,
+    /// The store books' folder, when it has books (see the module comment).
+    pub store_books: Option<PathBuf>,
 }
 impl Collections {
+    /// The hierarchy with this device's store folder
+    /// ([`crate::platform::storage::store_books`]).
     pub fn from_index(index: &LibraryIndex, roots: &[PathBuf]) -> Self {
+        Self::with_store_books(index, roots, crate::platform::storage::store_books().as_deref())
+    }
+
+    pub fn with_store_books(index: &LibraryIndex, roots: &[PathBuf], store_books: Option<&Path>) -> Self {
         let roots = distinct_roots(roots);
+        let store_books = store_books.map(normalize);
         let mut result = Self::default();
         let mut seen: HashSet<Cow<'_, Path>> = HashSet::new();
+        let mut store_indices = Vec::new();
         for (i, book) in index.books.iter().enumerate().filter(|(_, b)| b.available) {
             let path = normalize_cow(&book.path);
+            if let Some(store) = &store_books
+                && super::format::is_store_book_in(&path, store)
+            {
+                if seen.insert(path) {
+                    store_indices.push(i);
+                }
+                continue;
+            }
             let Some(root) = roots.iter().find(|r| beneath(&path, r)) else { continue };
             let Some(folder) = path.parent() else { continue };
             // A misconfigured root may name the EPUB itself, rather than a
@@ -131,6 +161,9 @@ impl Collections {
             }
             result.link(&path, root);
         }
+        if let Some(store) = store_books.filter(|_| !store_indices.is_empty()) {
+            result.attach_store_books(store, &roots, store_indices);
+        }
         // Each folder counts the books beneath it: add every folder's total to
         // its parent's, deepest folders first.
         let mut order: Vec<(usize, PathBuf)> =
@@ -144,6 +177,58 @@ impl Collections {
             }
         }
         result
+    }
+
+    /// Adds the store books' folder: inside the only root, which is kept even
+    /// without books of its own so Library still opens in it, or else as a
+    /// root of its own.
+    fn attach_store_books(&mut self, store: PathBuf, roots: &[PathBuf], indices: Vec<usize>) {
+        let parent = match roots {
+            [root] if *root != store => {
+                if !self.folders.contains_key(root) {
+                    self.folders.insert(root.clone(), Folder::default());
+                    self.roots.insert(root.clone());
+                }
+                self.folders.get_mut(root).expect("inserted above").children.insert(store.clone());
+                Some(root.clone())
+            }
+            _ => {
+                self.roots.insert(store.clone());
+                None
+            }
+        };
+        let count = indices.len();
+        self.folders.insert(store.clone(), Folder { parent, children: BTreeSet::new(), indices, count });
+        self.store_books = Some(store);
+    }
+
+    /// The store folder's books, as paths, when `folder` is the folder the
+    /// tree hangs the store folder from: the folder's counts include them, but
+    /// they are not beneath it on disk. `None` for every other folder.
+    pub fn store_books_under(&self, folder: &Path, index: &LibraryIndex) -> Option<Arc<HashSet<PathBuf>>> {
+        let store = self.store_books.as_deref()?;
+        let node = self.folders.get(store)?;
+        (node.parent.as_deref() == Some(folder)).then(|| {
+            Arc::new(node.indices.iter().filter_map(|&i| index.books.get(i)).map(|b| b.path.clone()).collect())
+        })
+    }
+
+    /// The name `path` sorts by: its own, or [`STORE_BOOKS_NAME`].
+    fn sort_name(&self, path: &Path) -> String {
+        if self.store_books.as_deref() == Some(path) { STORE_BOOKS_NAME.to_owned() } else { name(path) }
+    }
+
+    /// The names more than one of `folders` has: top-level roots that share a
+    /// name show their parent too, to tell them apart. The store books'
+    /// folder has a name of its own and never counts.
+    pub fn shared_names(&self, folders: &[PathBuf]) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        folders
+            .iter()
+            .filter(|p| self.store_books.as_ref() != Some(*p))
+            .map(|p| name(p))
+            .filter(|name| !seen.insert(name.clone()))
+            .collect()
     }
 
     /// Adds `folder` and any missing ancestors up to `root`. A folder already
@@ -177,7 +262,7 @@ impl Collections {
             None => Some(&self.roots),
         };
         let mut paths: Vec<_> = paths.into_iter().flatten().cloned().collect();
-        paths.sort_by_cached_key(|p| (super::sort::Natural::new(&name(p)), p.clone()));
+        paths.sort_by_cached_key(|p| (super::sort::Natural::new(&self.sort_name(p)), p.clone()));
         paths
     }
 
@@ -240,13 +325,6 @@ fn beneath(path: &Path, root: &Path) -> bool {
 
 pub fn name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
-/// The names more than one of `folders` has: top-level roots that share a
-/// name show their parent too, to tell them apart.
-pub fn shared_names(folders: &[PathBuf]) -> HashSet<String> {
-    let mut seen = HashSet::new();
-    folders.iter().map(|p| name(p)).filter(|name| !seen.insert(name.clone())).collect()
 }
 
 /// Lexical normalization needs no stat/read_dir and works for offline roots.
@@ -350,6 +428,57 @@ mod tests {
         };
         let tree = Collections::from_index(&numbered, &["/n".into()]);
         assert_eq!(tree.children(Some(Path::new("/n"))), ["/n/Vol 1", "/n/vol 2", "/n/Vol 10"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn store_books_have_a_folder_of_their_own() {
+        let store = Path::new("/mnt/onboard/.kobo/kepub");
+        let index = |paths: &[&str]| LibraryIndex {
+            books: paths.iter().enumerate().map(|(i, p)| crate::library::Book { path: p.into(), ..book(i) }).collect(),
+            ..Default::default()
+        };
+        let onboard = [PathBuf::from("/mnt/onboard")];
+        let books = index(&[
+            "/mnt/onboard/Fiction/a.epub",
+            "/mnt/onboard/Romance/b.epub",
+            "/mnt/onboard/.kobo/kepub/2edaaf40",
+            "/mnt/onboard/.kobo/kepub/9c1b",
+        ]);
+        // One library folder: the store's is one of its children, sorted by
+        // its shown name rather than `kepub`, and never under `.kobo`.
+        let tree = Collections::with_store_books(&books, &onboard, Some(store));
+        assert_eq!(tree.single_root(&onboard), Some(onboard[0].as_path()));
+        assert_eq!(
+            tree.children(Some(&onboard[0])),
+            [Path::new("/mnt/onboard/Fiction"), Path::new("/mnt/onboard/Romance"), store]
+        );
+        assert!(!tree.folders.contains_key(Path::new("/mnt/onboard/.kobo")));
+        assert_eq!((tree.folders[store].count, tree.top_level_counts(&onboard)), (2, (1, 3, 4)));
+        // Only store books: Library still opens in the library folder.
+        let tree = Collections::with_store_books(&index(&["/mnt/onboard/.kobo/kepub/x"]), &onboard, Some(store));
+        assert_eq!(tree.single_root(&onboard), Some(onboard[0].as_path()));
+        assert_eq!(tree.children(Some(&onboard[0])), [store]);
+        // Several library folders: it's a root beside them.
+        let roots = [PathBuf::from("/mnt/onboard/Fiction"), PathBuf::from("/mnt/onboard/Romance")];
+        let tree = Collections::with_store_books(&books, &roots, Some(store));
+        assert_eq!(tree.single_root(&roots), None);
+        assert_eq!(tree.children(None), [roots[0].as_path(), roots[1].as_path(), store]);
+        assert_eq!(tree.top_level_counts(&roots), (3, 3, 4));
+        // Its name never makes a root show its parent.
+        let roots = [PathBuf::from("/sd/kepub"), PathBuf::from("/mnt/onboard/Fiction")];
+        let tree = Collections::with_store_books(
+            &index(&["/sd/kepub/c.epub", "/mnt/onboard/.kobo/kepub/x"]),
+            &roots,
+            Some(store),
+        );
+        assert!(tree.shared_names(&tree.children(None)).is_empty());
+        // Without an available store book there's no such folder.
+        let mut hidden = books.clone();
+        hidden.books[2].available = false;
+        hidden.books[3].available = false;
+        let tree = Collections::with_store_books(&hidden, &onboard, Some(store));
+        assert_eq!((tree.store_books.as_deref(), tree.folders.contains_key(store)), (None, false));
+        assert_eq!(tree.top_level_counts(&onboard), (1, 2, 2));
     }
 
     #[test]
