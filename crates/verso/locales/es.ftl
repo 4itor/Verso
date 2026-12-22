@@ -928,6 +928,7 @@ settings-what-format-tags = etiquetas de formato
 settings-what-settings = ajustes
 settings-what-skip-hidden = saltar secciones ocultas
 settings-what-sleep-screen = pantalla de reposo
+settings-what-store-books = libros de la tienda
 settings-what-stretch-covers = estirar portadas
 settings-what-sync-address = dirección de sincr.
 settings-what-sync-options = ajustes sincr.
@@ -1140,6 +1141,13 @@ library-folders-count =
         [one] { $count } carpeta
        *[other] { $count } carpetas
     }
+library-store-books = Libros de la tienda
+library-store-books-folder = Libros de la tienda
+library-store-books-note =
+    { $count ->
+        [one] Se oculta { $count } libro protegido con DRM.
+       *[other] Se ocultan { $count } libros protegidos con DRM.
+    }
 library-covers-grids = Cuadrículas de portadas
 library-covers-stacked = Portadas apiladas
 library-covers-latest = Últimas portadas
@@ -1154,6 +1162,7 @@ library-covers-formats = formatos
 library-koreader-import = Importar de KOReader
 library-kw-folders = libros, ubicación, añadir carpeta
 library-kw-text-files = txt, texto plano
+library-kw-store-books = kobo, kepub, drm, protegidos, ocultos
 library-kw-home = recientes, estadísticas, lectura
 library-kw-covers = miniaturas, insignias, estirar, proporción, márgenes
 library-kw-koreader = progreso, posiciones, koreader
@@ -2271,6 +2280,7 @@ web-books-empty = Aún no hay libros en la biblioteca.
 web-books-formats = Admite .epub, .pdf, .fb2, .fbz, .fb2.zip, .cbz, .cbt, .md, .markdown y .txt.
 web-books-group-loose = Libros sueltos
 web-books-group-root-loose = { $root } (sueltos)
+web-books-group-store-books = Libros de la tienda
 web-books-readonly = Libros de solo lectura hasta que Verso se reinicie, pues cambiaste sus datos en Archivos. Toca Hecho en el { $device } y Reiniciar.
 web-books-search-empty = Ningún libro coincide con «{ $query }».
 web-cancel = Cancelar
