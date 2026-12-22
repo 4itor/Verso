@@ -113,7 +113,7 @@ impl Server for Kosync {
         }
     }
 
-    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<u64, SyncError> {
+    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<Option<u64>, SyncError> {
         let mut body = serde_json::json!({
             "document": key.0,
             "progress": progress(&local.position),
@@ -132,10 +132,10 @@ impl Server for Kosync {
         }
         let timestamp = serde_json::from_slice::<Value>(&answer.body).ok().and_then(|v| timestamp(v.get("timestamp")?));
         match timestamp {
-            Some(timestamp) => Ok(timestamp),
+            Some(timestamp) => Ok(Some(timestamp)),
             // Not every server answers with the record's time: read it back.
             None => match self.pull(key)? {
-                Some(remote) if remote.device_id == self.device_id => Ok(remote.timestamp),
+                Some(remote) if remote.device_id == self.device_id => Ok((!remote.undated).then_some(remote.timestamp)),
                 _ => Err(SyncError::Unreadable),
             },
         }
@@ -219,13 +219,16 @@ fn remote(body: &[u8]) -> Result<Option<Remote>, SyncError> {
     if position.is_none() && percent.is_none() {
         return Ok(None);
     }
-    let timestamp = record.get("timestamp").and_then(timestamp).ok_or(SyncError::Unreadable)?;
+    // Komga's records have no `timestamp`: the service numbers them.
+    let sent = record.get("timestamp").filter(|t| !t.is_null());
+    let timestamp = sent.map(|t| timestamp(t).ok_or(SyncError::Unreadable)).transpose()?;
     Ok(Some(Remote {
         position,
         percent,
         device: text("device_name").or_else(|| text("device")).unwrap_or_default().to_owned(),
         device_id: text("device_id").unwrap_or_default().to_owned(),
-        timestamp,
+        timestamp: timestamp.unwrap_or(0),
+        undated: timestamp.is_none(),
         ..Default::default()
     }))
 }

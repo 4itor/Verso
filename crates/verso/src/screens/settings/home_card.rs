@@ -188,6 +188,7 @@ impl PreviewBook {
             cover: crate::library::Cover::Pending,
             available: false,
             metadata_pending: false,
+            drm_protected: false,
         })
     }
     fn data(&self) -> CardData<'_> {

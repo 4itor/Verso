@@ -120,6 +120,9 @@ pub struct Settings {
     /// The smallest `.txt` listed, in KB; 0 lists every size, at most
     /// `TextFiles::MAX_MIN_KB`.
     pub text_files_min_kb: u32,
+    /// List the device store's DRM-free books (Kobo's `.kobo/kepub`) where
+    /// there is a store. Settings → Library.
+    pub show_store_books: bool,
     /// Show the Reading stats card on Home. Settings → Library → Home.
     pub home_reading_stats: bool,
     /// Untested Kindle models whose notice was dismissed
@@ -325,6 +328,7 @@ impl Default for Settings {
             home_card: crate::home_card::HomeCard::default(),
             text_files: true,
             text_files_min_kb: TextFiles::DEFAULT_MIN_KB,
+            show_store_books: true,
             home_reading_stats: true,
             untested_seen: Vec::new(),
             koreader_progress: true,
@@ -399,6 +403,12 @@ impl Settings {
     pub fn text_files(&self) -> TextFiles {
         TextFiles { show: self.text_files, min_kb: self.text_files_min_kb }
     }
+    /// What Home's Library counts for `roots` depend on besides the index:
+    /// store books count only where the device has a store.
+    pub fn library_scope(&self, roots: &[std::path::PathBuf]) -> crate::library::home::LibraryScope {
+        let store_books = self.show_store_books && crate::platform::storage::store_books().is_some();
+        crate::library::home::LibraryScope::new(roots, self.text_files(), store_books)
+    }
     /// The dark-mode waveform settings the platform needs.
     pub fn dark_refresh(&self) -> DarkRefresh {
         DarkRefresh { full_updates: self.dark_full_updates, pictures: self.dark_pictures }
@@ -440,7 +450,40 @@ impl Settings {
         }
         self.language = crate::i18n::normalize_code(&self.language).to_owned();
     }
+
+    /// Whether a saved font is the old Atkinson Hyperlegible, which the
+    /// sans-serif pack had before Atkinson Hyperlegible Next.
+    pub(super) fn uses_old_atkinson(&self) -> bool {
+        self.typography.font == OLD_ATKINSON || self.ui_font.as_ref().is_some_and(|f| f.name == OLD_ATKINSON)
+    }
+    /// Moves saved choices of the old Atkinson Hyperlegible to Next, once
+    /// `dirs` (the font folders) have Next and no longer the old one: a
+    /// reader's own copy of the old one, or a pack not updated yet, keeps it.
+    pub(super) fn replace_old_atkinson(&mut self, dirs: &[PathBuf]) {
+        let mut next = None;
+        for path in dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            if !name.contains("atkinson") || !(name.ends_with(".ttf") || name.ends_with(".otf")) {
+                continue;
+            }
+            if name == "atkinsonhyperlegiblenext-regular.ttf" {
+                next.get_or_insert(path);
+            } else if !name.contains("next") && !name.contains("mono") {
+                return;
+            }
+        }
+        let Some(file) = next else { return };
+        if self.typography.font == OLD_ATKINSON {
+            self.typography.font = NEXT_ATKINSON.into();
+        }
+        if let Some(font) = self.ui_font.as_mut().filter(|f| f.name == OLD_ATKINSON) {
+            *font = UiFont { name: NEXT_ATKINSON.into(), file };
+        }
+    }
 }
+const OLD_ATKINSON: &str = "Atkinson Hyperlegible";
+const NEXT_ATKINSON: &str = "Atkinson Hyperlegible Next";
+
 /// The longest daily reading goal, in minutes: 8 hours. A longer saved one
 /// reads as this.
 pub const MAX_DAILY_GOAL_MINS: u32 = 8 * 60;
@@ -1369,6 +1412,42 @@ mod tests {
         // Automatic dictionary text keeps 9 pt at the default size, and is capped.
         let companion = |size_pt| Typography { size_pt, ..Typography::default() }.companion_pt();
         assert_eq!([6.0, 10.0, 12.0, 28.0, 48.0].map(companion), [9, 9, 11, 14, 14]);
+        Ok(())
+    }
+    #[test]
+    fn old_atkinson_choices_move_to_next_only_once_it_replaced_the_old_font() -> Result<()> {
+        const NEXT: &str = "AtkinsonHyperlegibleNext-Regular.ttf";
+        let old = Settings {
+            typography: Typography { font: OLD_ATKINSON.into(), ..Typography::default() },
+            ui_font: Some(UiFont { name: OLD_ATKINSON.into(), file: "/gone/AtkinsonHyperlegible-Regular.ttf".into() }),
+            ..Settings::default()
+        };
+        // (the pack's file, a file in the reader's own folder, moves to Next)
+        for (pack, own, moves) in [
+            (NEXT, "Other.ttf", true),
+            (NEXT, "Atkinson-Hyperlegible-Regular-102.ttf", false),
+            ("AtkinsonHyperlegible-Regular.ttf", "Other.ttf", false),
+            ("Other.ttf", "Other.ttf", false),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let dirs = ["pack", "own"].map(|d| dir.path().join(d));
+            for (dir, file) in dirs.iter().zip([pack, own]) {
+                std::fs::create_dir(dir)?;
+                std::fs::write(dir.join(file), b"")?;
+            }
+            let mut s = old.clone();
+            s.replace_old_atkinson(&dirs);
+            let expected = if moves {
+                (NEXT_ATKINSON, Some(UiFont { name: NEXT_ATKINSON.into(), file: dirs[0].join(NEXT) }))
+            } else {
+                (OLD_ATKINSON, old.ui_font.clone())
+            };
+            assert_eq!((s.typography.font.as_str(), s.ui_font), expected, "{pack}, {own}");
+            // Other fonts stay as chosen.
+            let mut other = Settings::default();
+            other.replace_old_atkinson(&dirs);
+            assert_eq!((other.typography.font.as_str(), other.ui_font), ("Literata", None));
+        }
         Ok(())
     }
     #[test]

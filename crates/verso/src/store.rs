@@ -718,6 +718,24 @@ impl Store {
         *slot = Some(s.clone());
         Ok(s)
     }
+    /// Moves a saved choice of the old Atkinson Hyperlegible to its
+    /// replacement (`Settings::replace_old_atkinson`). Call at startup,
+    /// before anything reads the settings.
+    pub fn replace_old_fonts(&self, dirs: impl FnOnce() -> Vec<PathBuf>) {
+        let mut settings = self.settings();
+        if !settings.uses_old_atkinson() {
+            return;
+        }
+        settings.replace_old_atkinson(&dirs());
+        if settings.uses_old_atkinson() {
+            return;
+        }
+        let (font, ui_font) = (settings.typography.font, settings.ui_font);
+        match self.update_settings(|s| (s.typography.font, s.ui_font) = (font, ui_font)) {
+            Ok(_) => log::info!("Atkinson Hyperlegible is now Atkinson Hyperlegible Next"),
+            Err(e) => log::error!("saving the replaced font: {e:#}"),
+        }
+    }
     /// Overwrites all settings. Tests only: elsewhere `update_settings`
     /// changes them, so concurrent edits of other fields aren't lost.
     #[cfg(test)]

@@ -12,7 +12,7 @@ pub(in crate::screens) fn fit_samples(t: &Theme, screen: Rect, l10n: L10n) -> Ve
     let more = MoreFonts::new(
         &[
             module("fonts-serif", "Charis, Source Serif 4 and EB Garamond"),
-            module("fonts-sans", "Atkinson Hyperlegible"),
+            module("fonts-sans", "Atkinson Hyperlegible Next"),
         ],
         l10n,
     );

@@ -37,7 +37,8 @@ pub struct State {
     pub device_id: String,
     /// By book id.
     keys: BTreeMap<String, CachedKey>,
-    /// The server's timestamp of our last push, by book id.
+    /// The server's timestamp of our last push, by book id, or its number
+    /// when the server gives none ([`super::next_number`]).
     pub pushed: BTreeMap<String, u64>,
     /// Under Readest, the position of that push (see [`Self::pushed_for`]).
     /// Cleared with the login, not parked: without it, `pushed` decides.
@@ -141,7 +142,8 @@ impl State {
         }
     }
     /// Remembers the record that stopped a send of book `id`, unless a newer
-    /// one is remembered or it is over [`MAX_REFUSED_BYTES`], dropping the
+    /// one is remembered (undated ones can share a number: the last read
+    /// stays) or it is over [`MAX_REFUSED_BYTES`], dropping the
     /// oldest past [`MAX_REFUSED`].
     pub fn refuse(&mut self, id: &str, remote: Remote, login: &str) {
         self.for_login(login);
@@ -149,7 +151,7 @@ impl State {
             log::info!("sync: book {id}: the server's record is too large to remember");
             return;
         }
-        if self.refused.get(id).is_some_and(|r| r.timestamp >= remote.timestamp) {
+        if self.refused.get(id).is_some_and(|r| r.timestamp > remote.timestamp) {
             return;
         }
         self.refused.insert(id.to_owned(), remote);

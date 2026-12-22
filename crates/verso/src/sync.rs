@@ -3,7 +3,8 @@
 //! and moves positions, and the pure rules here decide when a remote
 //! position is offered ([`offer`]) and when ours may overwrite it
 //! ([`may_push`]). Both compare only server timestamps, so the Kindle's
-//! clock can be wrong. `sync-state.json` (`state`) keeps this device's id,
+//! clock can be wrong. Komga gives none: its records are numbered instead
+//! ([`Remote::number`]). `sync-state.json` (`state`) keeps this device's id,
 //! the cached book keys and what is still to send; the last remote position
 //! offered for a book is `BookState::sync_seen`. `service` is the
 //! `verso-sync` thread that applies them. `kosync` is the one adapter: the
@@ -12,6 +13,7 @@
 //! only). `readest` is Readest's sign-in with a code; its login
 //! ([`ReadestLogin`]) is kept apart from the other servers'.
 use crate::document::Position;
+use crate::library::format::BookFormat;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -65,8 +67,12 @@ pub struct Remote {
     /// The device's name, else its kind ("KOReader", "web").
     pub device: String,
     pub device_id: String,
-    /// The server's clock, Unix seconds.
+    /// The server's clock, Unix seconds; a number in order when `undated`.
     pub timestamp: u64,
+    /// The server gave no time (Komga): `timestamp` is from [`Self::number`]
+    /// and never shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undated: bool,
     /// The matching, key and login ([`Login::fingerprint`]) the record was
     /// read under (`service` sets them).
     #[serde(default, skip_serializing_if = "is_contents")]
@@ -80,6 +86,19 @@ impl Remote {
     /// Holds nothing to go to.
     pub fn is_empty(&self) -> bool {
         self.position.is_none() && self.percent.is_none()
+    }
+    /// Numbers an undated record against what was offered and what we sent.
+    /// The server keeps one record per book, so one from another device after
+    /// our send is newer than it, and one that isn't the record seen is newer
+    /// than that. Call it once read under its key ([`Self::read_under`]).
+    pub fn number(mut self, seen: Option<&Seen>, pushed: u64) -> Self {
+        if self.undated {
+            let same = |s: &&Seen| {
+                s.timestamp >= pushed && s.covers(&self) && s.device_id == self.device_id && s.position == self.position
+            };
+            self.timestamp = seen.filter(same).map_or_else(|| next_number(seen, pushed), |s| s.timestamp);
+        }
+        self
     }
     /// Notes the matching, key and login fingerprint it was read under.
     pub fn read_under(mut self, matching: Matching, key: &Key, login: &str) -> Self {
@@ -144,6 +163,12 @@ impl Seen {
     }
 }
 
+/// The number after everything offered and sent for a book, for a record or
+/// a send the server gives no time for.
+pub fn next_number(seen: Option<&Seen>, pushed: u64) -> u64 {
+    seen.map_or(0, |s| s.timestamp).max(pushed).saturating_add(1)
+}
+
 fn is_contents(matching: &Matching) -> bool {
     *matching == Matching::Contents
 }
@@ -206,8 +231,8 @@ pub trait Server: Send + Sync {
     fn book_key(&self, path: &Path) -> io::Result<Key>;
     fn pull(&self, key: &Key) -> Result<Option<Remote>, SyncError>;
     /// Sends a position, with the book's details when given; returns the
-    /// server's timestamp for it.
-    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<u64, SyncError>;
+    /// server's timestamp for it, None when it gives none.
+    fn push(&self, key: &Key, local: &Local, details: Option<&Details>) -> Result<Option<u64>, SyncError>;
     /// Sends a batch of highlight items for the book `key` named; returns
     /// how many the server accepted. The default answers 404 (no clippings
     /// API), which is what a server without one says.
@@ -292,10 +317,10 @@ pub fn fresh(remote: &Remote, ours: &str, seen: Option<&Seen>, pushed: u64) -> b
 
 /// Formats a position syncs for: EPUB's XPointers, and the page of a PDF
 /// or comic (CBZ, CBT). Leaving out Markdown also keeps the user guide
-/// (`crate::guide`) from syncing.
+/// (`crate::guide`) from syncing. Goes by `BookFormat`, so a store book
+/// (an extensionless EPUB) syncs too.
 pub fn syncable(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    ["epub", "pdf", "cbz", "cbt"].iter().any(|known| ext.eq_ignore_ascii_case(known))
+    matches!(BookFormat::from_path(path), Some(BookFormat::Epub | BookFormat::Pdf | BookFormat::Comic))
 }
 
 /// Only a record the reader can be offered may block a send.
@@ -538,9 +563,7 @@ impl Config {
     /// except Readest takes EPUB only (its server takes XPointers).
     pub fn takes(&self, path: &Path) -> bool {
         match self.preset {
-            Preset::Readest => {
-                path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("epub"))
-            }
+            Preset::Readest => BookFormat::from_path(path) == Some(BookFormat::Epub),
             _ => syncable(path),
         }
     }

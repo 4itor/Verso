@@ -241,9 +241,10 @@ pub(crate) fn fallback_faces_for(available: &HashSet<String>, language: &str) ->
         &["Noto Serif Sinhala"],
         &["Noto Serif Gurmukhi"],
         &["Noto Serif Oriya"],
-        // Letters and marks the reading font lacks (ȝ, ⸺) in a serif, when the
-        // serif pack is installed.
-        &["Charis"],
+        // Letters and marks the reading font lacks (ȝ, ⸺, or ō in Atkinson
+        // Hyperlegible Next): without a face that has them they vanish.
+        // Charis has more, but only with the serif pack; Literata is built in.
+        &["Charis", "Literata"],
         // Symbols and dingbats (✦, ✧) that no reading font has, after every
         // script: Amazon's Code2000 covers them (the simulator's stand-in
         // otherwise). Last, so Word's bullets get replaced in it.
@@ -1503,6 +1504,8 @@ mod tests {
         assert!(list.contains(&"Padauk"));
         assert!(!list.contains(&"Noto Sans Hebrew"));
         assert_eq!(list[list.len() - 2..], ["Charis", "Code2000"], "serif, then symbols, after every script");
+        let bundled: HashSet<String> = ["Literata", "Code2000"].into_iter().map(String::from).collect();
+        assert_eq!(fallback_faces_for(&bundled, "en"), "Literata|Code2000", "Literata without the serif pack");
         let unique: HashSet<_> = list.iter().copied().collect();
         assert_eq!(unique.len(), list.len());
 

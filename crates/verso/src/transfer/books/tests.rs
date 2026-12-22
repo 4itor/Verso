@@ -20,6 +20,7 @@ mod destinations;
 mod highlight_exports;
 mod listing;
 mod markdown_files;
+mod store_books;
 mod uploads;
 
 #[derive(Default)]

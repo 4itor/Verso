@@ -12,7 +12,10 @@ fn search_preserves_scope_query_result_page_and_underlying_navigation() -> anyho
         books.navigate(Some("/books/Fiction".into()), cx);
         let before = books.navigation.clone();
         books.toggle_search(cx);
-        assert_eq!(books.search.as_ref().unwrap().scope, Scope::Collection("/books/Fiction".into()));
+        assert_eq!(
+            books.search.as_ref().unwrap().scope,
+            Scope::Collection { folder: "/books/Fiction".into(), store_books: None }
+        );
         assert!(books.on_text_input(&TextInput::Insert("Title".into()), cx));
         assert!(books.on_text_input(&TextInput::Submit, cx));
         assert_eq!(books.books.len(), 20, "folder search includes nested books");
@@ -37,7 +40,7 @@ fn search_preserves_scope_query_result_page_and_underlying_navigation() -> anyho
         assert_eq!(books.pager.page, 1);
         let search = books.search.as_ref().unwrap();
         assert_eq!(search.field.value(), "Title");
-        assert_eq!(search.scope, Scope::Collection("/books/Fiction".into()));
+        assert_eq!(search.scope, Scope::Collection { folder: "/books/Fiction".into(), store_books: None });
         assert_eq!(books.states[&id].progress, 4321);
         // The writer thread persists asynchronously; make the newest
         // snapshot durable so the file read below cannot race it.
@@ -109,7 +112,10 @@ fn search_snapshots_capture_touches_update_matches_and_never_broaden_missing_sco
         books.overlay = None;
         books.apply_pending(cx);
         assert!(books.books.is_empty());
-        assert_eq!(books.search.as_ref().unwrap().scope, Scope::Collection("/books/Fiction".into()));
+        assert_eq!(
+            books.search.as_ref().unwrap().scope,
+            Scope::Collection { folder: "/books/Fiction".into(), store_books: None }
+        );
         assert!(books.navigation.folder.is_none());
         books.toggle_search(cx);
         assert!(books.navigation.folder.is_none());
@@ -313,6 +319,44 @@ fn search_starts_where_it_was_opened_and_names_the_place() -> anyhow::Result<()>
             assert_eq!(shown, ids, "{place}");
             books.toggle_search(cx);
         }
+    });
+    drop(books);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn folder_search_picks_the_store_folders_books_by_the_tree() -> anyhow::Result<()> {
+    let (store, root) = store_books_fixture("search-store")?;
+    let _kobo = crate::platform::storage::override_store_books("/store");
+    let t = Theme::for_dpi(300);
+    let screen = Rect::new(0, 0, 1272, 1696);
+    let mut books = browsing_books(&t, screen, Rc::new(Worker::stub()), store);
+    with_cx(&t, screen, |cx| {
+        // The root's counts include the store folder's books, which are not
+        // beneath it on disk: its own scope picks them the same way.
+        books.navigate(Some("/books".into()), cx);
+        assert_eq!(books.collections.book_count(Some("/books".as_ref())), 22);
+        let scope = books.collection_scope("/books".into());
+        let mut cache = SearchCache::default();
+        cache.sync(&books.index);
+        let found: Vec<_> =
+            books.index.books.iter().filter(|b| cache.matches(b, "", &scope)).map(|b| b.id.clone()).collect();
+        assert_eq!(found.len(), 22, "the root's scope picks the store books its counts include");
+        // Searching inside the store folder finds exactly its books.
+        books.navigate(Some("/store".into()), cx);
+        books.toggle_search(cx);
+        let mut ids: Vec<_> = books.shown_books().map(|b| b.id.clone()).collect();
+        ids.sort_by_key(|id| id.parse::<usize>().unwrap());
+        assert_eq!(ids, ["20", "21"]);
+        books.toggle_search(cx);
+        // An ordinary folder stays prefix-only: the store's books don't
+        // count in it and don't show in its search.
+        books.navigate(Some("/books/Fiction".into()), cx);
+        assert_eq!(books.collections.book_count(Some("/books/Fiction".as_ref())), 10);
+        books.toggle_search(cx);
+        assert_eq!(books.books.len(), 10);
+        books.toggle_search(cx);
     });
     drop(books);
     std::fs::remove_dir_all(root)?;

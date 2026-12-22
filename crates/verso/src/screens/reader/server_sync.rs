@@ -232,9 +232,14 @@ impl Reader {
     }
 
     /// A new position the card can't offer waits for the pill, unless a
-    /// newer one already does.
+    /// newer one already does. Undated records can share a number.
     pub(super) fn sync_later(&mut self, remote: Remote, pushed: u64) {
-        if self.sync.pulled.as_ref().is_none_or(|(r, _)| r.timestamp < remote.timestamp) {
+        if self
+            .sync
+            .pulled
+            .as_ref()
+            .is_none_or(|(r, _)| r.timestamp < remote.timestamp || r.timestamp == remote.timestamp && *r != remote)
+        {
             self.sync.pulled = Some((remote, pushed));
         }
     }

@@ -116,17 +116,28 @@ impl Selection {
     }
 }
 impl Books {
+    /// Targets bulk selection never takes: a folder that holds a library
+    /// root or is the store books folder, and a store book.
+    fn selection_protected(&self, target: &Target) -> bool {
+        match target {
+            Target::Folder(p) => self.folder_protected(p),
+            Target::Book(id) => self.book(id).is_some_and(|b| crate::library::format::is_store_book(&b.path)),
+        }
+    }
     fn selectable(&self) -> Vec<Target> {
         if self.is_home() {
             return Vec::new();
         }
-        // Folders holding a library folder can be neither deleted nor moved.
         self.folders
             .iter()
             .filter(|p| !self.folder_protected(p))
             .cloned()
             .map(Target::Folder)
-            .chain(self.shown_books().map(|b| Target::Book(b.id.clone())))
+            .chain(
+                self.shown_books()
+                    .filter(|b| !crate::library::format::is_store_book(&b.path))
+                    .map(|b| Target::Book(b.id.clone())),
+            )
             .collect()
     }
     pub(super) fn retain_selection(&mut self) {
@@ -174,13 +185,16 @@ impl Books {
             .cloned()
             .map(Target::Folder)
             .or_else(|| self.grid_book(index).map(|b| Target::Book(b.id.clone())));
-        if let Some(target) = target.filter(|item| !matches!(item, Target::Folder(p) if self.folder_protected(p)))
+        if let Some(target) = target.filter(|item| !self.selection_protected(item))
             && let Some(selection) = &mut self.selection
             && !selection.items.remove(&target)
         {
             selection.items.insert(target);
         }
     }
+    /// Draws `target`'s tick while selecting. Callers skip store books
+    /// themselves: they hold the book, and finding it again by id here would
+    /// scan the shown books for every tile drawn.
     pub(super) fn draw_tick(&self, cx: &mut DrawCx, target: Target, cell: Rect, front: Rect) {
         let Some(selection) = &self.selection else { return };
         if matches!(&target, Target::Folder(p) if self.folder_protected(p)) {

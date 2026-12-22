@@ -1,0 +1,9 @@
+Verso 0.6.8 shows the books you bought from the Kobo store.
+
+## New
+- On Kobo and Tolino, books bought from the store now show in your library
+  in a Store books folder. Books with DRM protection stay hidden, and
+  Settings > Library shows how many.
+- Settings > Library has a new Store books switch to hide or show them.
+- Store books are read-only in Verso: you can't move, rename or delete
+  them, and the Wi-Fi page won't delete them either.

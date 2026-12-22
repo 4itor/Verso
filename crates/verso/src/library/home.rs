@@ -107,6 +107,8 @@ fn stripped(book: &Book) -> Book {
             subjects: Vec::new(),
             length: m.length,
             page_progression: m.page_progression,
+            // Read by the metadata read, persisted on the book below.
+            drm_protected: m.drm_protected,
             version: m.version,
         },
         // Only whether there is one.
@@ -114,6 +116,7 @@ fn stripped(book: &Book) -> Book {
         cover: book.cover.clone(),
         available: book.available,
         metadata_pending: book.metadata_pending,
+        drm_protected: book.drm_protected,
     }
 }
 
@@ -189,10 +192,22 @@ pub struct LibraryScope {
     pub roots: Vec<PathBuf>,
     pub text_files: bool,
     pub text_files_min_kb: u32,
+    /// Whether the counts include the device store's books: false on a
+    /// device without a store, so summaries saved before this field (which
+    /// leave it out) still match there and aren't recounted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_store_books: bool,
 }
 impl LibraryScope {
-    pub fn new(roots: &[PathBuf], text_files: TextFiles) -> Self {
-        Self { roots: roots.to_vec(), text_files: text_files.show, text_files_min_kb: text_files.min_kb }
+    /// `show_store_books`: the device has a store folder and its books are
+    /// shown.
+    pub fn new(roots: &[PathBuf], text_files: TextFiles, show_store_books: bool) -> Self {
+        Self {
+            roots: roots.to_vec(),
+            text_files: text_files.show,
+            text_files_min_kb: text_files.min_kb,
+            show_store_books,
+        }
     }
 }
 
@@ -246,13 +261,13 @@ impl Summary {
         self.library_folders = folders;
         self.library_books = books;
     }
-    /// True when the cached Library counts were built for different roots or
-    /// text-file rules than `roots` and `text_files`. A complete summary
+    /// True when the cached Library counts were built for another scope
+    /// (roots, text-file rules, store books) than `scope`. A complete summary
     /// without a scope (saved by an earlier version) is stale too, so it gets
     /// recounted once and its scope saved.
-    pub fn library_counts_stale(&self, roots: &[PathBuf], text_files: TextFiles) -> bool {
+    pub fn library_counts_stale(&self, scope: &LibraryScope) -> bool {
         match &self.library_scope {
-            Some(scope) => *scope != LibraryScope::new(roots, text_files),
+            Some(saved) => saved != scope,
             None => self.complete,
         }
     }
